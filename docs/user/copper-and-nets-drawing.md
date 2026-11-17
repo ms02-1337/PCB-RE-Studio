@@ -1,0 +1,77 @@
+[← Previous: Photographs: measure, calibrate and align](photos-align-calibrate.md) · [User guide](README.md) · [Next: Components and KiCad libraries](components-and-libraries.md)
+
+# Drawing copper and assigning nets
+
+In the **Visual Editor** you can draw the board's copper — traces, zones and through-vias — on top of the photographs, and assign each piece to a net. Copper geometry is independent of the photographs: it is drawn in real millimetres and stays put even if you later crop or move a photo.
+
+## Before you start
+
+Copper tools require **calibration** — copper dimensions are real-world, so the PCB must know its pixels-per-millimetre scale. Until then, the trace, zone and via tools are disabled with a "Calibrate the PCB first" hint. See [Setting the real scale](photos-align-calibrate.md#setting-the-real-scale-calibrate).
+
+## Choosing the layer
+
+The **Layer** selector at the left end of the toolbar chooses which copper layer you are looking at and drawing on. It filters the assigned photographs and the copper to that layer. Through-vias are visible on every layer.
+
+Several photos may share a layer; selecting an image card whose layer differs from the drawing layer also switches the drawing layer.
+
+## The copper tools
+
+Right of the layer selector: **Select**, **Place trace**, **Place zone**, **Place via**, and **Place component**.
+
+- **Place trace** — click to start, click corner points, and finish back at the start point (or with **Escape** to cancel). While drawing, a translucent dot showing the trace width follows the cursor.
+- **Place via** — click to drop a through-via. A translucent ring preview follows the cursor until the click.
+- **Place zone** — click the outline points; the polygon fills while you draw. Finish to commit.
+- **Place component** — opens the component library; see [Components and KiCad libraries](components-and-libraries.md).
+- **Escape** at any time returns the editor to the **Select** mode.
+
+<!-- TODO(capture): a trace being drawn — the translucent width dot preview following the cursor, part of a trace already committed. -->
+
+![Drawing a trace with the width preview dot](images/trace-drawing.png)
+
+## Nets
+
+Every copper element can belong to a **net** — a named electrical connection. Nets are PCB-local, carry a random persistent color, and are managed in the **Nets** workspace tab (see [Working with nets](nets.md)).
+
+Assign nets from the inspector of a selected trace, via or zone, using the filterable net box: it lists matching nets as you type, and **Enter** (or the **+**) creates a net with a new name on the spot. A zone drawn without a net prompts you for one — dismissing that prompt (Cancel, **Escape** or the backdrop) removes the just-drawn zone entirely. Unassigned zones show a dashed border.
+
+Zones document manually netted planes: enclosing other copper inside a zone never connects that copper automatically — membership is always explicit.
+
+<!-- TODO(capture): a zone outline being drawn (filled) with the zone net prompt visible. -->
+
+![Drawing a zone and assigning its net](images/zone-net-prompt.png)
+
+## Joining nets
+
+When a contact edit would join two different nets — a trace touching a pad of another net, or a via landing on foreign copper — a **net-join dialog** asks which net survives. Pick the survivor and the geometry commits atomically with the merge; **Cancel** aborts the whole edit without changes. Nets that are merely disconnected keep their logical membership — nothing merges on its own.
+
+<!-- TODO(capture): the net-join conflict dialog with the survivor dropdown open. -->
+
+![Choosing the surviving net in the join dialog](images/net-join-dialog.png)
+
+## Finding open ends
+
+Traces that end without touching a pad, a via or another trace show a **red ring** at the open endpoint — a constant-size marker that stays readable at any zoom. Contact clears the ring; belonging to a net alone does not. These rings are derived live from the committed geometry and never change what is saved.
+
+<!-- TODO(capture): a half-routed trace with red open-end rings at both ends, near a pad it has not reached yet. -->
+
+![Open trace ends marked with red rings](images/open-endpoint-rings.png)
+
+## Selecting and editing copper
+
+With the **Select** tool, click a trace, via, zone or component. Copper takes hit-test priority over component bodies, so a click on overlapping copper selects the copper.
+
+The inspector for the selection shows, where applicable:
+
+- **Dimensions in millimetres** — trace width, via diameter and drill, zone area.
+- **Net** assignment (the filterable box described above).
+- **Layer** membership for layer-bound elements.
+
+Editing a trace's vertices reuses the same snap targets as drawing: endpoints of same-layer traces, pads and through-vias snap; hold **Shift** to place freely. A locked element ignores edits until unlocked.
+
+## Component placement and overlap warnings
+
+Placed electrically live in the Visual Editor too — see [Components and KiCad libraries](components-and-libraries.md) for the full workflow. Placed components whose bodies overlap (or sit within 0.5 mm of each other) on the same copper layer are outlined with **dashed red rectangles** on the canvas, live during drags, and the component inspector lists the offending pairs. The warning never blocks anything — front and back components are allowed to stack without notification.
+
+---
+
+[← Previous: Photographs: measure, calibrate and align](photos-align-calibrate.md) · [User guide](README.md) · [Next: Components and KiCad libraries](components-and-libraries.md)

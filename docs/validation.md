@@ -1,5 +1,9 @@
 ﻿# Validation record
 
+2026-11-17, user guide (docs/user) — documentation batch, Windows. Added the end-user manual modeled on the PCB-RevEng wiki: a home page plus 13 task-based chapters under docs/user, a 38-entry screenshot shot list with the exact capture setup for every image, and a README link. Content was sourced from docs/design.md, docs/architecture.md, the decision notes, and direct verification of UI labels, tool orders, dialog texts and shortcuts in src/workbench (toolbar arrays, menus, inspector fields, panel actions).
+
+Passed: node scripts/check-agents.mjs; Prettier check over docs/user/**/*.md and README.md; a link/image cross-check confirmed all 38 image references match shot-list entries, all internal links resolve, and no placeholder image file exists yet. Application behavior was not modified, so frontend, native, and desktop checks were not rerun for this batch. Screenshots remain to be captured against docs/user/images/shot-list.md.
+
 2026-11-15, visual workbench implementation, Windows. Node 24.21.0 was used for frontend validation attempts; Rust 1.95.0 was initialized successfully.
 
 Passed: cargo fmt --manifest-path src-tauri/Cargo.toml --check; cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings; cargo test --manifest-path src-tauri/Cargo.toml (one native unit test). Updated feature source and design/architecture documentation were formatted with Prettier. Independent source review found no actionable issues.
