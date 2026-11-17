@@ -930,11 +930,13 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           )}
         </For>
         <button
+          class="ve-tab-add"
           aria-label="Add visual PCB"
+          title="Add visual PCB"
           disabled={!props.store.doc()}
           onClick={() => visual.addPcb()}
         >
-          +
+          <ActionIcon name="Add" />
         </button>
       </TabScroller>
       <Show when={settingsOpen()}>

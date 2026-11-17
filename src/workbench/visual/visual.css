@@ -91,6 +91,8 @@
 .ve-canvas-empty { position:absolute; inset:40% 15px auto; text-align:center; color:var(--muted); pointer-events:none; }
 .ve-tabs { display:flex; align-items:center; gap:4px; padding:4px 8px; border-top:1px solid var(--border); overflow:hidden; flex-shrink:0; }
 .ve-tabs button { padding:3px 10px; font-size:12px; line-height:1.2; white-space:nowrap; }
+.ve-tabs button.ve-tab-add { display:inline-flex; align-items:center; justify-content:center; padding:3px 8px; }
+.ve-tabs button.ve-tab-add .action-icon { margin:0; width:12px; height:12px; vertical-align:0; }
 .ve-tabs button[aria-current=true] { border-color:var(--indicator); }
 .ve-error { margin:0; padding:6px; color:var(--danger); }
 @media(max-width:1000px) { .ve-sidebar { max-width:27vw; } }

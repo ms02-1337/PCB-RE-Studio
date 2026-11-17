@@ -72,7 +72,7 @@ export function BoardBar(props: { store: PlacementStore; onAddBoard: () => void 
         )}
       </For>
       <button class="pl-board-add" disabled={!store.doc()} onClick={() => store.addMappingTab()} aria-label="Add mapping tab" title="Add mapping tab">
-        +
+        <ActionIcon name="Add" />
       </button>
       <Show when={menu()} keyed>{(current) => <ContextMenu x={current.x} y={current.y} restoreFocus={current.target} onClose={() => setMenu(null)} items={[{ label: "Delete tab", run: () => removeBoard(current.id, current.name) }]} />}</Show>
     </TabScroller>

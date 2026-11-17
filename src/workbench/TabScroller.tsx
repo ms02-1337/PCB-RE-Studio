@@ -1,4 +1,5 @@
 import { createSignal, onMount, onCleanup, type JSX } from "solid-js";
+import { ActionIcon } from "./ActionIcon";
 import "./tabScroller.css";
 
 /** Single-row tab overflow without a native scrollbar changing the bar height. */
@@ -34,8 +35,12 @@ export function TabScroller(props: { class: string; label: string; children: JSX
     onCleanup(() => { resize?.disconnect(); changes.disconnect(); window.removeEventListener("resize", measure); });
   });
   return <div class={`${props.class} tab-scroller`} role="toolbar" aria-label={props.label}>
-    <button class="tab-scroll-arrow" aria-label={`Scroll ${props.label} left`} title="Scroll tabs left" disabled={!left()} onClick={() => scroll(-1)}>‹</button>
+    <button class="tab-scroll-arrow" aria-label={`Scroll ${props.label} left`} title="Scroll tabs left" disabled={!left()} onClick={() => scroll(-1)}>
+      <ActionIcon name="Chevron left" />
+    </button>
     <div class="tab-scroll-viewport" ref={viewport} onScroll={measure} onFocusIn={event => { if (event.target instanceof HTMLElement) reveal(event.target); }}>{props.children}</div>
-    <button class="tab-scroll-arrow" aria-label={`Scroll ${props.label} right`} title="Scroll tabs right" disabled={!right()} onClick={() => scroll(1)}>›</button>
+    <button class="tab-scroll-arrow" aria-label={`Scroll ${props.label} right`} title="Scroll tabs right" disabled={!right()} onClick={() => scroll(1)}>
+      <ActionIcon name="Chevron right" />
+    </button>
   </div>;
 }
