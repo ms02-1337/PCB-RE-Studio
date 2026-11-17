@@ -99,6 +99,10 @@ export function VisualCanvas(props: {
   /** Panel callback: the controller went idle after Esc/a commit, so the
    * toolbar button unpresses. */
   onToolEnd: () => void;
+  /** Panel callback: align point progress while a tool runs ({placed, total};
+   * null when idle or for the other tools), so the panel can confirm before
+   * an action would discard placed points. */
+  onToolProgress?: (progress: { placed: number; total: number } | null) => void;
   /** Panel callback: open the value modal for a prompt intent. */
   onPrompt: (
     prompt: VisualToolPrompt,
@@ -282,6 +286,7 @@ export function VisualCanvas(props: {
       }
     }
     if (props.tool && !controller.tool()) props.onToolEnd();
+    props.onToolProgress?.(controller.progress());
     redraw();
   };
   const commitMultiMove = (dx: number, dy: number) => {
@@ -480,6 +485,11 @@ export function VisualCanvas(props: {
     }
     ctx.translate(offsetX, offsetY);
     ctx.scale(scale, scale);
+    // While a photograph tool runs, its captured target gets a dashed outline
+    // instead of the selection outline: the selection can change mid-procedure
+    // (sidebar card clicks) without touching the tool, and the operator must
+    // always see which photograph the gestures act on.
+    const toolTarget = props.tool ? controller.targetId() : null;
     for (const image of images()) {
       if (!image.visible || opacity(image) === 0) continue;
       const bitmap = cache.get(image.assetHash);
@@ -509,15 +519,24 @@ export function VisualCanvas(props: {
         );
       }
       ctx.restore();
-      if (props.selected === image.id || selectedImages.has(image.id)) {
+      if (props.selected === image.id || selectedImages.has(image.id) || toolTarget === image.id) {
         const footprint = worldFootprint(shown);
-        ctx.strokeStyle = "#ffcd11";
+        ctx.save();
+        if (toolTarget === image.id) {
+          // The moving-marker orange, dashed: unmistakably "the tool acts
+          // here", distinct from the solid yellow selection outline.
+          ctx.strokeStyle = "#ffb648";
+          ctx.setLineDash([6 / scale, 4 / scale]);
+        } else {
+          ctx.strokeStyle = "#ffcd11";
+        }
         ctx.lineWidth = 1.5 / scale;
         ctx.beginPath();
         ctx.moveTo(footprint[0].x, footprint[0].y);
         for (const corner of footprint.slice(1)) ctx.lineTo(corner.x, corner.y);
         ctx.closePath();
         ctx.stroke();
+        ctx.restore();
       }
     }
     ctx.restore();
@@ -710,8 +729,12 @@ export function VisualCanvas(props: {
     }
   });
   // The captured target image disappeared (deleted/undone): cancel the tool.
+  // The check must cover EVERY image of the PCB, not the layer-filtered view:
+  // switching the shown copper layer (e.g. by picking another image card in
+  // the sidebar) only filters what renders, while tool markers live in world
+  // space — cancelling there would silently discard an in-progress align.
   createEffect(() => {
-    const list = images();
+    const list = props.store.visual.activePcb()?.images ?? [];
     const target = controller.targetId();
     if (target && !list.some((image) => image.id === target))
       execute(controller.cancel());
@@ -1333,7 +1356,10 @@ export function VisualCanvas(props: {
             redraw();
           }
           if (e.key === "Delete") {
+            // Inert while a photograph tool runs: Delete aimed at a misplaced
+            // marker must never delete the selected photograph underneath.
             if (
+              !controller.tool() &&
               selectedImages.size +
                 selectedComponents.size +
                 selectedCopper.size >

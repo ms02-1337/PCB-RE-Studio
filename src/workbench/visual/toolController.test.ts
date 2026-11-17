@@ -357,20 +357,22 @@ describe("align (AC15)", () => {
 
   it("collects 4 moving then 4 reference markers, then commits and exits", () => {
     const c = start("align", mkImage());
-    expect(item(c, "banner")!.text).toBe("click feature 1/4 on Photo");
+    expect(item(c, "banner")!.text).toBe(`ALIGN 1/2 — click feature 1/4 on "Photo"`);
     expect(item(c, "alignMarkers")!.points).toEqual([]);
     expect(item(c, "alignMarkers")!.loupe).toBeNull();
     c.hover({ x: 55, y: 66 }); // loupe follows the cursor
     expect(item(c, "alignMarkers")!.loupe).toEqual({ at: { x: 55, y: 66 } });
     for (let i = 0; i < 3; i++) click(c, [moving[i].x, moving[i].y]);
-    expect(item(c, "banner")!.text).toBe("click feature 4/4 on Photo");
+    expect(item(c, "banner")!.text).toBe(`ALIGN 1/2 — click feature 4/4 on "Photo"`);
     click(c, [moving[3].x, moving[3].y]);
-    expect(item(c, "banner")!.text).toBe("now click matching feature 1/4 on the base image");
+    expect(item(c, "banner")!.text).toBe(`ALIGN 2/2 — click matching feature 1/4 anywhere — no selection needed, just click`);
+    const banners = c.overlay().filter((o) => o.kind === "banner");
+    expect(banners.map((b) => (b as { text: string }).text)).toContain("Esc exits · Backspace removes the last point");
     const points = item(c, "alignMarkers")!.points;
     expect(points.map((m) => m.phase)).toEqual(["moving", "moving", "moving", "moving"]);
     expect(points[2]).toEqual({ p: { x: 150, y: 100 }, index: 3, phase: "moving" });
     for (let i = 0; i < 3; i++) click(c, [refs[i].x, refs[i].y]);
-    expect(item(c, "banner")!.text).toBe("now click matching feature 4/4 on the base image");
+    expect(item(c, "banner")!.text).toBe(`ALIGN 2/2 — click matching feature 4/4 anywhere — no selection needed, just click`);
     expect(item(c, "alignMarkers")!.points[5]).toEqual({ p: refs[1], index: 2, phase: "reference" });
     const intents = c.pointer(ev("down", [refs[3].x, refs[3].y], [refs[3].x, refs[3].y])); // 8th click commits
     c.pointer(ev("up", [refs[3].x, refs[3].y], [refs[3].x, refs[3].y]));
@@ -438,7 +440,7 @@ describe("align (AC15)", () => {
     const intents = c.pointer(ev("down", [120, 55], [120, 55]));
     expect(intents).toEqual([{ kind: "toast", message: "Points are collinear — alignment aborted" }]);
     expect(item(c, "alignMarkers")!.points).toEqual([]); // markers reset, still in tool
-    expect(item(c, "banner")!.text).toBe("click feature 1/4 on Photo");
+    expect(item(c, "banner")!.text).toBe(`ALIGN 1/2 — click feature 1/4 on "Photo"`);
     expect(c.tool()).toBe("align");
     expect(c.cancel()).toEqual([]); // Esc exits
     expect(c.tool()).toBeNull();
@@ -454,6 +456,31 @@ describe("align (AC15)", () => {
     const intents = c.pointer(ev("down", [220, 55], [220, 55]));
     expect(intents).toEqual([{ kind: "toast", message: "Reference points are collinear — alignment aborted" }]);
     expect(item(c, "alignMarkers")!.points).toEqual([]);
+    expect(c.tool()).toBe("align");
+  });
+
+  it("removes the last placed marker on Backspace and stays in the tool", () => {
+    const c = start("align", mkImage());
+    expect(c.key("Backspace")).toEqual([]); // nothing placed yet: unhandled
+    click(c, [moving[0].x, moving[0].y]);
+    click(c, [moving[1].x, moving[1].y]);
+    expect(c.progress()).toEqual({ placed: 2, total: 8 });
+    expect(c.key("Enter")).toEqual([]); // Backspace-only, even mid-procedure
+    const intents = c.key("Backspace");
+    expect(intents).toEqual([{ kind: "toast", message: "Removed the last point — 1 of 8 placed" }]);
+    expect(item(c, "alignMarkers")!.points).toHaveLength(1);
+    expect(item(c, "banner")!.text).toBe(`ALIGN 1/2 — click feature 2/4 on "Photo"`);
+    expect(c.progress()).toEqual({ placed: 1, total: 8 });
+    expect(c.tool()).toBe("align"); // recovery never exits the tool
+  });
+
+  it("reports align progress only while aligning", () => {
+    const measure = start("measure", mkImage());
+    expect(measure.progress()).toBeNull();
+    const c = start("align", mkImage());
+    expect(c.progress()).toEqual({ placed: 0, total: 8 });
+    for (const p of moving) click(c, [p.x, p.y]);
+    expect(c.progress()).toEqual({ placed: 4, total: 8 });
     expect(c.tool()).toBe("align");
   });
 });

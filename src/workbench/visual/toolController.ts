@@ -147,6 +147,10 @@ export interface VisualToolController {
    * the canvas cancel path). Unhandled keys return [] so the canvas keeps
    * its own shortcuts. Mirrors the CopperEditor key() precedent. */
   key(key: string): ToolIntent[];
+  /** In-progress point count for the align procedure ({placed, total}); null
+   * for the other tools. Lets the panel confirm before an action would
+   * discard placed points. Additive like key(); no commit semantics. */
+  progress(): { placed: number; total: number } | null;
   /** Overlay items to draw this frame; empty when idle. */
   overlay(): VisualToolOverlay[];
 }
@@ -467,10 +471,14 @@ export function createVisualToolController(): VisualToolController {
     const phase = s.points.length < 4 ? "moving" : "reference";
     const n = (s.points.length % 4) + 1;
     const text = phase === "moving"
-      ? `click feature ${n}/4 on ${s.image.name}`
-      : `now click matching feature ${n}/4 on the base image`;
+      ? `ALIGN 1/2 — click feature ${n}/4 on "${s.image.name}"`
+      : `ALIGN 2/2 — click matching feature ${n}/4 anywhere — no selection needed, just click`;
     const points = s.points.map((p, i) => ({ p, index: (i % 4) + 1, phase: i < 4 ? ("moving" as const) : ("reference" as const) }));
-    return [banner(text), { kind: "alignMarkers", points, loupe: s.loupe ? { at: s.loupe } : null }];
+    return [
+      banner(text),
+      { kind: "banner", text: "Esc exits · Backspace removes the last point", tone: "neutral" },
+      { kind: "alignMarkers", points, loupe: s.loupe ? { at: s.loupe } : null },
+    ];
   };
 
   // ---- crop ---------------------------------------------------------------
@@ -815,7 +823,18 @@ export function createVisualToolController(): VisualToolController {
       const s = active;
       if (!s) return [];
       if (key === "Enter" && s.kind === "deskew") return deskewApply(s);
+      // Align: Backspace removes the last placed marker (misclick recovery —
+      // one stray click must not force a full restart). The toast doubles as
+      // the redraw trigger through execute().
+      if (key === "Backspace" && s.kind === "align" && s.points.length > 0) {
+        s.points.pop();
+        return [{ kind: "toast", message: `Removed the last point — ${s.points.length} of 8 placed` }];
+      }
       return []; // Escape cancels through the canvas's existing cancel path
+    },
+    progress: () => {
+      const s = active;
+      return s && s.kind === "align" ? { placed: s.points.length, total: 8 } : null;
     },
     overlay: () => {
       const s = active;

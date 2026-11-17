@@ -71,12 +71,23 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
   );
   const [selected, setSelected] = createSignal<string | null>(null);
   const [activeTool, setActiveTool] = createSignal<VisualToolId | null>(null);
+  /** Align progress reported by the canvas controller: {placed, total} while
+   * the align procedure runs, null otherwise. Gates the discard confirmation
+   * so reflexive clicks cannot silently erase placed points. */
+  const [toolProgress, setToolProgress] = createSignal<{
+    placed: number;
+    total: number;
+  } | null>(null);
   const [copperFrame, setCopperFrame] = createSignal(0);
   const copper = createCopperEditor(
     props.store,
     () => props.active && !activeTool(),
     () => setCopperFrame((n) => n + 1),
     () => {
+      // Copper tool buttons end the photograph tool; with placed align
+      // points that discard is confirmed first. Declining leaves the align
+      // running (copper gestures stay inert under an active tool anyway).
+      if (!allowToolExit()) return;
       setActiveTool(null);
       setPrompt(null);
       components?.cancel();
@@ -145,12 +156,28 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
         : tool.title,
     };
   };
+  /** True when leaving the active tool may proceed: exiting while align has
+   * placed points asks first — the points live in the canvas controller and
+   * any exit (copper tool button, toolbar toggle, another tool) discards
+   * them. The tool's own commit path is unaffected (the canvas unpresses the
+   * button itself, bypassing this check). */
+  const allowToolExit = () => {
+    const progress = toolProgress();
+    if (!progress || progress.placed === 0) return true;
+    return window.confirm(
+      `Cancel the alignment in progress? ${progress.placed} of ${progress.total} points placed.`,
+    );
+  };
   const activateTool = (id: VisualToolId) => {
     components?.cancel();
     if (activeTool() === id) {
+      if (!allowToolExit()) return;
       setActiveTool(null);
       return;
     } // canvas cancels the controller
+    // Switching to another tool replaces the controller state; confirm
+    // before placed align points would be discarded with it.
+    if (activeTool() && !allowToolExit()) return;
     // Measure needs no photograph: it works on plain canvas geometry.
     if (id === "measure") {
       setActiveTool(id);
@@ -849,7 +876,11 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           flipY={flipY()}
           focusBox={focusBox}
           issueHighlight={issueHighlight()}
-          onToolEnd={() => setActiveTool(null)}
+          onToolEnd={() => {
+            setActiveTool(null);
+            setToolProgress(null);
+          }}
+          onToolProgress={setToolProgress}
           onPrompt={(request, reply) => setPrompt({ request, reply })}
         />
         <Show when={rightOpen()}>{separator("right")}</Show>

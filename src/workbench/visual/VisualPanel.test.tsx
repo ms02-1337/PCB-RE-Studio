@@ -420,6 +420,38 @@ it("keeps the tool alive when the modal is dismissed with Escape", async () => {
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("button", { name: "Calibrate" }).getAttribute("aria-pressed")).toBe("true");
 });
+
+/** Align guidance: any exit that would discard placed align points (toolbar
+ * toggle-off, switching tools, the copper Select button) confirms first, and
+ * declining keeps the procedure alive. A clean toggle-off stays free. */
+it("confirms before discarding placed align points and keeps the tool on decline", () => {
+  const { pointer } = canvasFixture();
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const align = () => screen.getByRole("button", { name: "Align" });
+  fireEvent.click(align());
+  expect(align().getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(align()); // clean toggle-off: nothing placed yet
+  expect(align().getAttribute("aria-pressed")).toBe("false");
+  expect(confirm).not.toHaveBeenCalled();
+  fireEvent.click(align());
+  for (const [x, y] of [[20, 20], [60, 20], [60, 60], [20, 60]]) {
+    pointer("pointerdown", x, y);
+    pointer("pointerup", x, y);
+  }
+  fireEvent.click(align()); // toggle-off with half the procedure placed
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(confirm.mock.calls[0][0]).toContain("4 of 8");
+  expect(align().getAttribute("aria-pressed")).toBe("true"); // decline kept it
+  fireEvent.click(screen.getByRole("button", { name: "Rotate" })); // switch tools
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(align().getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "Select" })); // copper row
+  expect(confirm).toHaveBeenCalledTimes(3);
+  expect(align().getAttribute("aria-pressed")).toBe("true");
+  confirm.mockReturnValue(true);
+  fireEvent.click(align()); // accepting proceeds with the discard
+  expect(align().getAttribute("aria-pressed")).toBe("false");
+});
 it("skips a resize axis with zero and commits nothing yet", async () => {
   const { pointer } = canvasFixture();
   fireEvent.click(screen.getByRole("button", { name: "Resize" }));

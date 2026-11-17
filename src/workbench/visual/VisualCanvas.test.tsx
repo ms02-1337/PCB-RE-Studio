@@ -1,8 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { createSignal } from "solid-js";
 import { createPlacementStore } from "../placement/store";
 import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
 import { VisualCanvas } from "./VisualCanvas";
+import type { CopperEditor } from "./CopperEditor";
 
 vi.mock("../../bridge/project", async (original) => ({
   ...await original<object>(),
@@ -33,7 +35,11 @@ function recordingContext(): { ctx: CanvasRenderingContext2D; ops: { op: string;
   const ctx = new Proxy({} as Record<string, unknown>, {
     get: (_target, property) => {
       if (typeof property !== "string") return undefined;
-      return (...args: unknown[]) => { ops.push({ op: property, args }); };
+      return (...args: unknown[]) => {
+        ops.push({ op: property, args });
+        // Banner text measurement needs a metric back; jsdom has no font engine.
+        return property === "measureText" ? { width: 6.6 * String(args[0] ?? "").length } : undefined;
+      };
     },
     set: (target, property, value) => {
       target[property as string] = value;
@@ -164,5 +170,97 @@ it("renders perspective images via the triangle mesh and plain images with one d
     const restoresAfter = ops.filter((op) => op.op === "restore").length;
     expect(savesAfter).toBe(restoresAfter);
     expect(savesAfter).toBe(12 * 12 * 2 + 3);
+  } finally { cleanup(); store.dispose(); }
+});
+
+/** Shared align-at-the-canvas harness: one photograph on the first copper
+ * layer, a mutable copper-layer stub, capture stubs and a pointer helper. */
+async function alignFixture() {
+  observerStubs.length = 0;
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 100, height: 80, close: vi.fn() })));
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(recordingContext().ctx);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(domRect(500, 400));
+  const doc: ProjectDoc = {
+    schemaVersion: 1, name: "Align guard", createdAt: "t", updatedAt: "t",
+    types: SEED_TYPES, boards: [], components: [], assets: {},
+  };
+  const store = createPlacementStore({ openProject: async () => ({ doc, assets: {}, path: "C:\\test.pcbre" }), save: vi.fn() });
+  await store.openProject("C:\\test.pcbre");
+  store.configureAutosave({ enabled: false, delayMs: 2000 });
+  const asset = { hash: "a".repeat(64), size: 8, name: "photo.png" };
+  store.visual.addImage(store.visual.activePcb()!.id, asset, "Front", 100, 80);
+  const imageId = store.visual.activePcb()!.images[0].id;
+  const layers = store.visual.activePcb()!.layers;
+  store.visual.updateImage(imageId, { layerId: layers[0] });
+  const [layer, setLayer] = createSignal(layers[0]);
+  const copper = {
+    layer, selected: () => null, highlightedNet: () => "", drawing: () => false,
+    down: () => false, move: () => {}, up: () => {}, key: () => false,
+    hit: () => null, draw: () => {}, setSelected: () => {}, cancel: () => {},
+    cancelDrag: () => {}, clearHover: () => {}, finish: () => {},
+  } as unknown as CopperEditor;
+  return { store, imageId, setLayer, layer, copper };
+}
+
+/** AC15 guidance guard: an in-progress align must survive switching the shown
+ * copper layer (the target photograph stays in the document; only the view
+ * filters), and still commit — the old layer-filtered disappearance check
+ * cancelled the tool instead, silently discarding the placed points. */
+it("keeps align alive across a copper-layer switch, forwards progress and commits", async () => {
+  const { store, imageId, setLayer, layer, copper } = await alignFixture();
+  const onToolEnd = vi.fn();
+  const progress: Array<{ placed: number; total: number } | null> = [];
+  try {
+    render(() => <VisualCanvas store={store} selected={imageId} select={() => {}} active opacityDraft={null} tool="align" flipX={false} flipY={false} onToolEnd={onToolEnd} onToolProgress={(p) => progress.push(p)} onPrompt={() => {}} copper={copper} />);
+    const canvas = screen.getByLabelText("Visual editor photographs") as HTMLCanvasElement;
+    Object.defineProperties(canvas, {
+      setPointerCapture: { value: vi.fn() },
+      hasPointerCapture: { value: () => false },
+      releasePointerCapture: { value: vi.fn() },
+    });
+    const click = (x: number, y: number) => {
+      for (const type of ["pointerdown", "pointerup"]) {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+        Object.defineProperty(event, "pointerId", { value: 3 });
+        Object.defineProperty(event, "buttons", { value: type === "pointerup" ? 0 : 1 });
+        fireEvent(canvas, event);
+      }
+    };
+    expect(progress[0]).toEqual({ placed: 0, total: 8 }); // begin reported
+    expect(onToolEnd).not.toHaveBeenCalled();
+    for (const [x, y] of [[40, 40], [120, 40], [120, 120], [40, 120]]) click(x, y);
+    expect(progress).toContainEqual({ placed: 4, total: 8 }); // half done
+    // Switch the shown layer away from the moving photograph: the image
+    // vanishes from the VIEW, not from the document — the tool must stay.
+    setLayer(layer() === store.visual.activePcb()!.layers[0]
+      ? store.visual.activePcb()!.layers[1]
+      : store.visual.activePcb()!.layers[0]);
+    expect(onToolEnd).not.toHaveBeenCalled();
+    // Reference clicks land anywhere; the 8th commits through the store.
+    for (const [x, y] of [[200, 60], [280, 60], [280, 160], [200, 160]]) click(x, y);
+    expect(store.visual.activePcb()!.images[0].warp).toBeDefined();
+    expect(onToolEnd).toHaveBeenCalled(); // commit-and-exit unpressed the tool
+    expect(progress.at(-1)).toBeNull(); // idle again
+  } finally { cleanup(); store.dispose(); }
+});
+
+/** Delete must be inert while a photograph tool runs: pressing it against a
+ * misplaced align marker must never delete the selected photograph. */
+it("gates Delete multi-delete on having no active tool", async () => {
+  const { store, imageId } = await alignFixture();
+  const onToolEnd = vi.fn();
+  try {
+    render(() => <VisualCanvas store={store} selected={imageId} select={() => {}} active opacityDraft={null} tool="align" flipX={false} flipY={false} onToolEnd={onToolEnd} onPrompt={() => {}} />);
+    const canvas = screen.getByLabelText("Visual editor photographs") as HTMLCanvasElement;
+    fireEvent.keyDown(canvas, { key: "Delete" });
+    expect(store.visual.activePcb()!.images).toHaveLength(1); // gated
+    expect(onToolEnd).not.toHaveBeenCalled();
+    fireEvent.keyDown(canvas, { key: "Escape" }); // the normal exit path
+    expect(onToolEnd).toHaveBeenCalled();
+    fireEvent.keyDown(canvas, { key: "Delete" });
+    expect(store.visual.activePcb()!.images).toHaveLength(0); // regular path
   } finally { cleanup(); store.dispose(); }
 });

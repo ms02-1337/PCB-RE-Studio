@@ -65,6 +65,21 @@ mapping (0003) and a strict asset boundary where image bytes never cross JS.
   which moves only `x`/`y` and `warp`. Rotation, flips and scales are never
   rewritten, so align is incremental and reversible; mirroring falls out of
   the solve naturally.
+- Align guidance (procedure clarity + work protection): while a photograph
+  tool runs, the canvas outlines the captured target with a dashed
+  moving-marker stroke in place of the selection outline — the selection can
+  change mid-procedure without touching the tool. Banners name the moving
+  image and mark the phase (the reference half reads "no selection needed,
+  just click"), with a persistent hint banner beneath; Backspace removes the
+  last placed marker with toast feedback, so one stray click never forces a
+  full restart. The frozen controller contract gains a second additive
+  method, `progress()`, reporting the align point count; the panel confirms
+  before any action that would discard ≥ 1 placed point (copper tool
+  buttons, the tool's own toolbar toggle-off, switching tools). The canvas
+  "target disappeared" guard checks every image of the active PCB —
+  switching the shown copper layer no longer cancels a live tool, while
+  deletion/undo still does — and the Delete multi-delete is inert while a
+  tool is active.
 - Rotate applies world-space deltas about the anchor: into `warp` when one is
   present, else into `rotation` (so quarter-turn-ish files keep small field
   sets). Resize (two known-dimension reference lines, one per axis) folds
