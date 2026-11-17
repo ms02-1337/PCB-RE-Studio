@@ -280,3 +280,37 @@ it("ignores component clicks and hover when components are hidden", async () => 
   expect(store.selectedId()).toBeNull();
   expect(store.boardSelected()).toBe(true);
 });
+
+it("rotates a marking 90 degrees from the context menu and undoes it", async () => {
+  const { store, canvas } = await setup();
+  // Make the marking non-square so the turn is observable: scene rect
+  // 205..235 x 5..15 (center 220,10), screen x 410..470, y 130..150.
+  store.updateComponent("r1", { shape: { rect: { x: 205, y: 5, w: 30, h: 10 } } });
+  fireEvent.contextMenu(canvas, { clientX: 430, clientY: 140 });
+  const cw = screen.getByRole("menuitem", { name: "Rotate 90° CW" }) as HTMLButtonElement;
+  const ccw = screen.getByRole("menuitem", { name: "Rotate 90° CCW" }) as HTMLButtonElement;
+  expect(cw.disabled).toBe(false);
+  expect(ccw.disabled).toBe(false);
+  fireEvent.click(cw);
+  // Center preserved, extents swapped.
+  expect(store.doc()!.components[0].shape).toEqual({ rect: { x: 215, y: -5, w: 10, h: 30 } });
+  expect(store.doc()!.components[0].refdes).toBe("R1");
+  // One undo entry restores the pre-rotation shape.
+  fireEvent.keyDown(canvas, { key: "z", ctrlKey: true });
+  expect(store.doc()!.components[0].shape).toEqual({ rect: { x: 205, y: 5, w: 30, h: 10 } });
+});
+
+it("disables rotation for a locked marking with a reason", async () => {
+  const { store, canvas } = await setup();
+  store.updateComponent("r1", { locked: true });
+  const shape = structuredClone(store.doc()!.components[0].shape);
+  fireEvent.contextMenu(canvas, { clientX: 430, clientY: 140 });
+  const cw = screen.getByRole("menuitem", { name: "Rotate 90° CW" }) as HTMLButtonElement;
+  const ccw = screen.getByRole("menuitem", { name: "Rotate 90° CCW" }) as HTMLButtonElement;
+  expect(cw.disabled).toBe(true);
+  expect(cw.title).toBe("Component is locked");
+  expect(ccw.disabled).toBe(true);
+  expect(ccw.title).toBe("Component is locked");
+  fireEvent.click(cw);
+  expect(store.doc()!.components[0].shape).toEqual(shape);
+});

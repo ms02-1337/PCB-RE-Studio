@@ -82,6 +82,29 @@ export function moveShape(shape: Shape, dx: number, dy: number): Shape {
   };
 }
 
+/** Quarter-turn rotation in place around the shape's own bbox center. Pure
+ * geometry: rect w/h swap, ellipse radii swap, polygon points turn - so the
+ * refdes label (always drawn horizontally, clipped to the shape) stays
+ * horizontal. Rect and ellipse turns are direction-independent; polygon
+ * points rotate clockwise on screen (y down): right of center lands below
+ * it. */
+export function rotateShape(shape: Shape, direction: "cw" | "ccw"): Shape {
+  const c = center(shape);
+  if ("rect" in shape) {
+    const { w, h } = shape.rect;
+    return { rect: { x: c.x - h / 2, y: c.y - w / 2, w: h, h: w } };
+  }
+  if ("ellipse" in shape) {
+    const { cx, cy, rx, ry } = shape.ellipse;
+    return { ellipse: { cx, cy, rx: ry, ry: rx } };
+  }
+  const turn =
+    direction === "cw"
+      ? (p: Point): Point => ({ x: c.x - (p.y - c.y), y: c.y + (p.x - c.x) })
+      : (p: Point): Point => ({ x: c.x + (p.y - c.y), y: c.y - (p.x - c.x) });
+  return { polygon: { points: shape.polygon.points.map(turn) } };
+}
+
 export function pointInPolygon(points: Point[], point: Point): boolean {
   let inside = false;
   for (let i = 0, j = points.length - 1; i < points.length; j = i++) {

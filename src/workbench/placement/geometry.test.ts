@@ -16,6 +16,7 @@ import {
   rectHandlePoints,
   resizeEllipse,
   resizeRect,
+  rotateShape,
   shapeHit,
 } from "./geometry";
 
@@ -54,6 +55,36 @@ it("moves shapes without mutating them", () => {
   expect(moveShape({ polygon: { points: triangle.points } }, 1, 1)).toEqual({
     polygon: { points: [{ x: 1, y: 1 }, { x: 11, y: 1 }, { x: 1, y: 11 }] },
   });
+});
+
+it("rotates rects and ellipses in place; the turn swaps extents around the center", () => {
+  const rect = { rect: { x: 2, y: 3, w: 8, h: 4 } };
+  // Center (6,5) is preserved; w/h swap re-anchors the top-left corner.
+  expect(rotateShape(rect, "cw")).toEqual({ rect: { x: 4, y: 1, w: 4, h: 8 } });
+  // Rect/ellipse turns are direction-independent.
+  expect(rotateShape(rect, "ccw")).toEqual(rotateShape(rect, "cw"));
+  const ellipse = { ellipse: { cx: 10, cy: 20, rx: 3, ry: 5 } };
+  expect(rotateShape(ellipse, "cw")).toEqual({ ellipse: { cx: 10, cy: 20, rx: 5, ry: 3 } });
+  expect(rotateShape(ellipse, "ccw")).toEqual({ ellipse: { cx: 10, cy: 20, rx: 5, ry: 3 } });
+  // The input shape is never mutated.
+  expect(rect.rect.w).toBe(8);
+});
+
+it("rotates polygons clockwise on screen and round-trips with CCW", () => {
+  const shape = { polygon: { points: triangle.points } };
+  const cw = rotateShape(shape, "cw");
+  // Center is the bbox center (5,5); y stays down, so clockwise on screen is
+  // (x,y) -> (cx-(y-cy), cy+(x-cx)): the vertex right of center lands below
+  // it. (0,0) -> (10,0), (10,0) -> (10,10), (0,10) -> (0,0).
+  expect(cw).toEqual({
+    polygon: { points: [{ x: 10, y: 0 }, { x: 10, y: 10 }, { x: 0, y: 0 }] },
+  });
+  // CW then CCW restores the original points exactly.
+  const back = rotateShape(cw, "ccw");
+  expect(back).toEqual({ polygon: { points: triangle.points } });
+  // The rotated outline still hit-tests where the turn put it.
+  const box = bbox(cw);
+  expect(shapeHit(cw, { x: box.x + box.w / 2, y: box.y + box.h / 2 }, 0)).toBe(true);
 });
 
 it("hit tests rect, ellipse, and polygon with tolerance", () => {

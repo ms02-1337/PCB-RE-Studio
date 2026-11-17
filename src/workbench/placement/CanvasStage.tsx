@@ -761,6 +761,18 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
         { label: "Copy", shortcut: "Ctrl+C", run: () => store.copyComponent(hit.id) },
         { label: "Duplicate", shortcut: "Ctrl+D", run: () => store.duplicateComponent(hit.id) },
         {
+          label: "Rotate 90° CW",
+          disabled: hit.locked,
+          reason: "Component is locked",
+          run: () => store.updateComponent(hit.id, { shape: geo.rotateShape(hit.shape, "cw") }),
+        },
+        {
+          label: "Rotate 90° CCW",
+          disabled: hit.locked,
+          reason: "Component is locked",
+          run: () => store.updateComponent(hit.id, { shape: geo.rotateShape(hit.shape, "ccw") }),
+        },
+        {
           label: hit.locked ? "Unlock" : "Lock",
           run: () => store.updateComponent(hit.id, { locked: !hit.locked }),
         },

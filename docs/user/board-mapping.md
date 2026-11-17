@@ -96,7 +96,8 @@ With the **Select** tool (V):
 - Click a marking to select it; drag to move it. Drag its edges or corners to resize — rectangles and ellipses both resize from edges and corners.
 - **Arrow keys** nudge the selection (hold **Shift** for 10-pixel steps), **Delete** removes it, **Ctrl/Cmd+D** duplicates, **Escape** clears the selection.
 - **Ctrl/Cmd+C** copies the selected marking and **Ctrl/Cmd+V** pastes it as a new marking — fresh reference designator, offset by 12 board pixels, always unlocked, one undo step, and the copy is selected. A locked marking can still be copied; the paste lands on the active tab's picture (switching tabs re-targets it), and the clipboard survives deleting the original. If the OS clipboard holds a screenshot image, **Ctrl/Cmd+V** attaches it as a photo first — see [Component photos](#component-photos).
-- Right-click a marking for its context menu: copy, paste, duplicate, lock/unlock, bring to front, send to back, delete. **Paste** is disabled (with a hint) until you have copied a marking.
+- Right-click a marking for its context menu: copy, paste, duplicate, rotate 90° clockwise/counterclockwise, lock/unlock, bring to front, send to back, delete. **Paste** is disabled (with a hint) until you have copied a marking; the rotate actions are disabled while the marking is locked.
+- **Rotate 90° CW / CCW** turns the marking in place around its own center — rectangles swap width and height, ellipses swap their radii, and traced outlines turn with it. The reference label always stays horizontal, and each rotation is a single undo step.
 - Clicking a photo selects the picture (a component under the cursor wins).
 - Dragging an unlocked picture moves it — and its markings travel with it.
 
