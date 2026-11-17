@@ -212,6 +212,7 @@ body.hide-components .scene-overlay { display: none !important; }
 .photo-open .photo { display: block; margin: 0; width: 100%; height: auto; }
 .zoom-toolbar { display: flex; align-items: center; gap: 6px; margin-left: auto; flex: 0 0 auto; }
 .zoom-toolbar button, .photo-viewer button { color: var(--text); background: var(--raised); border: 1px solid var(--border); border-radius: 3px; padding: 5px 10px; cursor: pointer; }
+button[aria-pressed="true"] { background: var(--surface); border-color: var(--muted); box-shadow: inset 2px 0 0 var(--accent); }
 button:hover { border-color: var(--muted); }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .scene-footprint { position: relative; width: 100%; height: 100%; overflow: hidden; }
@@ -266,7 +267,7 @@ const SCRIPT = `(function () {
     toggleComponentsBtn.addEventListener("click", function () {
       componentsVisible = !componentsVisible;
       document.body.classList.toggle("hide-components", !componentsVisible);
-      toggleComponentsBtn.setAttribute("aria-pressed", componentsVisible ? "true" : "false");
+      toggleComponentsBtn.setAttribute("aria-pressed", componentsVisible ? "false" : "true");
       toggleComponentsBtn.textContent = componentsVisible ? "Hide components" : "Show components";
       toggleComponentsBtn.title = componentsVisible ? "Hide all components" : "Show all components";
       if (!componentsVisible) {
@@ -489,7 +490,7 @@ ${STYLE}
   <h1 title="${esc(doc.name)}${doc.description ? ` - ${esc(doc.description)}` : ""}">${esc(doc.name)}</h1>
   <p class="meta" title="Created ${esc(doc.createdAt)} · Updated ${esc(doc.updatedAt)}">Created ${esc(doc.createdAt)} · Updated ${esc(doc.updatedAt)}</p>
 <div class="zoom-toolbar" role="toolbar" aria-label="Board controls">
-  <button type="button" id="toggle-components" aria-pressed="true" title="Hide all components">Hide components</button>
+  <button type="button" id="toggle-components" aria-pressed="false" title="Hide all components">Hide components</button>
   <button type="button" data-scene-zoom="out" aria-label="Zoom out">−</button>
   <output id="scene-zoom-level" aria-live="polite">100%</output>
   <button type="button" data-scene-zoom="in" aria-label="Zoom in">+</button>

@@ -180,7 +180,7 @@ export function Toolbar(props: { store: PlacementStore }) {
         class="pl-tool-btn"
         title={store.showComponents() ? "Hide all components" : "Show all components"}
         aria-label={store.showComponents() ? "Hide all components" : "Show all components"}
-        aria-pressed={store.showComponents()}
+        aria-pressed={!store.showComponents()}
         disabled={!store.doc()}
         onClick={() => store.toggleShowComponents()}
       >

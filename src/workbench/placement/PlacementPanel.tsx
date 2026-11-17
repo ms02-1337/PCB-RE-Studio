@@ -66,7 +66,7 @@ export function PlacementPanel(props: {
           onClick={() => store.toggleShowComponents()}
           disabled={!store.doc()}
           title={store.showComponents() ? "Hide all components" : "Show all components"}
-          aria-pressed={store.showComponents()}
+          aria-pressed={!store.showComponents()}
         >
           <ActionIcon name={store.showComponents() ? "Hide" : "View"} />
           {store.showComponents() ? "Hide components" : "Show components"}

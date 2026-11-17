@@ -221,14 +221,14 @@ it("toolbar toggles component visibility", async () => {
   await store.openProject("C:\\p.pcbre");
   render(() => <Toolbar store={store} />);
   const toggleBtn = screen.getByRole("button", { name: "Hide all components" });
-  expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+  expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
 
   fireEvent.click(toggleBtn);
   expect(store.showComponents()).toBe(false);
-  expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+  expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
   expect(toggleBtn.title).toBe("Show all components");
 
   fireEvent.click(toggleBtn);
   expect(store.showComponents()).toBe(true);
-  expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+  expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
 });
