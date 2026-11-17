@@ -1321,6 +1321,24 @@ export function VisualCanvas(props: {
           redraw();
         }}
         onKeyDown={(e) => {
+          // Ctrl+C / Ctrl+V duplicate the selected placed component (before
+          // the plain-key dispatch: editor.key() only handles r/Escape/Del).
+          // The element clipboard is app-internal; the OS clipboard image is
+          // not involved here. Holding the combo does not repeat a paste.
+          if (!controller.tool() && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+            const combo = e.key.toLowerCase();
+            if (combo === "c" && !e.repeat) {
+              if (props.components?.copySelected()) e.preventDefault();
+              return;
+            }
+            if (combo === "v" && !e.repeat) {
+              if (props.components?.pasteClipboard()) {
+                e.preventDefault();
+                redraw();
+              }
+              return;
+            }
+          }
           if (!controller.tool() && props.components?.key(e.key)) {
             e.preventDefault();
             redraw();

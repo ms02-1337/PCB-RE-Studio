@@ -6,7 +6,7 @@ import { ActionIcon } from "../ActionIcon";
 // and the pending crop).
 
 import { For, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
-import type { Component } from "./projectDoc";
+import type { AssetInfo, Component } from "./projectDoc";
 import type { PlacementStore } from "./store";
 import { TypeCombobox } from "./TypeCombobox";
 import { displaySize } from "./boardTransform";
@@ -37,6 +37,18 @@ export function PropertiesPanel(props: {
   const preview = () => !isTauri();
   const duplicates = () => store.duplicateRefdesSet();
 
+  /** Attaches an imported asset to the component `id` as an additional photo.
+   * False when the selection vanished or locked mid-import (project changed):
+   * the caller must not report an error for a lost race. */
+  const attachAsset = (info: AssetInfo, id: string): boolean => {
+    const current = store.doc()?.components.find((item) => item.id === id);
+    if (!current || current.locked) return false;
+    store.registerAsset(info);
+    const images = current.imageHashes ?? (current.imageHash ? [current.imageHash] : []);
+    store.updateComponent(id, { imageHash: undefined, imageHashes: [...new Set([...images, info.hash])] });
+    return true;
+  };
+
   const attachImage = async (clipboard: boolean) => {
     const target = component();
     if (!target || target.locked || imageBusy() || preview()) return;
@@ -50,17 +62,44 @@ export function PropertiesPanel(props: {
       const source = clipboard ? null : await pickImageImport();
       if (!valid() || (!clipboard && !source)) return;
       const info = clipboard ? await assetImportClipboardImage() : await assetImport(source!);
-      if (!valid()) return;
-      const current = store.doc()?.components.find((item) => item.id === id);
-      if (!current || current.locked) return;
-      store.registerAsset(info);
-      const images = current.imageHashes ?? (current.imageHash ? [current.imageHash] : []);
-      store.updateComponent(id, { imageHash: undefined, imageHashes: [...new Set([...images, info.hash])] });
+      if (valid()) attachAsset(info, id);
     } catch (failure) {
       if (valid()) setError(failure instanceof Error ? failure.message : "The image could not be attached.");
     } finally {
       if (!disposed) setImageBusy(false);
     }
+  };
+
+  /** Ctrl+V arbiter for Board Mapping: the OS clipboard IMAGE wins (it
+   * attaches to the selected unlocked component — the documented paste-image
+   * flow); only when the OS clipboard holds no usable image does a copied
+   * MARKING paste as a new component (Ctrl+C / Ctrl+V). "No usable image"
+   * covers the bridge's clipboard-miss code and browser preview, so preview
+   * keeps skipping silently when nothing can paste. */
+  const pasteShortcut = async () => {
+    const target = component();
+    const session = store.projectSession();
+    const path = store.projectPath();
+    const valid = () => !disposed && session === store.projectSession() && path === store.projectPath();
+    if (target && !target.locked && !preview()) {
+      const id = target.id;
+      setImageBusy(true);
+      setError("");
+      try {
+        const info = await assetImportClipboardImage();
+        if (valid() && attachAsset(info, id)) return;
+      } catch (failure) {
+        const code = (failure as { code?: unknown } | null)?.code;
+        if (code !== "clipboard_no_image" && code !== "preview_unavailable") {
+          if (valid()) setError(failure instanceof Error ? failure.message : "The image could not be attached.");
+          return;
+        }
+        // No usable OS image: fall through to the element clipboard.
+      } finally {
+        if (!disposed) setImageBusy(false);
+      }
+    }
+    if (store.canPasteComponent()) store.pasteComponent();
   };
 
   onMount(() => {
@@ -69,9 +108,13 @@ export function PropertiesPanel(props: {
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='dialog'], dialog")) return;
       if (panelElement.closest("[hidden], [inert]") || store.typeManagerOpen() || document.querySelector("[role='dialog'], dialog[open]")) return;
-      if (preview() || !component() || component()!.locked || imageBusy()) return;
+      if (imageBusy()) return;
+      // The OS image paste needs a selectable unlocked component; the
+      // element clipboard pastes regardless of selection. When neither can
+      // happen, the event stays unprevented (plain no-op, as before).
+      if ((!component() || component()!.locked) && !store.canPasteComponent()) return;
       event.preventDefault();
-      void attachImage(true);
+      void pasteShortcut();
     };
     document.addEventListener("keydown", paste);
     onCleanup(() => document.removeEventListener("keydown", paste));

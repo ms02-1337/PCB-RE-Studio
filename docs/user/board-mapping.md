@@ -68,7 +68,7 @@ Bottom actions: **Lock** (a locked component ignores edits), **Duplicate** (crea
 
 A component can carry several photographs — the part's top marking, a close-up, the back side:
 
-1. In the **Image** section, click **Browse…** to choose a file, or **Paste image** to grab whatever image is on the clipboard (**Ctrl/Cmd+V** works while a component is selected).
+1. In the **Image** section, click **Browse…** to choose a file, or **Paste image** to grab whatever image is on the clipboard (**Ctrl/Cmd+V** works while a component is selected — an image on the clipboard wins; only when there is no usable image does the shortcut paste a copied marking instead).
 2. Each photo gets a caption — type a per-photo name in its input.
 3. Click a thumbnail to open a large viewer with zoom controls and drag-to-pan; close it with **Escape**, the backdrop or its close button.
 4. Remove a photo with the trash button beside its caption.
@@ -95,7 +95,8 @@ With the **Select** tool (V):
 
 - Click a marking to select it; drag to move it. Drag its edges or corners to resize — rectangles and ellipses both resize from edges and corners.
 - **Arrow keys** nudge the selection (hold **Shift** for 10-pixel steps), **Delete** removes it, **Ctrl/Cmd+D** duplicates, **Escape** clears the selection.
-- Right-click a marking for its context menu: duplicate, lock/unlock, bring to front, send to back, delete.
+- **Ctrl/Cmd+C** copies the selected marking and **Ctrl/Cmd+V** pastes it as a new marking — fresh reference designator, offset by 12 board pixels, always unlocked, one undo step, and the copy is selected. A locked marking can still be copied; the paste lands on the active tab's picture (switching tabs re-targets it), and the clipboard survives deleting the original. If the OS clipboard holds a screenshot image, **Ctrl/Cmd+V** attaches it as a photo first — see [Component photos](#component-photos).
+- Right-click a marking for its context menu: copy, paste, duplicate, lock/unlock, bring to front, send to back, delete. **Paste** is disabled (with a hint) until you have copied a marking.
 - Clicking a photo selects the picture (a component under the cursor wins).
 - Dragging an unlocked picture moves it — and its markings travel with it.
 

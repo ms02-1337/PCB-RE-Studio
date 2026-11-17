@@ -590,6 +590,49 @@ it("supports Ctrl/Cmd+V while preserving text paste and ignoring hidden, dialog,
   expect(keyboard(document.body)).toBe(true);
 });
 
+it("falls back to pasting the copied element when the OS clipboard has no image", async () => {
+  const store = await makeStore(imageDoc(), "c1");
+  panel(store);
+  mocks.assetImportClipboardImage.mockRejectedValue(
+    Object.assign(new Error("The clipboard does not contain a supported image. Copy an image and try again."), {
+      code: "clipboard_no_image",
+    }),
+  );
+  expect(store.copyComponent("c1")).toBe(true);
+  expect(fireEvent.keyDown(document.body, { key: "v", ctrlKey: true })).toBe(false);
+  await waitFor(() => expect(store.doc()!.components).toHaveLength(2));
+  const copy = store.doc()!.components[1];
+  expect(copy.refdes).toBe("U2");
+  expect(copy.locked).toBe(false);
+  expect(store.selectedId()).toBe(copy.id);
+  expect(mocks.assetImportClipboardImage).toHaveBeenCalledTimes(1);
+});
+
+it("element-pastes with a locked selection once the OS clipboard has no image", async () => {
+  const store = await makeStore(imageDoc(), "c1");
+  panel(store);
+  mocks.assetImportClipboardImage.mockRejectedValue(
+    Object.assign(new Error("The clipboard does not contain a supported image."), {
+      code: "clipboard_no_image",
+    }),
+  );
+  expect(store.copyComponent("c1")).toBe(true);
+  store.updateComponent("c1", { locked: true });
+  fireEvent.keyDown(document.body, { key: "v", ctrlKey: true });
+  await waitFor(() => expect(store.doc()!.components).toHaveLength(2));
+  expect(store.doc()!.components[1].locked).toBe(false);
+});
+
+it("reports unknown clipboard failures without element paste fallback", async () => {
+  const store = await makeStore(imageDoc(), "c1");
+  panel(store);
+  mocks.assetImportClipboardImage.mockRejectedValue(new Error("The clipboard image could not be read."));
+  expect(store.copyComponent("c1")).toBe(true);
+  fireEvent.keyDown(document.body, { key: "v", ctrlKey: true });
+  await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("could not be read"));
+  expect(store.doc()!.components).toHaveLength(1);
+});
+
 it("retains the original browse target and ignores completion after project changes or locking", async () => {
   const store = await makeStore(imageDoc(), "c1");
   const second = store.duplicateComponent("c1");

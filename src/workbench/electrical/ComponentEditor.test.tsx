@@ -736,3 +736,71 @@ it("renders component layer dropdown with front and back layers only and updates
   expect(store.visual.activePcb()!.components![0].layerId).toBe(l1);
   expect(layerSelect.value).toBe(l1);
 });
+
+describe("component clipboard (Ctrl+C / Ctrl+V)", () => {
+  const place = () => {
+    editor.arm(definition);
+    editor.down({ x: 0, y: 0 });
+    editor.key("Escape");
+    editor.down({ x: 0, y: 0 });
+  };
+
+  it("pastes a copied component with fresh reference, offset, terminals and no links", () => {
+    place();
+    // Give the source a pad net and a marking link to prove paste strips
+    // both instead of duplicating them.
+    fireEvent.change(screen.getByRole("combobox", { name: "Net for U1 pad 1" }), {
+      target: { value: "POWER" },
+    });
+    const markingId = store.addComponent({
+      boardId: "scene",
+      typeId: "resistor",
+      refdes: "R1",
+      shape: { rect: { x: 0, y: 0, w: 5, h: 5 } },
+    });
+    const linked = structuredClone(store.visual.activePcb()!);
+    linked.components![0].markingId = markingId;
+    store.visual.replacePcb(linked);
+    const source = store.visual.activePcb()!.components![0];
+    expect(editor.copySelected()).toBe(true);
+    expect(editor.pasteClipboard()).toBe(true);
+    const pcb = store.visual.activePcb()!;
+    expect(pcb.components).toHaveLength(2);
+    const clone = pcb.components![1];
+    expect(clone.id).not.toBe(source.id);
+    expect(clone.reference).toBe("U2");
+    expect(clone.x).toBe(source.x + 12);
+    expect(clone.y).toBe(source.y + 12);
+    expect(clone.rotation).toBe(source.rotation);
+    expect(clone.layerId).toBe(source.layerId);
+    expect(clone.locked).toBe(false);
+    expect(clone.markingId).toBeUndefined();
+    // Terminals are regenerated fresh: same numbers, no net, no NC.
+    expect(clone.terminals.map((t) => t.number)).toEqual(["1", "2"]);
+    expect(clone.terminals.every((t) => !t.netId && !t.nc)).toBe(true);
+    expect(editor.selected()).toBe(clone.id);
+    // The source keeps its net and marking; one undo removes only the copy.
+    expect(source.terminals[0].netId).toBeTruthy();
+    expect(source.markingId).toBe(markingId);
+    store.undo();
+    expect(store.visual.activePcb()!.components).toHaveLength(1);
+    expect(editor.selected()).toBe("");
+  });
+
+  it("keeps the clipboard usable after the copied component is removed", () => {
+    place();
+    expect(editor.copySelected()).toBe(true);
+    editor.remove();
+    expect(store.visual.activePcb()!.components ?? []).toHaveLength(0);
+    expect(editor.pasteClipboard()).toBe(true);
+    const pcb = store.visual.activePcb()!;
+    expect(pcb.components).toHaveLength(1);
+    // The reference sequence restarts from the now-empty PCB.
+    expect(pcb.components![0].reference).toBe("U1");
+  });
+
+  it("refuses element copy without a selection and paste without a clipboard", () => {
+    expect(editor.copySelected()).toBe(false);
+    expect(editor.pasteClipboard()).toBe(false);
+  });
+});

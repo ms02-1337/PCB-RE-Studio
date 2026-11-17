@@ -27,11 +27,12 @@ Shortcuts are shown on button tooltips throughout the application. **Ctrl/Cmd** 
 | `Space` (hold)                        | Pan                                                              |
 | Arrow keys                            | Nudge selection (Shift = 10 px steps)                            |
 | `Delete` / `Backspace`                | Delete selection                                                 |
+| `Ctrl/Cmd+C`                          | Copy the selected marking (works while locked)                   |
 | `Ctrl/Cmd+D`                          | Duplicate selection                                              |
 | `Enter`                               | Close a polygon                                                  |
 | `Backspace` (while drawing a polygon) | Remove the last polygon point                                    |
 | `Escape`                              | Clear selection / cancel crop or drag                            |
-| `Ctrl/Cmd+V`                          | Paste an image onto the selected component                       |
+| `Ctrl/Cmd+V`                          | Paste an image onto the selected component; when the OS clipboard has no image, paste the copied marking instead |
 
 ## Visual Editor
 
@@ -41,6 +42,8 @@ Shortcuts are shown on button tooltips throughout the application. **Ctrl/Cmd** 
 | Arrow keys                                | Reorder the selected image card in the sidebar        |
 | `Escape`                                  | Return to Select; cancel the active tool or placement |
 | `R`                                       | Rotate a component while placing it                   |
+| `Ctrl/Cmd+C`                              | Copy the selected placed component                    |
+| `Ctrl/Cmd+V`                              | Paste a copy (fresh reference, offset, fresh unconnected terminals) |
 | `Shift` (while drawing)                   | 15° snap in Rotate; bypass snapping for copper points |
 | `Shift` (while dragging the rotate gizmo) | Snap rotation to 15° steps                            |
 

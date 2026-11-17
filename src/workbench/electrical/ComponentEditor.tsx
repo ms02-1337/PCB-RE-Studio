@@ -14,9 +14,10 @@ import {
   componentWorldBounds,
   replacementBoards,
   padPoint,
+  terminalNumbers,
 } from "./domain";
 import { mergeNets, newNet, ncContacts } from "../visual/copper";
-import { layerLabel, type VisualPcb } from "../visual/model";
+import { layerLabel, visualId, type VisualPcb } from "../visual/model";
 import { NetSelector } from "../visual/NetSelector";
 import { ComponentManager } from "./ComponentManager";
 import { ActionIcon } from "../ActionIcon";
@@ -271,6 +272,58 @@ export function createComponentEditor(
       c.terminals.map((t) => c.id + ":" + t.number),
     );
   };
+  // ---- element clipboard (Ctrl+C / Ctrl+V) --------------------------------
+  // App-internal clipboard for ONE placed electrical component. Paste
+  // re-clones it into the ACTIVE PCB: fresh id and reference, +12/+12
+  // offset, unlocked, no marking link (one marking maps to one component),
+  // and FRESH unconnected terminals — net membership is deliberately not
+  // copied, so a pasted part starts unconnected instead of silently joining
+  // the source's nets. The layer survives when the target PCB has it, else
+  // the placement layer applies.
+  let componentClipboard: ElectricalComponent | null = null;
+
+  /** True when a selected component was cloned to the clipboard. */
+  const copySelected = (): boolean => {
+    const c = current();
+    if (!c || !pcb()) return false;
+    componentClipboard = structuredClone(c);
+    return true;
+  };
+
+  /** Pastes the clipboard component into the active PCB (one commit). True
+   * when a paste attempt ran, so the caller consumes the shortcut; the copy
+   * is selected only when it actually landed (commit can bail on a declined
+   * NC dialog). False when the clipboard is empty or the tab is inactive. */
+  const pasteClipboard = (): boolean => {
+    const source = componentClipboard;
+    if (!source || !pcb() || !active()) return false;
+    const next = copy();
+    const clone = structuredClone(source);
+    delete clone.markingId; // one marking maps to one component
+    const layers = next.layers ?? [];
+    let n = 1;
+    const prefix = source.definition.referencePrefix || "U";
+    while (next.components?.some((c) => c.reference === prefix + n)) n++;
+    const c: ElectricalComponent = {
+      ...clone,
+      id: visualId(),
+      reference: prefix + n,
+      x: source.x + 12,
+      y: source.y + 12,
+      layerId: layers.includes(source.layerId) ? source.layerId : targetPlacementLayer(next),
+      locked: false,
+      terminals: terminalNumbers(source.definition).map((number) => ({
+        number,
+        ...(source.definition.ncPins?.includes(number) ? { nc: true } : {}),
+      })),
+    };
+    (next.components ??= []).push(c);
+    ensureSchematic(next);
+    commit(next, c.terminals.map((t) => c.id + ":" + t.number));
+    // commit can bail (declined NC dialog): only select a copy that landed.
+    if (pcb()?.components?.some((x) => x.id === c.id)) setSelected(c.id);
+    return true;
+  };
   const open = (ids: string[] = []) => {
     setReplacement(ids);
     setManager(true);
@@ -342,6 +395,8 @@ export function createComponentEditor(
     current,
     open,
     remove,
+    copySelected,
+    pasteClipboard,
     Inspector: () => {
       const BoardMappingSelector = (props: {
         value: () => string | undefined;

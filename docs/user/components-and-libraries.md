@@ -72,6 +72,13 @@ Select a placed component to edit it in the Selection details panel:
 - **Terminals** — the pad table assigns each numbered terminal a **Net** or **NC**. Pad nets use the same filterable combobox as vias: typing filters the matching nets and **Enter** or **+** creates a new net with an unknown name. Confirming an assignment on an NC pin asks to clear the NC flag; marking a connected pin NC asks to detach the net.
 - **Board Mapping link** — optionally link the component to its marking in the Board Mapping tab.
 
+### Copying and pasting a placed component
+
+With the canvas focused and the Select tool active, **Ctrl/Cmd+C** copies the selected component and **Ctrl/Cmd+V** pastes a duplicate one undo step away:
+
+- The copy gets the next free reference (`U1` → `U2`) and sits offset by 12 px down-right; rotation, scale, layer, value and part name carry over.
+- It is never locked, loses the Board Mapping link (one marking links one component), and its terminals start fresh — same pin numbers and NC pins as the definition, but **no nets**: a pasted part does not silently join the original's nets.
+
 <!-- TODO(capture): the component inspector with the terminal/pin table showing nets and NC checkboxes. -->
 
 ![The component inspector with pin assignments](images/component-inspector-visual.png)
