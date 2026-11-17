@@ -585,6 +585,12 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           </div>
           <Show when={leftOpen()}>
             <div class="ve-image-list">
+              <Show when={props.store.visualLoadingMessage()}>
+                <div class="ve-image-loading-card" role="status">
+                  <span class="ve-loading-spinner" aria-hidden="true" />
+                  <span>{props.store.visualLoadingMessage()}</span>
+                </div>
+              </Show>
               <For
                 each={[...(visual.activePcb()?.images ?? [])]
                   .reverse()

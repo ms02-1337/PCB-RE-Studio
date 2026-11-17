@@ -264,3 +264,33 @@ it("gates Delete multi-delete on having no active tool", async () => {
     expect(store.visual.activePcb()!.images).toHaveLength(0); // regular path
   } finally { cleanup(); store.dispose(); }
 });
+
+it("renders a loading banner when visual loading message is present", async () => {
+  const { store } = await alignFixture();
+  try {
+    render(() => (
+      <VisualCanvas
+        store={store}
+        selected={null}
+        select={() => {}}
+        active
+        opacityDraft={null}
+        tool={null}
+        flipX={false}
+        flipY={false}
+        onToolEnd={() => {}}
+        onPrompt={() => {}}
+      />
+    ));
+    // Initial fixture image finishes loading into canvas cache
+    await vi.waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+
+    const flowPromise = store.addVisualImageFlow(["C:\\large.png"]);
+    expect(screen.getByRole("status").textContent).toContain("Loading image: large...");
+    await flowPromise;
+    await vi.waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+  } finally {
+    cleanup();
+    store.dispose();
+  }
+});

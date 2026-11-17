@@ -20,7 +20,7 @@ import type { View } from "./view";
 import type { LoadedProject, SaveResult } from "../../bridge/project";
 import { ProjectBridgeError } from "../../bridge/project";
 import * as bridge from "../../bridge/project";
-import { pickHtmlExportPath, pickImageImport, pickProjectImportSource, pickProjectOpen, pickProjectSave } from "../../bridge/dialog";
+import { pickHtmlExportPath, pickImageImport, pickImagesImport, pickProjectImportSource, pickProjectOpen, pickProjectSave } from "../../bridge/dialog";
 import { addRecent, removeRecent } from "../projects/recent";
 
 export const AUTOSAVE_DELAY_MS = 2000;
@@ -910,25 +910,41 @@ export function createPlacementStore(
     doc()?.components.filter((component) => component.boardId === boardId).length ?? 0;
 
   const visual = createVisualActions(doc, mutate);
-  const addVisualImageFlow = () => guarded(async () => {
+  const [visualLoadingMessage, setVisualLoadingMessage] = createSignal<string | null>(null);
+  const addVisualImageFlow = (explicitPaths?: string[]) => guarded(async () => {
     const session = projectSession();
     const pcbId = visual.activePcb()?.id;
     const valid = () => projectSession() === session && visual.activePcb()?.id === pcbId && Boolean(doc());
     if (!pcbId || !valid()) return;
-    const path = await pickImageImport();
-    if (!path || !valid()) return;
-    const asset = await assets.importAsset(path);
-    if (!valid()) return;
-    const bytes = await assets.readAsset(asset.hash);
-    if (!valid()) return;
-    const bitmap = await createImageBitmap(new Blob([bytes]));
-    const { width, height } = bitmap; bitmap.close();
-    if (!valid()) return;
-    if (!width || !height) throw new Error("The image has no usable dimensions.");
-    visual.addImage(pcbId, asset, fileBaseName(path), width, height);
+    const selection = explicitPaths ?? await (typeof pickImagesImport === "function" ? pickImagesImport() : pickImageImport());
+    if (!selection || !valid()) return;
+    const paths = Array.isArray(selection) ? selection : [selection];
+    if (paths.length === 0 || !valid()) return;
+    try {
+      for (let i = 0; i < paths.length; i++) {
+        const path = paths[i];
+        if (!valid()) return;
+        setVisualLoadingMessage(
+          paths.length === 1
+            ? `Loading image: ${fileBaseName(path)}...`
+            : `Loading images (${i + 1}/${paths.length}): ${fileBaseName(path)}...`,
+        );
+        const asset = await assets.importAsset(path);
+        if (!valid()) return;
+        const bytes = await assets.readAsset(asset.hash);
+        if (!valid()) return;
+        const bitmap = await createImageBitmap(new Blob([bytes]));
+        const { width, height } = bitmap; bitmap.close();
+        if (!valid()) return;
+        if (!width || !height) throw new Error(`The image '${fileBaseName(path)}' has no usable dimensions.`);
+        visual.addImage(pcbId, asset, fileBaseName(path), width, height);
+      }
+    } finally {
+      setVisualLoadingMessage(null);
+    }
   });
   return {
-    visual, addVisualImageFlow,
+    visual, addVisualImageFlow, visualLoadingMessage,
     undo, redo, canUndo, canRedo, sceneComponents,
     doc,
     projectPath,

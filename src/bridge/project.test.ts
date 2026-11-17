@@ -40,6 +40,7 @@ import {
   pickExportPath,
   pickHtmlExportPath,
   pickImageImport,
+  pickImagesImport,
   pickProjectOpen,
   pickProjectImportSource,
   pickProjectSave,
@@ -72,6 +73,7 @@ it("throws an honest preview error without invoking anything", async () => {
     () => pickProjectImportSource(),
     () => pickProjectSave(),
     () => pickImageImport(),
+    () => pickImagesImport(),
     () => pickDatasheetImport(),
     () => pickExportPath("a.pdf"),
     () => pickHtmlExportPath("a.html"),
@@ -160,6 +162,14 @@ it("wraps native pickers with project and asset filters", async () => {
     directory: false,
     filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp"] }],
   });
+  mocks.dialogOpen.mockResolvedValue(["C:\\board1.png", "C:\\board2.png"]);
+  expect(await pickImagesImport()).toEqual(["C:\\board1.png", "C:\\board2.png"]);
+  expect(mocks.dialogOpen).toHaveBeenLastCalledWith({
+    multiple: true,
+    directory: false,
+    filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp"] }],
+  });
+  mocks.dialogOpen.mockResolvedValue("C:\\board.png");
   expect(await pickProjectImportSource()).toBe("C:\\board.png");
   expect(mocks.dialogOpen).toHaveBeenLastCalledWith({
     multiple: false,

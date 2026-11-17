@@ -127,6 +127,46 @@
 .ve-toolbar button .action-icon { margin-right:0; }
 .ve-tool-separator { width: 1px; height: 18px; align-self: center; margin: 0 4px; background: var(--border); flex-shrink: 0; }
 .ve-toast { position:absolute; left:50%; bottom:44px; transform:translateX(-50%); background:var(--surface); border:1px solid var(--border); padding:5px 12px; border-radius:4px; pointer-events:none; z-index:2; white-space:nowrap; }
+.ve-loading-banner {
+  position: absolute;
+  left: 50%;
+  bottom: 44px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: rgba(22, 24, 29, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 8px 16px;
+  border-radius: 4px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+  color: #f0f2f5;
+  font-size: 13px;
+  pointer-events: none;
+  z-index: 10;
+  white-space: nowrap;
+}
+.ve-loading-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.2);
+  border-top-color: var(--focus, #ffcd11);
+  border-radius: 50%;
+  animation: component-library-spin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+.ve-image-loading-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  margin: 4px 8px;
+  background: var(--surface, #1e2024);
+  border: 1px dashed var(--focus, #ffcd11);
+  border-radius: 4px;
+  font-size: 12px;
+  color: var(--text, #e1e4e8);
+}
 
 /* Value prompt modal */
 .ve-value-dialog { width:380px; max-width:100%; padding:0; }
@@ -990,7 +1030,7 @@
 }
 @keyframes component-library-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) {
-  .component-library-spinner { animation: none; }
+  .component-library-spinner, .ve-loading-spinner { animation: none; }
 }
 
 /* The wizard gives remaining space to previews; only result rows scroll. */

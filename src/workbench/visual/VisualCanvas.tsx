@@ -145,9 +145,13 @@ export function VisualCanvas(props: {
   let capturedPointer: number | undefined;
   let identity = "";
   const [loadError, setLoadError] = createSignal("");
+  const [pendingCount, setPendingCount] = createSignal(0);
   const [retry, setRetry] = createSignal(0);
   const [toast, setToast] = createSignal<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  const loadingMessage = () =>
+    props.store.visualLoadingMessage() ||
+    (pendingCount() > 1 ? "Loading images..." : pendingCount() === 1 ? "Loading image..." : null);
   const images = () =>
     (props.store.visual.activePcb()?.images ?? []).filter(
       (image) =>
@@ -681,6 +685,7 @@ export function VisualCanvas(props: {
     for (const hash of hashes)
       if (!cache.has(hash) && !pending.has(hash) && !failed.has(hash)) {
         pending.add(hash);
+        setPendingCount(pending.size);
         void assetRead(hash)
           .then((bytes) => createImageBitmap(new Blob([bytes])))
           .then((bitmap) => {
@@ -698,6 +703,7 @@ export function VisualCanvas(props: {
           })
           .finally(() => {
             pending.delete(hash);
+            setPendingCount(pending.size);
           });
       }
     redraw();
@@ -1408,6 +1414,12 @@ export function VisualCanvas(props: {
       {toast() && (
         <div class="ve-toast" role="status" aria-live="polite">
           {toast()}
+        </div>
+      )}
+      {loadingMessage() && (
+        <div class="ve-loading-banner" role="status" aria-live="polite">
+          <span class="ve-loading-spinner" aria-hidden="true" />
+          <span>{loadingMessage()}</span>
         </div>
       )}
       {loadError() && (
