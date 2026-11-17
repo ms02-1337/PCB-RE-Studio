@@ -262,3 +262,21 @@ it("prefers the device-pixel content box and falls back to css × dpr on an empt
   expect(canvas.width).toBe(600);
   expect(canvas.height).toBe(400);
 });
+
+it("ignores component clicks and hover when components are hidden", async () => {
+  const { store, pointer } = await setup();
+  // With components visible, clicking on R1 selects it
+  pointer("pointerdown", 425, 145);
+  pointer("pointerup", 425, 145);
+  expect(store.selectedId()).toBe("r1");
+
+  // Hide components
+  store.setShowComponents(false);
+  expect(store.selectedId()).toBeNull();
+
+  // Clicking same location now hits board, not the hidden component
+  pointer("pointerdown", 425, 145);
+  pointer("pointerup", 425, 145);
+  expect(store.selectedId()).toBeNull();
+  expect(store.boardSelected()).toBe(true);
+});

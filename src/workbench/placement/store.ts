@@ -133,6 +133,12 @@ export function createPlacementStore(
   const [typeManagerOpen, setTypeManagerOpen] = createSignal(false);
   const [drawTypeId, setDrawTypeId] = createSignal<string>(UNASSIGNED_TYPE_ID);
   const [viewport, setViewport] = createSignal({ width: 0, height: 0 });
+  const [showComponents, setShowComponentsRaw] = createSignal(true);
+  const setShowComponents = (value: boolean) => {
+    if (!value && selectedId()) setSelectedId(null);
+    setShowComponentsRaw(value);
+  };
+  const toggleShowComponents = () => setShowComponents(!showComponents());
   const [canUndo, setCanUndo] = createSignal(false);
   const [canRedo, setCanRedo] = createSignal(false);
   const undoStack: ProjectDoc[] = [];
@@ -512,6 +518,7 @@ export function createPlacementStore(
 
   function resetFor(loaded: LoadedProject): void {
     clearHistory();
+    componentClipboard = null; // a copied marking never crosses projects
     setProjectSession((session) => session + 1);
     clearTimer();
     dirty = false;
@@ -543,6 +550,7 @@ export function createPlacementStore(
    * path, selection, tool, pending crop, and the save pipeline go idle. */
   function clearProjectState(): void {
     clearHistory();
+    componentClipboard = null;
     setProjectSession((session) => session + 1);
     clearTimer();
     dirty = false;
@@ -840,6 +848,66 @@ export function createPlacementStore(
     return newId;
   }
 
+  // ---- element clipboard (Ctrl+C / Ctrl+V) --------------------------------
+  // App-internal clipboard, deliberately NOT the OS clipboard: a pasted
+  // marking is a document mutation, not a system paste. Plain closure state —
+  // the canvas shortcut, the paste arbiter and the context menu read it
+  // imperatively.
+
+  /** Internal clipboard: one copied component marking. */
+  let componentClipboard: Component | null = null;
+
+  /** Stashes a deep clone of the component as the paste source. Copying a
+   * locked component is allowed (read-only); the paste always comes out
+   * unlocked. False when there is nothing to copy. */
+  function copyComponent(id: string | null): boolean {
+    const component = id ? findComponent(id) : null;
+    if (!component) return false;
+    componentClipboard = JSON.parse(JSON.stringify(component)) as Component;
+    return true;
+  }
+
+  /** True when Ctrl+V would land: a copied marking exists and the ACTIVE
+   * scene has at least one board image to mark on. */
+  function canPasteComponent(): boolean {
+    return componentClipboard !== null && sceneBoards().length > 0;
+  }
+
+  /** Pastes the clipboard marking into the ACTIVE scene: fresh id and refdes,
+   * unlocked, offset +12/+12 like Ctrl+D, one undo entry, and the copy is
+   * selected. Pasting into a different mapping tab re-targets the marking to
+   * that tab (its active board, else its first board). Null when there is
+   * nothing to paste or no board in the active scene. */
+  function pasteComponent(): string | null {
+    const source = componentClipboard;
+    const current = doc();
+    if (!source || !current || !canPasteComponent()) return null;
+    const type = current.types.find((entry) => entry.id === source.typeId);
+    const refdes = nextRefdes(type?.prefix ?? "X", current.components);
+    const newId = uid("c");
+    mutate((draft) => {
+      const tab = draft.mappingTabs?.find((entry) => entry.id === draft.activeMappingTabId);
+      const boardIds = tab?.boardIds ?? [];
+      const boardId = boardIds.includes(source.boardId)
+        ? source.boardId
+        : draft.activeBoardId && boardIds.includes(draft.activeBoardId)
+          ? draft.activeBoardId
+          : boardIds[0];
+      if (!boardId) return;
+      const copy = JSON.parse(JSON.stringify(source)) as Component;
+      copy.id = newId;
+      copy.refdes = refdes;
+      copy.locked = false;
+      copy.shape = moveShape(copy.shape, 12, 12);
+      copy.boardId = boardId;
+      copy.mappingTabId = draft.activeMappingTabId;
+      draft.components.push(copy);
+    });
+    if (!findComponent(newId)) return null; // mutate no-op guard tripped
+    setSelectedId(newId);
+    return newId;
+  }
+
   function deleteComponent(id: string): void {
     const current = findComponent(id);
     if (!current || current.locked) return;
@@ -959,6 +1027,9 @@ export function createPlacementStore(
     typeManagerOpen,
     drawTypeId,
     viewport,
+    showComponents,
+    setShowComponents,
+    toggleShowComponents,
     cropDraft,
     newProject,
     openProject,
@@ -992,6 +1063,9 @@ export function createPlacementStore(
     addComponent,
     updateComponent,
     duplicateComponent,
+    copyComponent,
+    canPasteComponent,
+    pasteComponent,
     deleteComponent,
     bringToFront,
     sendToBack,

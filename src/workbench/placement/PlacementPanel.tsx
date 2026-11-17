@@ -62,6 +62,15 @@ export function PlacementPanel(props: {
         ><ActionIcon name="Manage types…" />
           Manage types…
         </button>
+        <button
+          onClick={() => store.toggleShowComponents()}
+          disabled={!store.doc()}
+          title={store.showComponents() ? "Hide all components" : "Show all components"}
+          aria-pressed={store.showComponents()}
+        >
+          <ActionIcon name={store.showComponents() ? "Hide" : "View"} />
+          {store.showComponents() ? "Hide components" : "Show components"}
+        </button>
         <button disabled={!store.doc()} onClick={() => void store.requestSave()}><ActionIcon name="Save" />Save</button>
       </div>
       <Show when={store.panelError()}>

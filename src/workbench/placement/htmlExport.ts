@@ -175,6 +175,7 @@ main.is-panning { cursor: grabbing; }
 .scene-image { position: absolute; }
 .scene-overlay { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
 .scene-overlay .comp { pointer-events: visiblePainted; }
+body.hide-components .scene-overlay { display: none !important; }
 /* outline (not border): a border shifts the padding box and with it every
    percentage-positioned child, systematically offsetting the picture ~1px
    up-left relative to the scene-space overlay grid. */
@@ -259,6 +260,22 @@ const SCRIPT = `(function () {
       updateSceneZoom(action === "reset" ? 1 : sceneZoom * (action === "in" ? 1.25 : 0.8));
     });
   });
+  var toggleComponentsBtn = document.getElementById("toggle-components");
+  var componentsVisible = true;
+  if (toggleComponentsBtn) {
+    toggleComponentsBtn.addEventListener("click", function () {
+      componentsVisible = !componentsVisible;
+      document.body.classList.toggle("hide-components", !componentsVisible);
+      toggleComponentsBtn.setAttribute("aria-pressed", componentsVisible ? "true" : "false");
+      toggleComponentsBtn.textContent = componentsVisible ? "Hide components" : "Show components";
+      toggleComponentsBtn.title = componentsVisible ? "Hide all components" : "Show all components";
+      if (!componentsVisible) {
+        hideDetails();
+        var tooltip = document.getElementById("tooltip");
+        if (tooltip) tooltip.style.display = "none";
+      }
+    });
+  }
   renderSceneView();
   viewport.addEventListener("wheel", function (event) {
     event.preventDefault();
@@ -471,7 +488,8 @@ ${STYLE}
 <header class="page">
   <h1 title="${esc(doc.name)}${doc.description ? ` - ${esc(doc.description)}` : ""}">${esc(doc.name)}</h1>
   <p class="meta" title="Created ${esc(doc.createdAt)} · Updated ${esc(doc.updatedAt)}">Created ${esc(doc.createdAt)} · Updated ${esc(doc.updatedAt)}</p>
-<div class="zoom-toolbar" role="toolbar" aria-label="Board zoom">
+<div class="zoom-toolbar" role="toolbar" aria-label="Board controls">
+  <button type="button" id="toggle-components" aria-pressed="true" title="Hide all components">Hide components</button>
   <button type="button" data-scene-zoom="out" aria-label="Zoom out">−</button>
   <output id="scene-zoom-level" aria-live="polite">100%</output>
   <button type="button" data-scene-zoom="in" aria-label="Zoom in">+</button>

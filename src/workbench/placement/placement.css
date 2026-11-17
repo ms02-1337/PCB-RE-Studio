@@ -97,11 +97,16 @@
 .pl-tool-btn svg {
   width: 16px;
   height: 16px;
+  margin: 0;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.2;
   stroke-linejoin: round;
   stroke-linecap: round;
+}
+.pl-tool-btn .action-icon {
+  margin: 0;
+  vertical-align: 0;
 }
 .pl-zoom-label {
   font-size: 11px;

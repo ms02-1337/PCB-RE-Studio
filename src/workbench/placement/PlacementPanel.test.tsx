@@ -132,6 +132,12 @@ it("shows the slimmed header actions and the new-component type picker", async (
   expect(screen.getByRole("button", { name: "Add image…" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Export HTML…" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Manage types…" })).toBeTruthy();
+  const toggleBtn = screen.getByRole("button", { name: "Hide components" });
+  expect(toggleBtn).toBeTruthy();
+  expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(toggleBtn);
+  expect(store.showComponents()).toBe(false);
+  expect(screen.getByRole("button", { name: "Show components" })).toBeTruthy();
   // The TypeCombobox for new components lives in the header and follows the
   // draw-type signal.
   expect(screen.queryByRole("combobox", { name: "Type for new components" })).toBeNull();

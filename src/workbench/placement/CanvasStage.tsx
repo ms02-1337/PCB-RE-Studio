@@ -94,6 +94,10 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     setMenu(null);
     setHoverSummary(null);
   });
+  createEffect(() => {
+    store.showComponents();
+    markDirty();
+  });
   /** Composite screen scale: view.scale × board.scale/100 (rotation and
    * flips never change lengths). */
   const compositeScale = () => view().scale;
@@ -183,30 +187,45 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     }
     }
     // Markings form a scene overlay independent of all picture transforms.
-    context.setTransform(dpr * currentView.scale, 0, 0, dpr * currentView.scale, dpr * currentView.offsetX, dpr * currentView.offsetY);
-    for (const component of sceneComponents()) {
-      drawShape(context, component.shape, colorOf(component), {
-        hovered: hoverId() === component.id, selected: store.selectedId() === component.id,
-        scale: currentView.scale, dashed: component.locked,
+    if (store.showComponents()) {
+      context.setTransform(dpr * currentView.scale, 0, 0, dpr * currentView.scale, dpr * currentView.offsetX, dpr * currentView.offsetY);
+      for (const component of sceneComponents()) {
+        drawShape(context, component.shape, colorOf(component), {
+          hovered: hoverId() === component.id, selected: store.selectedId() === component.id,
+          scale: currentView.scale, dashed: component.locked,
+        });
+      }
+      if (previewShape) drawShape(context, previewShape, ACCENT, {
+        hovered: false, selected: false, scale: currentView.scale, dashed: draft.kind === "polygon",
       });
+      context.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const transform = (point: Point) => ({ x: point.x * currentView.scale + currentView.offsetX, y: point.y * currentView.scale + currentView.offsetY });
+      if (draft.kind === "polygon") {
+        const a = transform(draft.points[draft.points.length - 1]);
+        const b = transform(draft.cursor);
+        context.strokeStyle = withAlpha(ACCENT, 0.9); context.lineWidth = 1;
+        context.beginPath(); context.moveTo(a.x, a.y); context.lineTo(b.x, b.y); context.stroke();
+      }
+      for (const component of sceneComponents()) {
+        drawLabel(context, component, colorOf(component), transform);
+        if (component.locked) drawPadlock(context, component.shape, transform);
+      }
+      const selected = sceneComponents().find((component) => component.id === store.selectedId());
+      if (selected && !selected.locked) drawHandles(context, selected.shape, transform);
+    } else if (previewShape) {
+      context.setTransform(dpr * currentView.scale, 0, 0, dpr * currentView.scale, dpr * currentView.offsetX, dpr * currentView.offsetY);
+      drawShape(context, previewShape, ACCENT, {
+        hovered: false, selected: false, scale: currentView.scale, dashed: draft.kind === "polygon",
+      });
+      context.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const transform = (point: Point) => ({ x: point.x * currentView.scale + currentView.offsetX, y: point.y * currentView.scale + currentView.offsetY });
+      if (draft.kind === "polygon") {
+        const a = transform(draft.points[draft.points.length - 1]);
+        const b = transform(draft.cursor);
+        context.strokeStyle = withAlpha(ACCENT, 0.9); context.lineWidth = 1;
+        context.beginPath(); context.moveTo(a.x, a.y); context.lineTo(b.x, b.y); context.stroke();
+      }
     }
-    if (previewShape) drawShape(context, previewShape, ACCENT, {
-      hovered: false, selected: false, scale: currentView.scale, dashed: draft.kind === "polygon",
-    });
-    context.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const transform = (point: Point) => ({ x: point.x * currentView.scale + currentView.offsetX, y: point.y * currentView.scale + currentView.offsetY });
-    if (draft.kind === "polygon") {
-      const a = transform(draft.points[draft.points.length - 1]);
-      const b = transform(draft.cursor);
-      context.strokeStyle = withAlpha(ACCENT, 0.9); context.lineWidth = 1;
-      context.beginPath(); context.moveTo(a.x, a.y); context.lineTo(b.x, b.y); context.stroke();
-    }
-    for (const component of sceneComponents()) {
-      drawLabel(context, component, colorOf(component), transform);
-      if (component.locked) drawPadlock(context, component.shape, transform);
-    }
-    const selected = sceneComponents().find((component) => component.id === store.selectedId());
-    if (selected && !selected.locked) drawHandles(context, selected.shape, transform);
   };
 
   const colorOf = (component: Component): string =>
@@ -366,10 +385,11 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
 
   const world = (): controller.World => {
     const currentView = view();
+    const show = store.showComponents();
     return {
       tool: store.tool(),
-      components: boardComponents(),
-      selectedId: store.selectedId(),
+      components: show ? boardComponents() : [],
+      selectedId: show ? store.selectedId() : null,
       scale: compositeScale(),
       view: currentView,
       spaceDown: spaceDown(),
@@ -389,6 +409,7 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       else if (command.type === "cursor") setCursor(command.cursor);
       else if (command.type === "updateShape") store.updateComponent(command.id, { shape: command.shape });
       else if (command.type === "add") {
+        store.setShowComponents(true);
         const active = board();
         const current = doc();
         if (!current) continue;
@@ -421,9 +442,11 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     const point = localPoint(event);
     if (event.button === 0 && !spaceDown() && store.tool() !== "pan" && draft.kind === "none") {
       const hit = hitSceneImage(store.sceneBoards(), point.board);
-      const componentHit = [...sceneComponents()].reverse().find((component) => geo.shapeHit(component.shape, point.board, controller.HIT_TOLERANCE / compositeScale()));
+      const componentHit = store.showComponents()
+        ? [...sceneComponents()].reverse().find((component) => geo.shapeHit(component.shape, point.board, controller.HIT_TOLERANCE / compositeScale()))
+        : undefined;
       // A selected component's resize handles retain priority over image dragging.
-      const nearHandle = controller.handleHit(world(), point.screen);
+      const nearHandle = store.showComponents() ? controller.handleHit(world(), point.screen) : null;
       if (store.tool() === "select" && !componentHit && !nearHandle) {
         store.setSelectedId(null); store.setBoardSelected(Boolean(hit));
         if (!hit) { markDirty(); return; }
@@ -482,8 +505,10 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     summary: string | null;
     cursor: string;
   } => {
-    const component = [...sceneComponents()].reverse().find((entry) =>
-      geo.shapeHit(entry.shape, point.board, controller.HIT_TOLERANCE / view().scale));
+    const component = store.showComponents()
+      ? [...sceneComponents()].reverse().find((entry) =>
+          geo.shapeHit(entry.shape, point.board, controller.HIT_TOLERANCE / view().scale))
+      : undefined;
     const picture = component ? undefined : hitSceneImage(store.sceneBoards(), point.board);
     let cursor = baselineCursor();
     if (store.tool() === "select") {
@@ -631,6 +656,12 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
         event.preventDefault();
         const id = store.selectedId();
         if (id) store.duplicateComponent(id);
+      } else if (key === "c") {
+        // Copy the selected marking to the app-internal clipboard (Ctrl+V
+        // pastes it through the PropertiesPanel arbiter, which lets the OS
+        // clipboard image win first). Copying is read-only: allowed while
+        // locked.
+        if (store.copyComponent(store.selectedId())) event.preventDefault();
       }
       return; // Ctrl+S and other shortcuts are handled globally.
     }
@@ -721,12 +752,13 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
 
   const menuItems = (): MenuItem[] => {
     const point = menu();
-    const components = boardComponents();
+    const components = store.showComponents() ? boardComponents() : [];
     if (!point) return [];
     const hit = [...components].reverse().find((component) => geo.shapeHit(component.shape, localBoardPoint(point), controller.HIT_TOLERANCE / compositeScale()));
     if (hit) {
       const selected = store.selectedId() === hit.id;
       const items: MenuItem[] = [
+        { label: "Copy", shortcut: "Ctrl+C", run: () => store.copyComponent(hit.id) },
         { label: "Duplicate", shortcut: "Ctrl+D", run: () => store.duplicateComponent(hit.id) },
         {
           label: hit.locked ? "Unlock" : "Lock",
@@ -734,6 +766,13 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
         },
         { label: "Bring to front", run: () => store.bringToFront(hit.id), disabled: hit.locked, reason: "Component is locked" },
         { label: "Send to back", run: () => store.sendToBack(hit.id), disabled: hit.locked, reason: "Component is locked" },
+        {
+          label: "Paste",
+          shortcut: "Ctrl+V",
+          disabled: !store.canPasteComponent(),
+          reason: "Copy a component first",
+          run: () => store.pasteComponent(),
+        },
       ];
       if (!selected) items.unshift({ label: "Select", run: () => store.setSelectedId(hit.id) });
       items.push({
@@ -747,6 +786,13 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     }
     return [
       { label: "Add board image…", run: props.onAddBoard },
+      {
+        label: "Paste",
+        shortcut: "Ctrl+V",
+        disabled: !store.canPasteComponent(),
+        reason: "Copy a component first",
+        run: () => store.pasteComponent(),
+      },
       { label: "Fit to view", shortcut: "0", run: () => size().width && store.setView(fitScene(size(), store.sceneBoards(), undefined, sceneComponents())) },
       { label: "Zoom 100%", shortcut: "1", run: () => size().width && store.setView(scaleTo100(view(), size(), fitScale())) },
     ];

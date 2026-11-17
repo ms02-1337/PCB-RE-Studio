@@ -4,6 +4,7 @@
 // picker lives in the panel header (TypeCombobox).
 
 import { For, Show } from "solid-js";
+import { ActionIcon } from "../ActionIcon";
 import type { PlacementStore, Tool } from "./store";
 import { WHEEL_ZOOM_FACTOR, fitView, scaleTo100, zoomAtPoint } from "./view";
 import { sceneBounds, fitScene } from "./sceneGeometry";
@@ -175,6 +176,16 @@ export function Toolbar(props: { store: PlacementStore }) {
         </>)}
       </For>
       <span class="pl-toolbar-sep" aria-hidden="true" />
+      <button
+        class="pl-tool-btn"
+        title={store.showComponents() ? "Hide all components" : "Show all components"}
+        aria-label={store.showComponents() ? "Hide all components" : "Show all components"}
+        aria-pressed={store.showComponents()}
+        disabled={!store.doc()}
+        onClick={() => store.toggleShowComponents()}
+      >
+        <ActionIcon name={store.showComponents() ? "Hide" : "View"} />
+      </button>
       <button
         class="pl-tool-btn"
         title="Fit to view (0)"

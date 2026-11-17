@@ -639,6 +639,29 @@ it("updates refdes prefix when changing typeId if refdes matches old prefix patt
   expect(store.doc()!.components.find((c) => c.id === comp2)?.refdes).toBe("R99");
 });
 
+it("toggles showComponents and clears selection when hiding", async () => {
+  const { store, bridge } = makeStore();
+  bridge.openProject.mockResolvedValue(loaded(seededDoc()));
+  await store.openProject("C:\\p.pcbre");
+  expect(store.showComponents()).toBe(true);
+
+  const id = store.addComponent({
+    boardId: "b1",
+    typeId: "ic",
+    shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
+    refdes: "U1",
+  });
+  store.setSelectedId(id);
+  expect(store.selectedId()).toBe(id);
+
+  store.toggleShowComponents();
+  expect(store.showComponents()).toBe(false);
+  expect(store.selectedId()).toBeNull();
+
+  store.toggleShowComponents();
+  expect(store.showComponents()).toBe(true);
+});
+
 it("duplicates offset +12/+12, unlock, fresh refdes, hashes by reference", async () => {
   const { store, bridge } = makeStore();
   const doc = seededDoc();
@@ -668,6 +691,135 @@ it("duplicates offset +12/+12, unlock, fresh refdes, hashes by reference", async
     polygon: { points: [{ x: 12, y: 12 }, { x: 22, y: 12 }, { x: 12, y: 22 }] },
   });
   expect(store.selectedId()).toBe(newId);
+});
+
+it("pastes the copied marking with fresh id, refdes, offset, unlock and selection", async () => {
+  const { store, bridge } = makeStore();
+  const doc = seededDoc();
+  doc.boards.push({ id: "b1", name: "Front", assetHash: "a".repeat(64), width: 200, height: 100 });
+  doc.components.push({
+    id: "source",
+    boardId: "b1",
+    refdes: "U3",
+    typeId: "ic",
+    shape: { polygon: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 10 }] } },
+    status: "verified",
+    locked: true,
+    partNumber: "NE555",
+  });
+  bridge.openProject.mockResolvedValue(loaded(doc));
+  await store.openProject("C:\\p.pcbre");
+  // Copying is read-only, so a locked marking can still be copied.
+  expect(store.copyComponent("source")).toBe(true);
+  expect(store.canPasteComponent()).toBe(true);
+  const pasted = store.pasteComponent();
+  expect(pasted).not.toBeNull();
+  expect(store.doc()!.components).toHaveLength(2);
+  const copy = store.doc()!.components.find((component) => component.id === pasted)!;
+  expect(copy.refdes).toBe("U4");
+  expect(copy.locked).toBe(false);
+  expect(copy.partNumber).toBe("NE555");
+  expect(copy.boardId).toBe("b1");
+  expect(copy.shape).toEqual({
+    polygon: { points: [{ x: 12, y: 12 }, { x: 22, y: 12 }, { x: 12, y: 22 }] },
+  });
+  expect(store.selectedId()).toBe(pasted);
+  // One paste is exactly one undo entry.
+  store.undo();
+  expect(store.doc()!.components).toHaveLength(1);
+  expect(store.selectedId()).toBeNull();
+});
+
+it("keeps the element clipboard usable after the source marking is deleted", async () => {
+  const { store, bridge } = makeStore();
+  const doc = seededDoc();
+  doc.boards.push({ id: "b1", name: "Front", assetHash: "a".repeat(64), width: 200, height: 100 });
+  doc.components.push({
+    id: "source",
+    boardId: "b1",
+    refdes: "U3",
+    typeId: "ic",
+    shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
+    status: "identified",
+    locked: false,
+  });
+  bridge.openProject.mockResolvedValue(loaded(doc));
+  await store.openProject("C:\\p.pcbre");
+  expect(store.copyComponent("source")).toBe(true);
+  store.deleteComponent("source");
+  expect(store.canPasteComponent()).toBe(true);
+  const pasted = store.pasteComponent();
+  expect(pasted).not.toBeNull();
+  expect(store.doc()!.components).toHaveLength(1);
+  // The deleted U3 no longer caps the refdes sequence.
+  expect(store.doc()!.components[0].refdes).toBe("U1");
+});
+
+it("pastes into another mapping tab retargeted to that tab's board", async () => {
+  const { store, bridge } = makeStore();
+  const doc = seededDoc();
+  doc.boards.push(
+    { id: "b1", name: "Front", assetHash: "a".repeat(64), width: 200, height: 100 },
+    { id: "b2", name: "Back", assetHash: "b".repeat(64), width: 200, height: 100 },
+  );
+  doc.mappingTabs = [
+    { id: "t1", name: "Board 1", boardIds: ["b1"] },
+    { id: "t2", name: "Board 2", boardIds: ["b2"] },
+  ];
+  doc.activeMappingTabId = "t1";
+  doc.components.push({
+    id: "source",
+    boardId: "b1",
+    refdes: "U1",
+    typeId: "ic",
+    shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
+    status: "identified",
+    locked: false,
+    coordinateSpace: "scene",
+    mappingTabId: "t1",
+  });
+  bridge.openProject.mockResolvedValue(loaded(doc));
+  await store.openProject("C:\\p.pcbre");
+  expect(store.copyComponent("source")).toBe(true);
+  store.activateMappingTab("t2");
+  expect(store.sceneBoards().map((board) => board.id)).toEqual(["b2"]);
+  const pasted = store.pasteComponent();
+  expect(pasted).not.toBeNull();
+  const copy = store.doc()!.components.find((component) => component.id === pasted)!;
+  expect(copy.boardId).toBe("b2");
+  expect(copy.mappingTabId).toBe("t2");
+  // And the source marking is untouched.
+  expect(store.doc()!.components.find((component) => component.id === "source")?.boardId).toBe("b1");
+});
+
+it("guards element copy/paste on missing selection and empty scenes", async () => {
+  const { store, bridge } = makeStore();
+  bridge.openProject.mockResolvedValue(loaded(seededDoc()));
+  await store.openProject("C:\\p.pcbre");
+  expect(store.copyComponent(null)).toBe(false);
+  expect(store.copyComponent("missing")).toBe(false);
+  expect(store.canPasteComponent()).toBe(false);
+  expect(store.pasteComponent()).toBeNull();
+  // A copied marking cannot paste without a board image in the active scene.
+  const doc = seededDoc();
+  doc.components.push({
+    id: "source",
+    boardId: "b1",
+    refdes: "U1",
+    typeId: "ic",
+    shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
+    status: "identified",
+    locked: false,
+  });
+  bridge.openProject.mockResolvedValue(loaded(doc));
+  await store.openProject("C:\\q.pcbre");
+  expect(store.copyComponent("source")).toBe(true);
+  expect(store.canPasteComponent()).toBe(false);
+  expect(store.pasteComponent()).toBeNull();
+  // Opening another project resets the element clipboard.
+  bridge.openProject.mockResolvedValue(loaded(seededDoc()));
+  await store.openProject("C:\\r.pcbre");
+  expect(store.canPasteComponent()).toBe(false);
 });
 
 it("flags duplicated refdes for inline display", async () => {

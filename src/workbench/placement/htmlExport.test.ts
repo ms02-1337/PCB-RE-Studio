@@ -61,6 +61,33 @@ it("keeps header zoom and bottom tabs outside the reserved details column", () =
   expect(host.hidden).toBe(true);
 });
 
+it("toggles component visibility and closes details when hidden in exported HTML", () => {
+  const doc = liveReport();
+  const toggleBtn = doc.querySelector<HTMLButtonElement>("#toggle-components")!;
+  const host = doc.querySelector<HTMLElement>("#details-host")!;
+  expect(toggleBtn).toBeTruthy();
+  expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+  expect(toggleBtn.textContent).toBe("Hide components");
+  expect(doc.body.classList.contains("hide-components")).toBe(false);
+
+  // Click a component to open details
+  doc.querySelector<HTMLElement>(".comp")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(host.hidden).toBe(false);
+
+  // Click toggle to hide components
+  toggleBtn.click();
+  expect(doc.body.classList.contains("hide-components")).toBe(true);
+  expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
+  expect(toggleBtn.textContent).toBe("Show components");
+  expect(host.hidden).toBe(true);
+
+  // Click toggle again to show components
+  toggleBtn.click();
+  expect(doc.body.classList.contains("hide-components")).toBe(false);
+  expect(toggleBtn.getAttribute("aria-pressed")).toBe("true");
+  expect(toggleBtn.textContent).toBe("Hide components");
+});
+
 it("anchors wheel zoom at the pointer and keeps scene view separate from photo zoom", () => {
   const doc = liveReport();
   const viewport = doc.querySelector<HTMLElement>("#scene-viewport")!;
