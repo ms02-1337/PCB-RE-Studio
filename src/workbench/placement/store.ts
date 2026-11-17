@@ -13,7 +13,7 @@ import { createSignal, getOwner, onCleanup } from "solid-js";
 import type { AssetInfo, Board, Component, ComponentType, ProjectDoc, Shape } from "./projectDoc";
 import { normalizeMappingTabs, UNASSIGNED_TYPE_ID } from "./projectDoc";
 import { moveShape } from "./geometry";
-import { nextRefdes, duplicateRefdes } from "./refdes";
+import { nextRefdes, duplicateRefdes, refdesNumber } from "./refdes";
 import { displaySize, effectiveBoardTransform } from "./boardTransform";
 import { buildProjectHtml } from "./htmlExport";
 import type { View } from "./view";
@@ -800,6 +800,19 @@ export function createPlacementStore(
     mutate((draft) => {
       const component = draft.components.find((entry) => entry.id === id);
       if (!component) return;
+      if (patch.typeId !== undefined && patch.typeId !== component.typeId && patch.refdes === undefined) {
+        const oldType = draft.types.find((entry) => entry.id === component.typeId);
+        const newType = draft.types.find((entry) => entry.id === patch.typeId);
+        const oldPrefix = oldType?.prefix ?? "X";
+        if (newType && oldPrefix !== newType.prefix) {
+          if (refdesNumber(oldPrefix, component.refdes) !== null) {
+            component.refdes = nextRefdes(
+              newType.prefix,
+              draft.components.filter((entry) => entry.id !== id),
+            );
+          }
+        }
+      }
       Object.assign(component, patch);
       for(const pcb of draft.visualEditor?.pcbs??[])for(const c of pcb.components??[])if(c.markingId===id){c.reference=component.refdes;c.value=component.value??"";c.partName=component.partNumber??"";}
     });

@@ -604,6 +604,41 @@ it("locks block edits but not unlocking", async () => {
   expect(store.doc()!.components[0].partNumber).toBe("LM358");
 });
 
+it("updates refdes prefix when changing typeId if refdes matches old prefix pattern", async () => {
+  const { store, bridge } = makeStore();
+  bridge.openProject.mockResolvedValue(loaded(seededDoc()));
+  await store.openProject("C:\\p.pcbre");
+  const compId = store.addComponent({
+    boardId: "b1",
+    typeId: UNASSIGNED_TYPE_ID,
+    shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
+    refdes: "X1",
+  });
+  store.updateComponent(compId, { typeId: "ic" });
+  expect(store.doc()!.components.find((c) => c.id === compId)?.refdes).toBe("U1");
+
+  const comp2 = store.addComponent({
+    boardId: "b1",
+    typeId: UNASSIGNED_TYPE_ID,
+    shape: { rect: { x: 20, y: 0, w: 10, h: 10 } },
+    refdes: "X2",
+  });
+  store.updateComponent(comp2, { typeId: "ic" });
+  expect(store.doc()!.components.find((c) => c.id === comp2)?.refdes).toBe("U2");
+
+  const customComp = store.addComponent({
+    boardId: "b1",
+    typeId: UNASSIGNED_TYPE_ID,
+    shape: { rect: { x: 40, y: 0, w: 10, h: 10 } },
+    refdes: "CUSTOM_CHIP",
+  });
+  store.updateComponent(customComp, { typeId: "ic" });
+  expect(store.doc()!.components.find((c) => c.id === customComp)?.refdes).toBe("CUSTOM_CHIP");
+
+  store.updateComponent(comp2, { typeId: "resistor", refdes: "R99" });
+  expect(store.doc()!.components.find((c) => c.id === comp2)?.refdes).toBe("R99");
+});
+
 it("duplicates offset +12/+12, unlock, fresh refdes, hashes by reference", async () => {
   const { store, bridge } = makeStore();
   const doc = seededDoc();

@@ -1,7 +1,7 @@
 import { it, expect, vi, beforeEach, afterEach, describe } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@solidjs/testing-library";
 import type { ProjectDoc } from "./projectDoc";
-import { SEED_TYPES } from "./projectDoc";
+import { SEED_TYPES, UNASSIGNED_TYPE_ID } from "./projectDoc";
 import { createPlacementStore, type PlacementStore } from "./store";
 import { PropertiesPanel } from "./PropertiesPanel";
 
@@ -151,11 +151,35 @@ it("edits component fields into the store", async () => {
   fireEvent.click(screen.getByRole("combobox", { name: "Type" }));
   fireEvent.click(screen.getByText("Resistor"));
   expect(store.doc()!.components[0].typeId).toBe("resistor");
+  expect(store.doc()!.components[0].refdes).toBe("R1");
+  expect((screen.getByLabelText("Reference designator") as HTMLInputElement).value).toBe("R1");
   expect((screen.getByRole("combobox", { name: "Type" }) as HTMLInputElement).value).toBe("Resistor");
   fireEvent.change(screen.getByLabelText("Status"), { target: { value: "verified" } });
   expect(store.doc()!.components[0].status).toBe("verified");
   fireEvent.input(screen.getByLabelText("Reference designator"), { target: { value: "U9" } });
   expect(store.doc()!.components[0].refdes).toBe("U9");
+});
+
+it("changes unassigned X1 to U1 when changing type to IC", async () => {
+  const doc = seededDoc();
+  doc.components.push({
+    id: "c1",
+    boardId: "b1",
+    refdes: "X1",
+    typeId: UNASSIGNED_TYPE_ID,
+    shape: { rect: { x: 0, y: 0, w: 30, h: 20 } },
+    status: "identified",
+    locked: false,
+  });
+  const store = await makeStore(doc, "c1");
+  panel(store);
+  expect((screen.getByLabelText("Reference designator") as HTMLInputElement).value).toBe("X1");
+
+  fireEvent.click(screen.getByRole("combobox", { name: "Type" }));
+  fireEvent.click(screen.getByText("IC"));
+  expect(store.doc()!.components[0].typeId).toBe("ic");
+  expect(store.doc()!.components[0].refdes).toBe("U1");
+  expect((screen.getByLabelText("Reference designator") as HTMLInputElement).value).toBe("U1");
 });
 
 it("locks disable every field except the lock toggle", async () => {
