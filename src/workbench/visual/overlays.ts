@@ -85,7 +85,8 @@ export function loupePlacement(cursor: Point, size: number, gap: number, width: 
 // ---------------------------------------------------------------------------
 
 const ACCENT = "#ffcd11";
-const BANNER_BG = "rgba(36, 69, 122, 0.92)";
+const BANNER_BG = "rgba(22, 24, 29, 0.94)";
+const BANNER_BORDER = "rgba(255, 255, 255, 0.14)";
 const TONES = { neutral: "#7a8aa0", accent: ACCENT, danger: "#e5484d" } as const;
 const FONT_STACK = '"Segoe UI", system-ui, sans-serif';
 const KNOB_IDLE = "#7db4ff";
@@ -287,23 +288,41 @@ function drawItem(ctx: CanvasRenderingContext2D, item: VisualToolOverlay, view: 
 function drawBanners(ctx: CanvasRenderingContext2D, items: Array<Extract<VisualToolOverlay, { kind: "banner" }>>, view: OverlayView): void {
   if (!items.length) return;
   ctx.save();
-  ctx.font = `600 12px ${FONT_STACK}`;
-  let y = 10;
-  for (const item of items) {
-    const w = ctx.measureText(item.text).width + 22;
-    const h = 22;
-    const x = view.width / 2 - w / 2;
-    pill(ctx, x, y, w, h, 11);
+  ctx.font = `500 12px ${FONT_STACK}`;
+  const h = 28;
+  const bottomMargin = 16;
+  let y = view.height - h - bottomMargin;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i];
+    const textWidth = ctx.measureText(item.text).width;
+    const w = textWidth + 30;
+    const x = Math.round(view.width / 2 - w / 2);
+
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 3;
+    pill(ctx, x, y, w, h, 4);
     ctx.fillStyle = BANNER_BG;
     ctx.fill();
-    ctx.strokeStyle = TONES[item.tone];
-    ctx.lineWidth = 1.5;
+    ctx.restore();
+
+    ctx.strokeStyle = BANNER_BORDER;
+    ctx.lineWidth = 1;
+    pill(ctx, x, y, w, h, 4);
     ctx.stroke();
-    ctx.fillStyle = TONES[item.tone];
-    ctx.textAlign = "center";
+
+    const accentColor = TONES[item.tone];
+    ctx.fillStyle = accentColor;
+    pill(ctx, x + 3, y + 4, 3, h - 8, 1.5);
+    ctx.fill();
+
+    ctx.fillStyle = "#f0f2f5";
+    ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(item.text, x + w / 2, y + h / 2 + 0.5);
-    y += h + 6;
+    ctx.fillText(item.text, x + 14, y + h / 2 + 0.5);
+
+    y -= h + 6;
   }
   ctx.restore();
 }
@@ -348,20 +367,27 @@ function drawCornerHandle(ctx: CanvasRenderingContext2D, at: Point, dragging: bo
   ctx.restore();
 }
 
-/** Deskew Apply/Cancel pills at top-center (geometry from DESKEW_PILL).
- * v1 is keyboard-operated (ENTER/ESC); the pills cue those keys. */
+/** Deskew Apply/Cancel badges (geometry based on DESKEW_PILL).
+ * Stacked right above the bottom banner in the app's refined dark theme. */
 function drawDeskewPills(ctx: CanvasRenderingContext2D, view: OverlayView): void {
-  const { width, height, gap, top } = DESKEW_PILL;
-  const x0 = view.width / 2 - (width * 2 + gap) / 2;
+  const { width, height, gap } = DESKEW_PILL;
+  const x0 = Math.round(view.width / 2 - (width * 2 + gap) / 2);
+  const top = view.height - 28 - 16 - height - 8;
   const labels: Array<[string, string]> = [["Apply", ACCENT], ["Cancel", TONES.neutral]];
   ctx.save();
   for (const [index, [label, color]] of labels.entries()) {
     const x = x0 + index * (width + gap);
-    pill(ctx, x, top, width, height, 11);
+    ctx.save();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.45)";
+    ctx.shadowBlur = 8;
+    ctx.shadowOffsetY = 2;
+    pill(ctx, x, top, width, height, 4);
     ctx.fillStyle = BANNER_BG;
     ctx.fill();
+    ctx.restore();
     ctx.strokeStyle = color;
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = 1;
+    pill(ctx, x, top, width, height, 4);
     ctx.stroke();
     text(ctx, label, x + width / 2, top + height / 2 + 0.5, color, "center");
   }

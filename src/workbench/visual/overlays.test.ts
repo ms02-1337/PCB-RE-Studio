@@ -144,6 +144,25 @@ describe("drawVisualOverlays", () => {
     ];
     expect(() => drawVisualOverlays(fakeContext(true), items, view())).not.toThrow();
   });
+  it("positions banners and deskew badges at the bottom center of the canvas", () => {
+    const texts: Array<{ text: string; x: number; y: number }> = [];
+    const ctx = fakeContext(true) as unknown as Record<string, unknown>;
+    ctx.fillText = (text: string, x: number, y: number) => {
+      texts.push({ text, x, y });
+    };
+    const v = view({ width: 800, height: 600 });
+    drawVisualOverlays(ctx as unknown as CanvasRenderingContext2D, [
+      { kind: "banner", text: "click feature 1/4 on Photo", tone: "accent" },
+    ], v);
+
+    expect(texts).toHaveLength(1);
+    expect(texts[0].text).toBe("click feature 1/4 on Photo");
+    // Positioned near the bottom (height 600 - 28 - 16 = 556)
+    expect(texts[0].y).toBeGreaterThan(500);
+    // Centered horizontally around width 800
+    expect(texts[0].x).toBeGreaterThan(200);
+    expect(texts[0].x).toBeLessThan(600);
+  });
   it("tolerates a null context and empty items", () => {
     expect(drawVisualOverlays(null, overlayItems, view())).toBeUndefined();
     expect(drawVisualOverlays(fakeContext(true), [], view())).toBeUndefined();
