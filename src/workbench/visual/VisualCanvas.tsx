@@ -2,6 +2,8 @@ import type { createComponentEditor } from "../electrical/ComponentEditor";
 import type { IssueReveal } from "../issues";
 import { Show, on, createSignal, createEffect, onCleanup, onMount } from "solid-js";
 import { assetRead } from "../../bridge/project";
+import { prepareImage, type ImagePyramid } from "../../bridge/imageTiles";
+import { createImageTileCache, needsImageTiles, planImageTiles, type SourceTile, type Tile } from "./imageTiles";
 import { hitVisualImage, type VisualImage, type VisualPcb } from "./model";
 import { padPoint, footprintBounds } from "../electrical/domain";
 import type { PlacementStore } from "../placement/store";
@@ -115,6 +117,9 @@ export function VisualCanvas(props: {
   const cache = new Map<string, ImageBitmap>();
   const pending = new Set<string>();
   const failed = new Set<string>();
+  const pyramids = new Map<string, ImagePyramid>();
+  const preparedPyramids = new Set<string>();
+  const preparing = new Map<string, AbortController>();
   let disposed = false,
     frame = 0;
   let width = 1,
@@ -147,10 +152,12 @@ export function VisualCanvas(props: {
   const [loadError, setLoadError] = createSignal("");
   const [pendingCount, setPendingCount] = createSignal(0);
   const [retry, setRetry] = createSignal(0);
+  const [preparationMessage, setPreparationMessage] = createSignal("");
   const [toast, setToast] = createSignal<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   const loadingMessage = () =>
     props.store.visualLoadingMessage() ||
+    preparationMessage() ||
     (pendingCount() > 1 ? "Loading images..." : pendingCount() === 1 ? "Loading image..." : null);
   const images = () =>
     (props.store.visual.activePcb()?.images ?? []).filter(
@@ -162,6 +169,7 @@ export function VisualCanvas(props: {
   const redraw = () => {
     if (!frame && !disposed) frame = requestAnimationFrame(draw);
   };
+  const tileCache = createImageTileCache(redraw, setLoadError);
   const opacity = (image: VisualImage) =>
     props.opacityDraft?.id === image.id
       ? props.opacityDraft.value
@@ -434,7 +442,7 @@ export function VisualCanvas(props: {
    * triangle's source→world affine and draws the full bitmap. */
   const drawPerspectiveImage = (
     ctx: CanvasRenderingContext2D,
-    bitmap: ImageBitmap,
+    paint: (ctx: CanvasRenderingContext2D, source: Point[]) => void,
     shown: VisualImage,
   ) => {
     for (const tri of perspectiveMesh(shown)) {
@@ -462,7 +470,7 @@ export function VisualCanvas(props: {
       ctx.closePath();
       ctx.clip();
       ctx.transform(A.a, A.b, A.c, A.d, A.e, A.f);
-      ctx.drawImage(bitmap, 0, 0);
+      paint(ctx, tri.src);
       ctx.restore();
     }
   };
@@ -494,23 +502,47 @@ export function VisualCanvas(props: {
     // (sidebar card clicks) without touching the tool, and the operator must
     // always see which photograph the gestures act on.
     const toolTarget = props.tool ? controller.targetId() : null;
+    const tileGroups: Tile[][] = [];
+    const corners = [{ x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 0, y: height }].map(p => screenToWorld(view(), p));
     for (const image of images()) {
       if (!image.visible || opacity(image) === 0) continue;
       const bitmap = cache.get(image.assetHash);
-      if (!bitmap) continue;
+      const pyramid = pyramids.get(image.assetHash);
+      if (!bitmap && !pyramid) continue;
       const shown = displayed(image);
+      const overview: SourceTile | undefined = pyramid ? { hash: image.assetHash, level: pyramid.levels - 1, x: 0, y: 0, sx: 0, sy: 0, sw: image.width, sh: image.height } : undefined;
+      const plan = pyramid ? (preparedPyramids.has(image.assetHash) ? planImageTiles(shown, pyramid, corners, scale, ratio) : overview ? [overview] : []) : [];
+      if (overview && plan.length) tileGroups.push([overview, ...plan]);
+      const paintTiles = (target: CanvasRenderingContext2D, triangle?: Point[]) => {
+        const crop = effectiveVisualTransform(shown).crop;
+        const bounds = triangle ? { left: Math.min(...triangle.map(p => p.x)), top: Math.min(...triangle.map(p => p.y)), right: Math.max(...triangle.map(p => p.x)), bottom: Math.max(...triangle.map(p => p.y)) } : null;
+        target.save(); target.beginPath(); target.rect(crop.x, crop.y, crop.w, crop.h); target.clip();
+        for (const tile of plan) {
+          if (bounds && (tile.sx > bounds.right || tile.sy > bounds.bottom || tile.sx + tile.sw < bounds.left || tile.sy + tile.sh < bounds.top)) continue;
+          const ready = tileCache.get(tile);
+          if (ready) target.drawImage(ready, 0, 0, ready.width, ready.height, tile.sx, tile.sy, tile.sw, tile.sh);
+          else if (overview) {
+            const preview = tileCache.get(overview);
+            if (preview) target.drawImage(preview, tile.sx / shown.width * preview.width, tile.sy / shown.height * preview.height, tile.sw / shown.width * preview.width, tile.sh / shown.height * preview.height, tile.sx, tile.sy, tile.sw, tile.sh);
+          }
+        }
+        target.restore();
+      };
       ctx.save();
       ctx.globalAlpha = opacity(image);
       if (shown.perspective) {
         // Deskewed: per-triangle affine mesh over the crop rect.
-        drawPerspectiveImage(ctx, bitmap, shown);
+        drawPerspectiveImage(ctx, bitmap ? target => target.drawImage(bitmap, 0, 0) : paintTiles, shown);
       } else {
         const anchor = imageAnchor(shown);
         const linear = imageLinear(shown);
         const crop = effectiveVisualTransform(shown).crop;
         ctx.translate(anchor.x, anchor.y);
         ctx.transform(linear.a, linear.b, linear.c, linear.d, 0, 0);
-        ctx.drawImage(
+        if (pyramid) {
+          ctx.translate(-crop.x - crop.w / 2, -crop.y - crop.h / 2);
+          paintTiles(ctx);
+        } else if (bitmap) ctx.drawImage(
           bitmap,
           crop.x,
           crop.y,
@@ -591,6 +623,12 @@ export function VisualCanvas(props: {
     // Screen-space overlays run after the scene so the loupe self-copy reads
     // fully painted pixels.
     controller.update(view());
+    // Interleave images: every visible photograph gets its overview before
+    // one photograph can consume the bounded detail working set.
+    const requestedTiles: Tile[] = [];
+    for (let index = 0; index < Math.max(0, ...tileGroups.map(group => group.length)); index++)
+      for (const group of tileGroups) if (group[index]) requestedTiles.push(group[index]);
+    tileCache.request(props.active ? requestedTiles : []);
     drawVisualOverlays(ctx, controller.overlay(), view());
   }
   function fit() {
@@ -658,6 +696,8 @@ export function VisualCanvas(props: {
       scale = 1;
       offsetX = offsetY = 30;
       failed.clear();
+      for (const job of preparing.values()) job.abort();
+      preparing.clear(); pyramids.clear(); preparedPyramids.clear(); tileCache.clear();
       setLoadError("");
       setToast(null);
     }
@@ -672,11 +712,17 @@ export function VisualCanvas(props: {
     void props.store.visual.activePcb();
     retry();
     if (!props.active) {
+      tileCache.clear();
       drag = null;
       boxSelect = null;
       multiDrag = null;
     }
     const hashes = new Set(current.map((image) => image.assetHash));
+    for (const [hash, job] of preparing) {
+      if (!props.active || !current.some(image => image.assetHash === hash && image.visible && opacity(image) > 0)) { job.abort(); preparing.delete(hash); if (!preparedPyramids.has(hash)) pyramids.delete(hash); }
+    }
+    if (!preparing.size) setPreparationMessage("");
+    for (const hash of pyramids.keys()) if (!hashes.has(hash)) { pyramids.delete(hash); preparedPyramids.delete(hash); }
     for (const [hash, bitmap] of cache)
       if (!hashes.has(hash)) {
         bitmap.close();
@@ -684,6 +730,35 @@ export function VisualCanvas(props: {
       }
     for (const hash of hashes)
       if (!cache.has(hash) && !pending.has(hash) && !failed.has(hash)) {
+        const image = current.find(entry => entry.assetHash === hash)!;
+        if (needsImageTiles(image.width, image.height)) {
+          if (!props.active || !image.visible || opacity(image) === 0 || pyramids.has(hash) || preparing.has(hash)) continue;
+          const job = new AbortController(); preparing.set(hash, job);
+          const session = props.store.projectSession();
+          setPreparationMessage("Preparing large photograph...");
+          void prepareImage(hash, progress => {
+            if (!disposed && !job.signal.aborted) {
+              setPreparationMessage(`Preparing ${image.name}: ${progress.phase} ${Math.round(100 * progress.completed / Math.max(1, progress.total))}%`);
+              if (progress.phase === "preview" && !pyramids.has(hash)) {
+                pyramids.set(hash, { width: image.width, height: image.height, tileSize: 512, levels: Math.max(1, 1 + Math.ceil(Math.log2(Math.max(image.width, image.height) / 512))) });
+                if (images().length === 1 && !handledIssueToken) fit(); redraw();
+              }
+            }
+          }, job.signal).then(meta => {
+            if (!disposed && !job.signal.aborted && session === props.store.projectSession()) {
+              const hadPreview = pyramids.has(hash);
+              pyramids.set(hash, meta); preparedPyramids.add(hash);
+              tileCache.invalidate({ hash, level: meta.levels - 1, x: 0, y: 0 });
+              if (!hadPreview && images().length === 1 && !handledIssueToken) fit(); redraw();
+            }
+          }).catch(error => {
+            if (!disposed && !job.signal.aborted) { failed.add(hash); const detail = (error as { detail?: string } | null)?.detail; setLoadError(error instanceof Error ? `${error.message}${detail ? ` ${detail}` : ""}` : "The photograph could not be prepared."); }
+          }).finally(() => {
+            if (preparing.get(hash) === job) preparing.delete(hash);
+            if (!disposed && !preparing.size) setPreparationMessage("");
+          });
+          continue;
+        }
         pending.add(hash);
         setPendingCount(pending.size);
         void assetRead(hash)
@@ -815,6 +890,8 @@ export function VisualCanvas(props: {
     cancelAnimationFrame(frame);
     if (toastTimer !== undefined) clearTimeout(toastTimer);
     for (const bitmap of cache.values()) bitmap.close();
+    for (const job of preparing.values()) job.abort();
+    preparing.clear(); tileCache.dispose();
   });
   const canvasPoint = (e: { clientX: number; clientY: number }): Point => {
     const rect = canvas.getBoundingClientRect();
@@ -1446,6 +1523,7 @@ export function VisualCanvas(props: {
           <button
             onClick={() => {
               failed.clear();
+              tileCache.clear(); pyramids.clear(); preparedPyramids.clear();
               setLoadError("");
               setRetry(retry() + 1);
             }}

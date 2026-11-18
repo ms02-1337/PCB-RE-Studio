@@ -107,6 +107,26 @@ pub fn read_staged(root: &Path, hash: &str) -> Option<Vec<u8>> {
     fs::read(root.join(hash)).ok()
 }
 
+/// Availability probe without reading a potentially gigabyte-sized payload.
+pub fn blob_exists(root: &Path, zip_path: &Path, hash: &str) -> ProjectResult<bool> {
+    if !is_valid_hash(hash) {
+        return Err(ProjectError::asset_unreadable("invalid hash"));
+    }
+    let staged = root.join(hash);
+    if staged.is_file() {
+        File::open(staged)?;
+        return Ok(true);
+    }
+    let mut archive = zip::ZipArchive::new(File::open(zip_path)?)
+        .map_err(|e| ProjectError::corrupt_container(e.to_string()))?;
+    let result = match archive.by_name(&format!("blobs/{hash}")) {
+        Ok(_) => Ok(true),
+        Err(zip::result::ZipError::FileNotFound) => Ok(false),
+        Err(error) => Err(ProjectError::corrupt_container(error.to_string())),
+    };
+    result
+}
+
 /// Extracts one blob from a project container without inflating everything.
 pub fn read_from_container(zip_path: &Path, hash: &str) -> Option<Vec<u8>> {
     if !is_valid_hash(hash) {

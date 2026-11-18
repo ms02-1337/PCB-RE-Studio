@@ -20,6 +20,8 @@ import type { View } from "./view";
 import type { LoadedProject, SaveResult } from "../../bridge/project";
 import { ProjectBridgeError } from "../../bridge/project";
 import * as bridge from "../../bridge/project";
+import { assetExists, assetImageInfo, type ImageInfo } from "../../bridge/imageTiles";
+import { needsImageTiles } from "../visual/imageTiles";
 import { pickHtmlExportPath, pickImageImport, pickImagesImport, pickProjectImportSource, pickProjectOpen, pickProjectSave } from "../../bridge/dialog";
 import { addRecent, removeRecent } from "../projects/recent";
 
@@ -45,6 +47,8 @@ export interface PlacementBridge {
 export interface PlacementAssets {
   importAsset: (path: string) => Promise<AssetInfo>;
   readAsset: (hash: string) => Promise<ArrayBuffer>;
+  imageInfo?: (hash: string) => Promise<ImageInfo>;
+  checkAsset?: (hash: string) => Promise<boolean>;
 }
 
 export interface NewBoard {
@@ -78,6 +82,8 @@ function defaultBridge(): PlacementBridge {
 const defaultAssets: PlacementAssets = {
   importAsset: bridge.assetImport,
   readAsset: bridge.assetRead,
+  imageInfo: assetImageInfo,
+  checkAsset: assetExists,
 };
 
 function fileBaseName(path: string): string {
@@ -999,10 +1005,14 @@ export function createPlacementStore(
         );
         const asset = await assets.importAsset(path);
         if (!valid()) return;
-        const bytes = await assets.readAsset(asset.hash);
-        if (!valid()) return;
-        const bitmap = await createImageBitmap(new Blob([bytes]));
-        const { width, height } = bitmap; bitmap.close();
+        // Native header inspection never transfers/decodes a gigapixel image in the webview.
+        const header = assets.imageInfo ? await assets.imageInfo(asset.hash) : null;
+        const dimensions = header && needsImageTiles(header.width, header.height) ? header : await (async () => {
+          const bytes = await assets.readAsset(asset.hash);
+          const bitmap = await createImageBitmap(new Blob([bytes]));
+          const result = { width: bitmap.width, height: bitmap.height }; bitmap.close(); return result;
+        })();
+        const { width, height } = dimensions;
         if (!valid()) return;
         if (!width || !height) throw new Error(`The image '${fileBaseName(path)}' has no usable dimensions.`);
         visual.addImage(pcbId, asset, fileBaseName(path), width, height);

@@ -6,9 +6,10 @@ pub mod clipboard;
 pub mod container;
 pub mod error;
 pub mod html_export;
+pub mod image_tiles;
 pub mod schema;
 
-use crate::project::assets::{gc_staging, staging_root};
+use crate::project::assets::staging_root;
 use crate::project::container::{read_container, write_container, BlobSource};
 use crate::project::error::{ProjectError, ProjectResult};
 use crate::project::schema::{referenced_hashes, validate, ProjectDoc};
@@ -59,7 +60,8 @@ pub fn now_rfc3339() -> String {
 
 /// Validates the incoming doc, GCs its asset index to the referenced set,
 /// sources each blob (staging first, then the previously open container),
-/// writes the container atomically, then GCs unreferenced staging files.
+/// writes the container atomically. Staging survives for the project session:
+/// an older save snapshot must never collect a concurrently imported image.
 /// On success `doc` reflects exactly what was written: `updated_at` bumped and
 /// unreferenced asset index entries pruned.
 pub fn save_doc(
@@ -90,7 +92,6 @@ pub fn save_doc(
         ProjectError::save_failed(format!("could not encode project.json: {error}"))
     })?;
     let bytes = write_container(target, &json, &blobs)?;
-    gc_staging(asset_staging_root, &keep).ok();
     Ok(SaveOutcome {
         path: target.to_string_lossy().into_owned(),
         bytes,
@@ -170,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn gc_keeps_only_referenced_blobs() {
+    fn archive_gc_keeps_only_references_but_preserves_session_staging() {
         let dir = temp_dir("gc");
         let staging = dir.join("staging");
         let target = dir.join("project.pcbre");
@@ -194,7 +195,7 @@ mod tests {
         let (_, hashes) = load_doc(&target).unwrap();
         assert_eq!(hashes, vec![a_hash.clone()]);
         assert!(staging.join(&a_hash).is_file());
-        assert!(!staging.join(&b_hash).is_file());
+        assert!(staging.join(&b_hash).is_file());
         fs::remove_dir_all(&dir).ok();
     }
 

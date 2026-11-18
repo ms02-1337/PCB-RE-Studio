@@ -47,7 +47,7 @@ fn state_error() -> ProjectError {
     ProjectError::new("state_error", "Project state could not be accessed.")
 }
 
-fn open_path(state: &ProjectState) -> ProjectResult<PathBuf> {
+pub(crate) fn open_path(state: &ProjectState) -> ProjectResult<PathBuf> {
     state
         .open
         .lock()
@@ -73,7 +73,7 @@ fn absolute(path: &str) -> ProjectResult<PathBuf> {
 /// Staging directory under the app cache dir. A missing cache dir is a typed
 /// state error - never a silent `./pcb-re-studio/staging` in whatever happens
 /// to be the current working directory.
-fn staging_path(app: &tauri::AppHandle) -> ProjectResult<PathBuf> {
+pub(crate) fn staging_path(app: &tauri::AppHandle) -> ProjectResult<PathBuf> {
     let dir = app.path().app_cache_dir().map_err(|_| {
         ProjectError::with_detail(
             "state_error",

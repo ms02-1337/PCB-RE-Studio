@@ -1,4 +1,5 @@
 pub mod commands;
+pub mod image_commands;
 pub mod kicad;
 pub mod project;
 
@@ -22,6 +23,7 @@ pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::ProjectState::default())
+        .manage(image_commands::ImageState::default())
         .manage(kicad::LibraryState::default())
         .setup(|app| {
             // Any staged assets from a previous session are unreferenced now.
@@ -51,6 +53,11 @@ pub fn run() {
             commands::asset_import_clipboard_image,
             commands::asset_read,
             commands::asset_export,
+            image_commands::asset_image_info,
+            image_commands::asset_exists,
+            image_commands::asset_prepare_image,
+            image_commands::asset_cancel_image,
+            image_commands::asset_image_tile,
             kicad::commands::kicad_sources,
             kicad::commands::kicad_add_source,
             kicad::commands::kicad_remove_source,

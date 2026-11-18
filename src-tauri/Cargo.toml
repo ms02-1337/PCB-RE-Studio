@@ -18,5 +18,24 @@ serde_json = "1"
 base64 = "0.22"
 arboard = "3.6"
 png = "0.18"
+crc32fast = "1"
+mozjpeg = { version = "0.10", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 [features]
 desktop-test = ["dep:tauri-plugin-wdio-webdriver"]
+
+# Image preparation must remain usable in desktop development builds too.
+[profile.dev.package.pcb-re-studio]
+opt-level = 2
+[profile.dev.package.mozjpeg-sys]
+opt-level = 2
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.zlib-rs]
+opt-level = 3
