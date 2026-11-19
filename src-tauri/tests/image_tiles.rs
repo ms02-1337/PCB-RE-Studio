@@ -52,6 +52,17 @@ fn odd_png_dimensions_transparency_and_last_pixels_survive_lossless_tiles() {
         .to_rgba8();
     assert_eq!(last.dimensions(), (3, 5));
     assert_eq!(last.get_pixel(2, 4), pixels.get_pixel(1026, 516));
+    for y in 0..pixels.height().div_ceil(TILE) {
+        for x in 0..pixels.width().div_ceil(TILE) {
+            let tile = image::open(image_tiles::tile_path(&root, &hash, 0, x, y).unwrap())
+                .unwrap()
+                .to_rgba8();
+            let expected =
+                image::imageops::crop_imm(&pixels, x * TILE, y * TILE, tile.width(), tile.height())
+                    .to_image();
+            assert_eq!(tile, expected);
+        }
+    }
     let overview = image::open(image_tiles::tile_path(&root, &hash, 2, 0, 0).unwrap()).unwrap();
     assert_eq!((overview.width(), overview.height()), (257, 130));
     assert!(image_tiles::tile_path(&root, &hash, 0, 3, 0).is_err());
@@ -160,4 +171,59 @@ fn availability_probe_checks_staging_and_container_without_decoding() {
     assert!(blob_exists(&staging, &target, &asset.hash).unwrap());
     assert!(!blob_exists(&staging, &target, &"e".repeat(64)).unwrap());
     assert!(blob_exists(&staging, &target, "../bad").is_err());
+}
+
+#[test]
+fn streaming_pyramid_flushes_odd_strips_at_every_level_and_recovers_after_cancellation() {
+    let f = Fixture::new();
+    let source = f.0.join("strips.png");
+    image::RgbaImage::from_pixel(1027, 1201, image::Rgba([41, 80, 120, 177]))
+        .save(&source)
+        .unwrap();
+    let (hash, _) = hash_file(&source).unwrap();
+    let root = f.0.join("tiles");
+    let cancelled = std::cell::Cell::new(false);
+    let result = image_tiles::prepare(
+        &root,
+        &hash,
+        &source,
+        || cancelled.get(),
+        |p| {
+            if p.phase == "decoding" && p.completed >= 512 {
+                cancelled.set(true);
+            }
+        },
+    );
+    assert_eq!(result.unwrap_err().code, "cancelled");
+    assert!(image_tiles::cached(&root, &hash).is_none());
+    assert!(!root.join(format!("{hash}.building")).exists());
+    let meta = image_tiles::prepare(&root, &hash, &source, || false, |_| {}).unwrap();
+    let reused = image_tiles::prepare(
+        &root,
+        &hash,
+        &f.0.join("unavailable-source.png"),
+        || false,
+        |_| panic!("A ready cache must not prepare the source again."),
+    )
+    .unwrap();
+    assert_eq!((reused.width, reused.height), (meta.width, meta.height));
+    for level in 0..meta.levels {
+        let w = meta.width.div_ceil(1 << level);
+        let h = meta.height.div_ceil(1 << level);
+        for y in 0..h.div_ceil(TILE) {
+            for x in 0..w.div_ceil(TILE) {
+                let bytes = image_tiles::read_tile(&root, &hash, level, x, y).unwrap();
+                let tile = image::load_from_memory(&bytes).unwrap().to_rgba8();
+                assert_eq!(
+                    tile.dimensions(),
+                    ((w - x * TILE).min(TILE), (h - y * TILE).min(TILE))
+                );
+                for pixel in tile.pixels() {
+                    for (actual, expected) in pixel.0.into_iter().zip([41, 80, 120, 177]) {
+                        assert!(actual.abs_diff(expected) <= 1);
+                    }
+                }
+            }
+        }
+    }
 }

@@ -44,12 +44,17 @@ fn io(e: impl std::fmt::Display) -> ProjectError {
     bad(e.to_string())
 }
 pub fn info(path: &Path) -> ProjectResult<ImageInfo> {
-    let (width, height) = image::ImageReader::open(path)
+    let reader = image::ImageReader::open(path)
         .map_err(io)?
         .with_guessed_format()
-        .map_err(io)?
-        .into_dimensions()
         .map_err(io)?;
+    // image's JPEG dimension decoder first reads the entire compressed file.
+    // MozJPEG can inspect just the header through the same bounded reader.
+    let (width, height) = if reader.format() == Some(image::ImageFormat::Jpeg) {
+        jpeg_dimensions(reader.into_inner())?
+    } else {
+        reader.into_dimensions().map_err(io)?
+    };
     if width == 0
         || height == 0
         || width > 65535
@@ -61,6 +66,15 @@ pub fn info(path: &Path) -> ProjectResult<ImageInfo> {
         ));
     }
     Ok(ImageInfo { width, height })
+}
+fn jpeg_dimensions(reader: impl std::io::BufRead) -> ProjectResult<(u32, u32)> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+        || -> ProjectResult<(u32, u32)> {
+            let decoder = mozjpeg::Decompress::new_reader(reader).map_err(io)?;
+            Ok((decoder.width() as u32, decoder.height() as u32))
+        },
+    ))
+    .map_err(|_| bad("Invalid JPEG header."))?
 }
 pub fn cached(root: &Path, hash: &str) -> Option<Pyramid> {
     if !super::schema::is_valid_hash(hash) {
@@ -155,6 +169,7 @@ pub fn read_tile(root: &Path, hash: &str, level: u32, x: u32, y: u32) -> Project
     }
     result
 }
+
 fn valid_png_chunks(bytes: &[u8]) -> bool {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return false;
@@ -212,6 +227,128 @@ fn write_tile(
         return Err(bad(
             "The image tile cache exceeds 8 GiB. Free space and use a smaller image.",
         ));
+    }
+    Ok(())
+}
+
+struct StripLevel {
+    width: u32,
+    height: u32,
+    received: u32,
+    pixels: Vec<u8>,
+}
+
+struct TileOutput<'a> {
+    directory: &'a Path,
+    bytes: u64,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+fn encode_strip(
+    size: (u32, u32),
+    origin: (u32, u32),
+    pixels: &[u8],
+    channels: usize,
+    output: &mut TileOutput<'_>,
+) -> ProjectResult<()> {
+    let (width, rows) = size;
+    let (level, first_y) = origin;
+    let columns = width.div_ceil(TILE) as usize;
+    for column in 0..columns {
+        if (output.cancelled)() {
+            return Err(ProjectError::new(
+                "cancelled",
+                "Photograph preparation was cancelled.",
+            ));
+        }
+        let x = column as u32 * TILE;
+        let tile_width = (width - x).min(TILE);
+        let stride = width as usize * channels;
+        let tile_stride = tile_width as usize * channels;
+        let mut tile = vec![0; tile_stride * rows as usize];
+        for y in 0..rows as usize {
+            tile[y * tile_stride..(y + 1) * tile_stride].copy_from_slice(
+                &pixels[y * stride + x as usize * channels
+                    ..y * stride + (x + tile_width) as usize * channels],
+            );
+        }
+        write_tile(
+            output.directory,
+            (level, x / TILE, first_y / TILE),
+            (tile_width, rows),
+            &tile,
+            channels,
+            &mut output.bytes,
+        )?;
+    }
+    Ok(())
+}
+
+fn reduce_strip(width: u32, height: u32, pixels: &[u8], channels: usize) -> ProjectResult<Vec<u8>> {
+    // Borrow the strip: no full-image surface or extra input copy.
+    let filter = image::imageops::FilterType::Triangle;
+    if channels == 3 {
+        let input = image::ImageBuffer::<image::Rgb<u8>, _>::from_raw(width, height, pixels)
+            .ok_or_else(|| bad("Invalid RGB strip."))?;
+        Ok(
+            image::imageops::resize(&input, width.div_ceil(2), height.div_ceil(2), filter)
+                .into_raw(),
+        )
+    } else {
+        let input = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, pixels)
+            .ok_or_else(|| bad("Invalid RGBA strip."))?;
+        Ok(
+            image::imageops::resize(&input, width.div_ceil(2), height.div_ceil(2), filter)
+                .into_raw(),
+        )
+    }
+}
+
+/// Each level keeps at most one 512-row strip. Parent pixels flow directly
+/// into the next level instead of being reloaded from compressed child files.
+fn feed_strips(
+    levels: &mut [StripLevel],
+    level: u32,
+    pixels: &[u8],
+    channels: usize,
+    output: &mut TileOutput<'_>,
+) -> ProjectResult<()> {
+    let Some((current, parents)) = levels.split_first_mut() else {
+        return Ok(());
+    };
+    let stride = current.width as usize * channels;
+    if !pixels.len().is_multiple_of(stride) {
+        return Err(bad("Invalid photograph row length."));
+    }
+    for row in pixels.chunks_exact(stride) {
+        if (output.cancelled)() {
+            return Err(ProjectError::new(
+                "cancelled",
+                "Photograph preparation was cancelled.",
+            ));
+        }
+        if current.received >= current.height {
+            return Err(bad("Too many photograph rows."));
+        }
+        current.pixels.extend_from_slice(row);
+        current.received += 1;
+        let rows = (current.pixels.len() / stride) as u32;
+        if rows != TILE && current.received != current.height {
+            continue;
+        }
+        let first_y = current.received - rows;
+        encode_strip(
+            (current.width, rows),
+            (level, first_y),
+            &current.pixels,
+            channels,
+            output,
+        )?;
+        if !parents.is_empty() {
+            let reduced = reduce_strip(current.width, rows, &current.pixels, channels)?;
+            feed_strips(parents, level + 1, &reduced, channels, output)?;
+        }
+        current.pixels.clear();
     }
     Ok(())
 }
@@ -379,31 +516,39 @@ pub fn prepare(
             .with_guessed_format()
             .map_err(io)?
             .format();
-        let mut bytes = 0;
+        let mut output = TileOutput {
+            directory: &work,
+            bytes: 0,
+            cancelled: &cancelled,
+        };
+        let mut strips: Vec<StripLevel> = Vec::new();
         let w = meta.width as usize;
         let h = meta.height as usize;
         // One horizontal strip, never a whole decoded image. JPEG has 3 channels; PNG expands to RGBA below.
         let mut consume = |y: usize, band: &[u8], channels: usize| -> ProjectResult<()> {
             check()?;
             let bh = (h - y).min(TILE as usize);
-            for x in (0..w).step_by(TILE as usize) {
-                check()?;
-                let bw = (w - x).min(TILE as usize);
-                let mut tile = vec![0; bw * bh * channels];
-                for row in 0..bh {
-                    tile[row * bw * channels..(row + 1) * bw * channels].copy_from_slice(
-                        &band[(row * w + x) * channels..(row * w + x + bw) * channels],
-                    );
+            if strips.is_empty() {
+                for level in 0..meta.levels {
+                    let width = meta.width.div_ceil(1 << level);
+                    let height = meta.height.div_ceil(1 << level);
+                    strips.push(StripLevel {
+                        width,
+                        height,
+                        received: 0,
+                        pixels: Vec::with_capacity(
+                            width as usize * height.min(TILE) as usize * channels,
+                        ),
+                    });
                 }
-                write_tile(
-                    &work,
-                    (0, x as u32 / TILE, y as u32 / TILE),
-                    (bw as u32, bh as u32),
-                    &tile,
-                    channels,
-                    &mut bytes,
-                )?;
             }
+            feed_strips(
+                &mut strips,
+                0,
+                &band[..w * bh * channels],
+                channels,
+                &mut output,
+            )?;
             progress(Progress {
                 completed: (y + bh) as u32,
                 total: meta.height,
@@ -460,58 +605,12 @@ pub fn prepare(
             }
             _ => return Err(bad("Large images must be JPEG or non-interlaced PNG. Export this photograph in one of these formats.")),
         }
-        // Build parents from at most four decoded child tiles (under 5 MiB).
-        for level in 1..meta.levels {
-            let pw = meta.width.div_ceil(1 << level);
-            let ph = meta.height.div_ceil(1 << level);
-            for ty in 0..ph.div_ceil(TILE) {
-                check()?;
-                for tx in 0..pw.div_ceil(TILE) {
-                    check()?;
-                    let tw = (pw - tx * TILE).min(TILE);
-                    let th = (ph - ty * TILE).min(TILE);
-                    let mut parent = image::RgbaImage::new(tw, th);
-                    for cy in 0..2 {
-                        for cx in 0..2 {
-                            let child_path = work.join(format!(
-                                "{}-{}-{}.png",
-                                level - 1,
-                                tx * 2 + cx,
-                                ty * 2 + cy
-                            ));
-                            if !child_path.exists() {
-                                continue;
-                            }
-                            let child = image::open(child_path).map_err(io)?.to_rgba8();
-                            let reduced = image::imageops::resize(
-                                &child,
-                                child.width().div_ceil(2),
-                                child.height().div_ceil(2),
-                                image::imageops::FilterType::Triangle,
-                            );
-                            image::imageops::replace(
-                                &mut parent,
-                                &reduced,
-                                i64::from(cx * TILE / 2),
-                                i64::from(cy * TILE / 2),
-                            );
-                        }
-                    }
-                    write_tile(
-                        &work,
-                        (level, tx, ty),
-                        (tw, th),
-                        parent.as_raw(),
-                        4,
-                        &mut bytes,
-                    )?;
-                }
-                progress(Progress {
-                    completed: ty + 1,
-                    total: ph.div_ceil(TILE),
-                    phase: "pyramid",
-                });
-            }
+        if strips.len() != meta.levels as usize
+            || strips
+                .iter()
+                .any(|s| s.received != s.height || !s.pixels.is_empty())
+        {
+            return Err(bad("The photograph pyramid is incomplete."));
         }
         check()?;
         fs::write(
@@ -530,4 +629,46 @@ pub fn prepare(
         let _ = fs::remove_dir_all(work);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jpeg_dimensions_does_not_read_the_compressed_image_payload() {
+        struct HeaderBudget<'a> {
+            source: &'a [u8],
+            remaining: usize,
+        }
+        impl Read for HeaderBudget<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+                if self.remaining == 0 {
+                    return Err(std::io::Error::other("Read beyond JPEG header budget."));
+                }
+                let count = buffer.len().min(self.remaining);
+                let count = self.source.read(&mut buffer[..count])?;
+                self.remaining -= count;
+                Ok(count)
+            }
+        }
+        let pixels = image::RgbImage::from_fn(128, 128, |x, y| {
+            let n = (x + y * 128).wrapping_mul(1103515245).wrapping_add(12345);
+            image::Rgb([(n >> 24) as u8, (n >> 16) as u8, (n >> 8) as u8])
+        });
+        let mut encoded = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 95)
+            .encode_image(&pixels)
+            .unwrap();
+        assert!(encoded.len() > 8192);
+        let reader = BufReader::with_capacity(
+            512,
+            HeaderBudget {
+                source: &encoded,
+                remaining: 4096,
+            },
+        );
+        assert_eq!(jpeg_dimensions(reader).unwrap(), (128, 128));
+        assert!(jpeg_dimensions(BufReader::new(&b"invalid jpeg"[..])).is_err());
+    }
 }
