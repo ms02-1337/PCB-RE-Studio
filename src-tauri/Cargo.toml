@@ -24,6 +24,11 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 [features]
 desktop-test = ["dep:tauri-plugin-wdio-webdriver"]
 
+# Optimized incremental Windows builds can retain broken LLVM symbol references.
+# Keep development builds reproducible without command-local environment overrides.
+[profile.dev]
+incremental = false
+
 # Image preparation must remain usable in desktop development builds too.
 [profile.dev.package.pcb-re-studio]
 opt-level = 2

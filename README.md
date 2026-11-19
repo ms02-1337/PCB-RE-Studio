@@ -20,6 +20,8 @@ npm run tauri -- build --no-bundle ? production executable
 npm run desktop:build ? dedicated desktop test binary
 npm run test:desktop ? native smoke tests after desktop:build
 
+The native development profile disables incremental Rust compilation to avoid unresolved LLVM symbols observed in optimized Windows development builds. Rust source changes may therefore take longer to rebuild. Image-processing optimizations remain enabled; no environment-variable workaround or global Rust setting is required.
+
 See CONTRIBUTING.md for checks and docs/architecture.md for boundaries. Native application metadata and workbench controls are implemented; no PCB import/processing functionality is claimed.
 
 ## First bootstrap in an unrestricted environment
