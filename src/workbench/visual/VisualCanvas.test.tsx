@@ -5,6 +5,7 @@ import { createPlacementStore } from "../placement/store";
 import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
 import { VisualCanvas } from "./VisualCanvas";
 import type { CopperEditor } from "./CopperEditor";
+import { initialVisualCamera } from "../../test-visual-camera";
 
 vi.mock("../../bridge/project", async (original) => ({
   ...await original<object>(),
@@ -195,15 +196,13 @@ async function cropFrameFixture() {
   const store = createPlacementStore({ openProject: async () => ({ doc, assets: {}, path: "C:\\test.pcbre" }), save: vi.fn() });
   await store.openProject("C:\\test.pcbre");
   store.configureAutosave({ enabled: false, delayMs: 2000 });
-  // Two photographs avoid the asynchronous single-photo auto-fit: the view
-  // stays at scale 1, offset (30, 30), so screen = source + (30, 30) for the
-  // identity-placed target.
+  // Keep two photographs to exercise crop gestures in a fitted scene.
   const pcbId = store.visual.activePcb()!.id;
   store.visual.addImage(pcbId, { hash: "a".repeat(64), size: 8, name: "photo.png" }, "Front", 100, 80);
   store.visual.addImage(pcbId, { hash: "b".repeat(64), size: 8, name: "other.png" }, "Back", 40, 30);
   const target = store.visual.activePcb()!.images[0];
   store.visual.updateImageTransform(target.id, { crop: { x: 20, y: 16, w: 60, h: 48 } });
-  return { store, target, bitmap, ops, flush: () => { const cb = frame; frame = undefined; cb?.(0); } };
+  return { store, target, bitmap, ops, screenPoint: initialVisualCamera(store.visual.activePcb()!.images, 500, 400), flush: () => { const cb = frame; frame = undefined; cb?.(0); } };
 }
 
 /** 9-arg drawImage source rects seen this frame: the renderer's crop window. */
@@ -211,7 +210,7 @@ const drawnCrops = (ops: { op: string; args: unknown[] }[]) =>
   ops.filter((op) => op.op === "drawImage" && op.args.length === 9).map((op) => op.args.slice(1, 5));
 
 it("renders the photo through the live crop frame and commits one edit on ENTER", async () => {
-  const { store, target, bitmap, ops, flush } = await cropFrameFixture();
+  const { store, target, bitmap, ops, screenPoint, flush } = await cropFrameFixture();
   const onToolEnd = vi.fn();
   try {
     render(() => <VisualCanvas store={store} selected={target.id} select={() => {}} active opacityDraft={null} tool="crop" flipX={false} flipY={false} onToolEnd={onToolEnd} onPrompt={() => {}} />);
@@ -222,7 +221,8 @@ it("renders the photo through the live crop frame and commits one edit on ENTER"
       releasePointerCapture: { value: vi.fn() },
     });
     const pointer = (type: string, x: number, y: number) => {
-      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+      const [sx, sy] = screenPoint(x, y);
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: sx, clientY: sy });
       Object.defineProperty(event, "pointerId", { value: 3 });
       Object.defineProperty(event, "buttons", { value: type === "pointerup" ? 0 : 1 });
       fireEvent(canvas, event);
@@ -257,7 +257,7 @@ it("renders the photo through the live crop frame and commits one edit on ENTER"
 });
 
 it("refuses a stale crop commit when the photograph changed mid-tool", async () => {
-  const { store, target, bitmap, ops, flush } = await cropFrameFixture();
+  const { store, target, bitmap, ops, screenPoint, flush } = await cropFrameFixture();
   const onToolEnd = vi.fn();
   try {
     render(() => <VisualCanvas store={store} selected={target.id} select={() => {}} active opacityDraft={null} tool="crop" flipX={false} flipY={false} onToolEnd={onToolEnd} onPrompt={() => {}} />);
@@ -268,7 +268,8 @@ it("refuses a stale crop commit when the photograph changed mid-tool", async () 
       releasePointerCapture: { value: vi.fn() },
     });
     const pointer = (type: string, x: number, y: number) => {
-      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+      const [sx, sy] = screenPoint(x, y);
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: sx, clientY: sy });
       Object.defineProperty(event, "pointerId", { value: 3 });
       Object.defineProperty(event, "buttons", { value: type === "pointerup" ? 0 : 1 });
       fireEvent(canvas, event);
@@ -337,6 +338,7 @@ it("keeps align alive across a copper-layer switch, forwards progress and commit
   store.visual.updateImage(movingId, { x: 170, y: 0 });
   const fixed = structuredClone(store.visual.activePcb()!.images[0]);
   const [selected, select] = createSignal<string | null>(imageId);
+  const screenPoint = initialVisualCamera(store.visual.activePcb()!.images, 500, 400);
   const onToolEnd = vi.fn();
   const progress: Array<{ placed: number; total: number } | null> = [];
   try {
@@ -348,8 +350,9 @@ it("keeps align alive across a copper-layer switch, forwards progress and commit
       releasePointerCapture: { value: vi.fn() },
     });
     const click = (x: number, y: number) => {
+      const [sx, sy] = screenPoint(x, y);
       for (const type of ["pointerdown", "pointerup"]) {
-        const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: sx, clientY: sy });
         Object.defineProperty(event, "pointerId", { value: 3 });
         Object.defineProperty(event, "buttons", { value: type === "pointerup" ? 0 : 1 });
         fireEvent(canvas, event);

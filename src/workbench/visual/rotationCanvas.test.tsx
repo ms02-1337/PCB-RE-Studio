@@ -7,6 +7,7 @@ import { VisualCanvas, type VisualToolPrompt } from "./VisualCanvas";
 import { VisualPanel } from "./VisualPanel";
 import type { VisualToolId } from "./toolController";
 import type { VisualToolResult } from "./rotation";
+import { initialVisualCamera } from "../../test-visual-camera";
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false }));
 vi.mock("../../bridge/project", async original => ({ ...await original<object>(), assetRead: vi.fn(async () => new ArrayBuffer(8)) }));
@@ -94,26 +95,28 @@ it.each(["release", "Escape", "pointercancel", "lostpointercapture"])("renders t
   vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(context);
   const [tool, setTool] = createSignal<VisualToolId | null>("rotate");
   const target = store.visual.activePcb()!.images[0];
+  const screenPoint = initialVisualCamera(store.visual.activePcb()!.images, 800, 600);
   render(() => <VisualCanvas store={store} selected={target.id} select={() => {}} active opacityDraft={null} tool={tool()} flipX={false} flipY={false} onToolEnd={() => setTool(null)} onPrompt={() => {}} />);
   await waitFor(() => expect(bitmap).toHaveBeenCalled()); await Promise.resolve(); await Promise.resolve();
   const flush = () => { const cb = frame; frame = undefined; cb?.(0); };
   flush(); const { canvas } = canvasControls();
+  const pointerAt = (type: string, x: number, y: number) => pointer(canvas, type, ...screenPoint(x, y));
   const before = JSON.stringify(store.doc()); transforms.length = 0;
-  pointer(canvas, "pointerdown", 305, 180); pointer(canvas, "pointermove", 230, 255); flush();
+  pointerAt("pointerdown", 305, 180); pointerAt("pointermove", 230, 255); flush();
   expect(transforms[0][0]).toBeCloseTo(0, 8); expect(transforms[0][1]).toBeCloseTo(1, 8);
   expect(transforms[0][2]).toBeCloseTo(-1, 8); expect(transforms[0][3]).toBeCloseTo(0, 8);
   expect(JSON.stringify(store.doc())).toBe(before);
   expect(bitmap).toHaveBeenCalledTimes(1); // pointer frames reuse decoded pixels
   if (finish === "release") {
-    pointer(canvas, "pointerup", 230, 255); expect(store.visual.activePcb()!.images[0].rotation).toBeCloseTo(90, 8);
+    pointerAt("pointerup", 230, 255); expect(store.visual.activePcb()!.images[0].rotation).toBeCloseTo(90, 8);
     store.undo(); expect(JSON.stringify(store.doc())).toBe(before);
     store.redo(); expect(store.visual.activePcb()!.images[0].rotation).toBeCloseTo(90, 8);
     store.undo();
-    pointer(canvas, "pointerdown", 305, 180); pointer(canvas, "pointerup", 230, 255);
+    pointerAt("pointerdown", 305, 180); pointerAt("pointerup", 230, 255);
     expect(store.visual.activePcb()!.images[0].rotation).toBeCloseTo(90, 8);
   } else {
     if (finish === "Escape") fireEvent.keyDown(canvas, { key: "Escape" });
-    else pointer(canvas, finish, 230, 255);
+    else pointerAt(finish, 230, 255);
     transforms.length = 0; flush(); expect(transforms[0].slice(0, 4)).toEqual([1, 0, 0, 1]);
     expect(JSON.stringify(store.doc())).toBe(before); expect(tool()).toBeNull();
   }

@@ -155,6 +155,11 @@ export function VisualCanvas(props: {
   let capturedPointer: number | undefined;
   let identity = "";
   let loadGeneration = 0;
+  let initialFitPending = true;
+  // Per-PCB view memory: leaving a PCB snapshots its zoom/pan so switching
+  // back restores the last view instead of resetting to the default.
+  // Keyed by session:pcbId - session-only, never persisted.
+  const pcbViews = new Map<string, { scale: number; offsetX: number; offsetY: number }>();
   const [loadError, setLoadError] = createSignal("");
   const [pendingCount, setPendingCount] = createSignal(0);
   const [retry, setRetry] = createSignal(0);
@@ -687,6 +692,7 @@ export function VisualCanvas(props: {
     drawVisualOverlays(ctx, controller.overlay(), view());
   }
   function fit() {
+    if (width <= 1 || height <= 1) return;
     const shown = images().filter(
       (image) => image.visible && opacity(image) > 0,
     );
@@ -694,9 +700,11 @@ export function VisualCanvas(props: {
     if (!box) {
       scale = 1;
       offsetX = offsetY = 30;
+      controller.update(view());
       redraw();
       return;
     }
+    initialFitPending = false;
     const next = Math.max(
       0.001,
       Math.min(
@@ -710,25 +718,33 @@ export function VisualCanvas(props: {
     scale = next;
     offsetX = (width - (box.right - box.left) * scale) / 2 - box.left * scale;
     offsetY = (height - (box.bottom - box.top) * scale) / 2 - box.top * scale;
+    controller.update(view());
     redraw();
   }
+  function fitInitialView() {
+    if (initialFitPending && props.active && width > 1 && height > 1 &&
+        sceneAabb(images().filter(image => image.visible && opacity(image) > 0))) fit();
+  }
   let handledFocusToken = 0;
-  createEffect(() => {
+  function applyFocusBox() {
     const request = props.focusBox?.();
     if (!request || request.token === handledFocusToken) return;
-    handledFocusToken = request.token;
     if (width <= 1 || height <= 1) return;
+    handledFocusToken = request.token;
     const next = centerBoxOn(request, width, height);
+    initialFitPending = false;
     scale = next.scale;
     offsetX = next.offsetX;
     offsetY = next.offsetY;
     redraw();
-  });
+  }
+  createEffect(applyFocusBox);
   let handledIssueToken = 0;
   function applyIssueFocus() {
     const request = props.issueHighlight;
     if (!props.active || !request || request.token === handledIssueToken || request.session !== props.store.projectSession() || request.issue.pcbId !== props.store.visual.activePcb()?.id || !request.issue.target || width <= 1 || height <= 1) return;
     handledIssueToken = request.token;
+    initialFitPending = false;
     const b = request.issue.target.bounds;
     const w = Math.max(1,b.right-b.left), h = Math.max(1,b.bottom-b.top);
     scale = Math.max(0.001,Math.min(8,Math.max(1,width-80)/w,Math.max(1,height-80)/h));
@@ -741,6 +757,8 @@ export function VisualCanvas(props: {
     const nextIdentity = `${props.store.projectSession()}:${props.store.visual.activePcb()?.id}`;
     if (identity !== nextIdentity) {
       loadGeneration++;
+      // An uninitialized/hidden PCB must not cache its default camera.
+      if (identity && !initialFitPending) pcbViews.set(identity, { scale, offsetX, offsetY });
       handledIssueToken = 0;
       identity = nextIdentity;
       drag = null;
@@ -749,8 +767,11 @@ export function VisualCanvas(props: {
       selectedImages.clear();
       selectedComponents.clear();
       selectedCopper.clear();
-      scale = 1;
-      offsetX = offsetY = 30;
+      const restored = pcbViews.get(nextIdentity);
+      initialFitPending = !restored;
+      scale = restored?.scale ?? 1;
+      offsetX = restored?.offsetX ?? 30;
+      offsetY = restored?.offsetY ?? 30;
       failed.clear();
       for (const job of preparing.values()) job.abort();
       preparing.clear(); pyramids.clear(); preparedPyramids.clear(); tileCache.clear();
@@ -800,15 +821,14 @@ export function VisualCanvas(props: {
               setPreparationMessage(`Preparing ${image.name}: ${progress.phase} ${Math.round(100 * progress.completed / Math.max(1, progress.total))}%`);
               if (progress.phase === "preview" && !pyramids.has(hash)) {
                 pyramids.set(hash, { width: image.width, height: image.height, tileSize: 512, levels: Math.max(1, 1 + Math.ceil(Math.log2(Math.max(image.width, image.height) / 512))) });
-                if (images().length === 1 && !handledIssueToken) fit(); redraw();
+                redraw();
               }
             }
           }, job.signal).then(meta => {
             if (!disposed && !job.signal.aborted && session === props.store.projectSession()) {
-              const hadPreview = pyramids.has(hash);
               pyramids.set(hash, meta); preparedPyramids.add(hash);
               tileCache.invalidate({ hash, level: meta.levels - 1, x: 0, y: 0 });
-              if (!hadPreview && images().length === 1 && !handledIssueToken) fit(); redraw();
+              redraw();
             }
           }).catch(error => {
             if (!disposed && !job.signal.aborted) { failed.add(hash); const detail = (error as { detail?: string } | null)?.detail; setLoadError(error instanceof Error ? `${error.message}${detail ? ` ${detail}` : ""}` : "The photograph could not be prepared."); }
@@ -829,7 +849,6 @@ export function VisualCanvas(props: {
               bitmap.close();
             else {
               cache.set(hash, bitmap);
-              if (images().length === 1 && !handledIssueToken) fit();
               redraw();
             }
           })
@@ -848,6 +867,7 @@ export function VisualCanvas(props: {
             }
           });
       }
+    fitInitialView();
     redraw();
   });
   // Tool activation captures the reference for Align and the moving target
@@ -948,6 +968,8 @@ export function VisualCanvas(props: {
         return;
       width = nextWidth;
       height = nextHeight;
+      fitInitialView();
+      applyFocusBox();
       applyIssueFocus();
       if (canvas.width !== w) canvas.width = w;
       if (canvas.height !== h) canvas.height = h;
@@ -999,6 +1021,7 @@ export function VisualCanvas(props: {
         }}
         onWheel={(e) => {
           e.preventDefault();
+          initialFitPending = false;
           // Convert the cursor to world space with the CURRENT mapping (flips
           // included) first, then solve the offsets so that world point stays
           // under the cursor at the new scale.
@@ -1017,6 +1040,7 @@ export function VisualCanvas(props: {
         }}
         onPointerDown={(e) => {
           if (!props.active || ![0, 1, 2].includes(e.button)) return;
+          initialFitPending = false;
           e.preventDefault();
           canvas.focus();
           capturedPointer = e.pointerId;
@@ -1592,6 +1616,7 @@ export function VisualCanvas(props: {
           }
           if (e.key === "0") fit();
           if (e.key === "1") {
+            initialFitPending = false;
             scale = 1;
             redraw();
           }
@@ -1618,6 +1643,7 @@ export function VisualCanvas(props: {
         <button onClick={fit}>Fit</button>
         <button
           onClick={() => {
+            initialFitPending = false;
             scale = 1;
             redraw();
           }}

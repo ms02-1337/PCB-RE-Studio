@@ -22,7 +22,7 @@ import {
   imageToScreenMatrix,
   visibleImageRect,
 } from "./boardTransform";
-import { WHEEL_ZOOM_FACTOR, scaleTo100, zoomAtPoint } from "./view";
+import { WHEEL_ZOOM_FACTOR, scaleTo100, zoomAtPoint, type View } from "./view";
 import { fitScene, hitSceneImage, labelFontSize } from "./sceneGeometry";
 import { setHoverSummary } from "./hoverInfo";
 import { assetRead } from "../../bridge/project";
@@ -97,6 +97,22 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
   createEffect(() => {
     store.showComponents();
     markDirty();
+  });
+  // Per-tab view memory: while a scene is active, every zoom/pan keeps its
+  // entry live, so leaving a tab always leaves its true last view behind.
+  // The switch itself writes nothing: the outgoing entry is already current,
+  // and the incoming entry must not capture the outgoing view (this effect
+  // may run before or after the fit/restore below - both orders are safe).
+  // Keyed by session:tabId - session-only (never persisted), and unique tab
+  // ids keep entries from different sessions/projects from colliding.
+  const tabViews = new Map<string, View>();
+  const initializedTabs = new Set<string>();
+  let liveIdentity: string | undefined;
+  createEffect(() => {
+    const identity = sceneIdentity();
+    const current = store.view();
+    if (identity === liveIdentity && initializedTabs.has(identity)) tabViews.set(identity, current);
+    liveIdentity = identity;
   });
   /** Composite screen scale: view.scale × board.scale/100 (rotation and
    * flips never change lengths). */
@@ -286,8 +302,17 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     const key = store.projectSession() + ":" + store.activeMappingTab()?.id + ":" + images.map((image) => image.id).join(",");
     if (fittedScene === key) return;
     fittedScene = key;
-    if (!images.length && !sceneComponents().length) return;
-    store.setView(fitScene(viewport, images, undefined, sceneComponents()));
+    if (!images.length && !sceneComponents().length) {
+      initializedTabs.add(sceneIdentity());
+      tabViews.set(sceneIdentity(), store.view());
+      return;
+    }
+    // A scene seen before resumes its saved zoom/pan; only a never-fitted
+    // scene (first visit, or its board set changed) fits fresh.
+    const saved = tabViews.get(store.projectSession() + ":" + (store.activeMappingTab()?.id ?? ""));
+    store.setView(saved ?? fitScene(viewport, images, undefined, sceneComponents()));
+    initializedTabs.add(sceneIdentity());
+    tabViews.set(sceneIdentity(), store.view());
   };
 
   onMount(() => {

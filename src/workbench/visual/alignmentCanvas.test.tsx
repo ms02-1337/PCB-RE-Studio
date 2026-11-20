@@ -5,6 +5,7 @@ import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
 import { VisualPanel } from "./VisualPanel";
 import { sourceToWorld, worldToSource } from "./transform";
 import type { VisualImage } from "./model";
+import { initialVisualCamera } from "../../test-visual-camera";
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false }));
 vi.mock("../../bridge/project", async original => ({ ...await original<object>(), assetRead: vi.fn(async () => new ArrayBuffer(8)) }));
@@ -32,14 +33,16 @@ beforeEach(async () => {
 });
 afterEach(() => { cleanup(); store.dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 function start() {
+  const screenPoint = initialVisualCamera(store.visual.activePcb()!.images, 800, 600);
   render(() => <VisualPanel store={store} active />);
   fireEvent.click(screen.getByRole("button", { name: reference.name }));
   fireEvent.click(screen.getByRole("button", { name: "Align" }));
   const canvas = screen.getByLabelText("Visual editor photographs");
   Object.defineProperties(canvas, { setPointerCapture: { value: vi.fn() }, hasPointerCapture: { value: () => false }, releasePointerCapture: { value: vi.fn() } });
   return { canvas, click: (x: number, y: number, flipped = false) => {
+    const [sx, sy] = screenPoint(x + 30, y + 30);
     for (const type of ["pointerdown", "pointerup"]) {
-      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: flipped ? 800 - (x + 30) : x + 30, clientY: y + 30, button: 0, buttons: type === "pointerup" ? 0 : 1 });
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: flipped ? 800 - sx : sx, clientY: sy, button: 0, buttons: type === "pointerup" ? 0 : 1 });
       Object.defineProperty(event, "pointerId", { value: 7 }); fireEvent(canvas, event);
     }
   } };

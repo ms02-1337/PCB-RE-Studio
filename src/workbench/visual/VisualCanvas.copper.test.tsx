@@ -155,17 +155,17 @@ it("selects region with left drag and multi-moves elements together while ignori
     ));
     const canvas = screen.getByLabelText("Visual editor photographs");
 
-    // 1. Box select from world (0, 0) to (120, 120).
-    // Initial offset is 30, 30 and scale is 1.
-    fireEvent.pointerDown(canvas, { clientX: 30, clientY: 30, button: 0, pointerId: 1 });
-    fireEvent.pointerMove(canvas, { clientX: 150, clientY: 150, pointerId: 1 });
-    fireEvent.pointerUp(canvas, { clientX: 150, clientY: 150, pointerId: 1 });
+    // Fit includes the 2px-wide trace: world bounds (39,39)..(81,81).
+    const point = (x: number, y: number) => ({ clientX: x * (560 / 42) - 400, clientY: y * (560 / 42) - 500, pointerId: 1 });
+    // 1. Box-select all elements from just outside the fitted content.
+    fireEvent.pointerDown(canvas, { ...point(38, 38), button: 0 });
+    fireEvent.pointerMove(canvas, point(82, 82));
+    fireEvent.pointerUp(canvas, point(82, 82));
 
-    // 2. Drag the selected via at world (70, 70), which is screen (100, 100).
-    // Move it by dx = +20, dy = +30 to screen (120, 130).
-    fireEvent.pointerDown(canvas, { clientX: 100, clientY: 100, button: 0, pointerId: 1 });
-    fireEvent.pointerMove(canvas, { clientX: 120, clientY: 130, pointerId: 1 });
-    fireEvent.pointerUp(canvas, { clientX: 120, clientY: 130, pointerId: 1 });
+    // 2. Drag the selected via from world (70,70) by (+20,+30).
+    fireEvent.pointerDown(canvas, { ...point(70, 70), button: 0 });
+    fireEvent.pointerMove(canvas, point(90, 100));
+    fireEvent.pointerUp(canvas, point(90, 100));
 
     const pcb = store.visual.activePcb()!;
     const via = pcb.vias!.find((v) => v.id === "via1")!;
@@ -174,14 +174,14 @@ it("selects region with left drag and multi-moves elements together while ignori
     const trace = pcb.traces!.find((t) => t.id === "trace1")!;
 
     // Moved elements
-    expect(via.x).toBe(90);
-    expect(via.y).toBe(100);
-    expect(img1.x).toBe(70);
-    expect(img1.y).toBe(80);
-    expect(trace.points[0].x).toBe(60);
-    expect(trace.points[0].y).toBe(70);
-    expect(trace.points[1].x).toBe(100);
-    expect(trace.points[1].y).toBe(110);
+    expect(via.x).toBeCloseTo(90, 8);
+    expect(via.y).toBeCloseTo(100, 8);
+    expect(img1.x).toBeCloseTo(70, 8);
+    expect(img1.y).toBeCloseTo(80, 8);
+    expect(trace.points[0].x).toBeCloseTo(60, 8);
+    expect(trace.points[0].y).toBeCloseTo(70, 8);
+    expect(trace.points[1].x).toBeCloseTo(100, 8);
+    expect(trace.points[1].y).toBeCloseTo(110, 8);
 
     // Locked image did not move!
     expect(imgLocked.x).toBe(60);
