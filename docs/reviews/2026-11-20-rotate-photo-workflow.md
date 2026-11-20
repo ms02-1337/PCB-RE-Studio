@@ -1,0 +1,31 @@
+# Visual photograph rotation workflow
+
+## Plan
+
+Extend the existing Rotate tool following the user's clarification: dragging its knob rotates the actual photograph live; clicking a first feature point, moving without holding the button, then clicking a second feature point opens an explicit Horizontal/Vertical modal. Do not add another toolbar tool. The line stays in world coordinates through pan/zoom/view flips. Use the smallest rotation for the chosen undirected axis, about the existing crop-center anchor. Retain crop, original bytes, scale, flips, affine alignment and perspective transforms.
+
+Live rotation is a controller-owned render draft, never a document edit per pointer movement. Pointer release commits once; Escape, pointer cancellation and lost capture discard drafts. Line confirmation commits once; dismissal commits nothing. Reject coincident/short/off-photo line points, protect locked or changed targets and stale modal replies, preserve alignment warnings and undo/redo. Repeated rotations must build on the last committed pose.
+
+Owned files: visual/toolController.ts and its tests, overlays.ts, new rotation math and modal modules/tests/styles, VisualPanel.tsx, focused VisualCanvas.tsx integration/tests, this record, ADR 0008, design guidance and the photograph user guide. VisualCanvas.tsx and design.md already contain unrelated edits: retain baseline copies in ignored .tmp-rotate-baseline and stage only this feature's additions in those files. Do not alter unrelated transform.ts, actions, persistence, native IPC or schema.
+
+Validation: pure controller/matrix tests across crops, flips, anisotropic scaling, warps and perspective; modal keyboard/focus/cancel tests; canvas integration proving real render previews before document commits, click-click prompts and single undo/redo; required frontend/native checks; available visual inspection. Review the complete feature diff, fix findings, and create a local commit on the current branch, preserving unrelated edits.
+
+## Implementation and review
+
+Rotate exposes a render-only preview through its pure controller. Canvas bitmap and tile paths, footprints and tile planning consume that pose without modifying the document or allocating new photograph bitmaps. Knob release uses its final coordinate and commits once. Escape, pointer cancellation and lost capture remove the preview. Shift snaps the actual displayed axis even when the handle is grabbed off-center; a motionless Shift-click is inert.
+
+The reference line persists after the first click/release and follows button-free cursor movement. Its endpoints remain in world coordinates across pan/zoom/view mirroring. Both must be on the captured photograph's cropped footprint (with a small inverse-transform rounding tolerance), with at least eight current screen pixels between them. The second click opens an accessible modal with native Horizontal/Vertical radios, angle feedback, Apply and Cancel. Native arrow-key radio selection, Tab containment, Enter confirmation and focus restoration are tested. Backspace clears an unfinished first point; switching away confirms before discarding placed points.
+
+Axis math uses the smallest undirected world-space correction, independent of endpoint order, and preserves crop-center anchoring, flips, anisotropic scale, affine warp and perspective. Existing validated transform actions own the one document/history edit. Identity fields are dropped consistently with those actions. After commits the controller advances its captured pose; when idle it refreshes from undo/redo. Captured-pose checks, lock checks, session/PCB identity and modal generations reject changed targets and stale replies.
+
+Self-review addressed release-without-final-move, repeated rotations, identity warp normalization, off-center Shift snapping, no-motion gestures, stale modal callbacks, image changes while a modal is open, and cancellation rollback. No toolbar tool or schema/IPC/asset changes were added. The feature-only Canvas patch was merged against HEAD with the preexisting border-resize changes excluded; unrelated working files remain intact. Design and user guidance describe the new interaction.
+
+## Validation
+
+Passed in the working tree: the final serial frontend run (node node_modules/vitest/vitest.mjs run --maxWorkers=1: 963 tests, 67 files); npm run check; npm run lint; npm run build; node scripts/check-agents.mjs; cargo fmt --manifest-path src-tauri/Cargo.toml --check; cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings; cargo test --manifest-path src-tauri/Cargo.toml (117 passed, one ignored child-process helper). Frontend checks were repeated after self-review fixes. The first full parallel run had one unrelated five-second component-manager test timeout; the complete serial rerun passed with unchanged assertions/timeouts. Existing JSDOM canvas warnings are nonfatal.
+
+Recorded-canvas integration verifies changed image transform calls during pointer movement, unchanged document bytes until release, a single undo/redo edit, cancellation through Escape/pointercancel/lost capture, and bitmap reuse. Pure tests cover crops, flips, scaling, affine/perspective transforms, endpoint reversal, degenerate lines, pan/zoom and repeated turns. Modal and panel tests cover keyboard focus, explicit axis choice, cancellation, changed poses and stale replies.
+
+Live browser visual inspection was unavailable: CUA inventory reported that the browser access host is unavailable. No private project was opened, closed or manipulated for validation. No live frame-rate claim is made.
+
+An isolated checkout of the feature-only index passes strict TypeScript and 123 tests across seven visual-editor suites, including the new controller/math/modal/canvas tests and existing canvas/panel/overlay tests. This validates the feature independently of unrelated working-tree changes. Its 11 source files exactly match the index; remaining unstaged canvas/design edits retain the baseline change counts. Self-review also prevents overlapping endpoint labels before the second point moves away from the first; the affected isolated suites pass after that adjustment. Temporary snapshot files were removed after validation.

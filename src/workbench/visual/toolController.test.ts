@@ -205,19 +205,22 @@ describe("rotate (AC14)", () => {
     expect(dragging.knob.x).toBeCloseTo(110, 6);
     expect(dragging.knob.y).toBeCloseTo(95, 6);
     const intents = c.pointer(ev("up", [110, 95], [110, 95]));
-    expect(intents).toEqual([{ kind: "commitRotation", imageId: "img-1", patch: { rotation: 90 } }]);
+    expect(intents).toEqual([{ kind: "commitRotation", imageId: "img-1", expectedPose: expect.any(String), patch: { rotation: 90 } }]);
     expect(c.tool()).toBe("rotate");
   });
 
   it("composes into warp when one is present, leaving rotation/flip/scale untouched", () => {
     const warp: Warp2 = { a: 1.1, b: 0.15, c: -0.1, d: 0.95 };
     const c = start("rotate", mkImage({ warp }));
-    c.pointer(ev("down", [110, 70], [110, 70], true)); // Shift forces gizmo from anywhere
-    c.pointer(ev("move", [110, 95], [110, 95], true));
-    const intents = c.pointer(ev("up", [110, 95], [110, 95], true));
+    const g = item(c, "rotateGizmo")!;
+    const end = { x: g.center.x - (g.knob.y - g.center.y), y: g.center.y + (g.knob.x - g.center.x) };
+    c.pointer(ev("down", [g.knob.x, g.knob.y], [g.knob.x, g.knob.y]));
+    c.pointer(ev("move", [end.x, end.y], [end.x, end.y]));
+    const intents = c.pointer(ev("up", [end.x, end.y], [end.x, end.y]));
     expect(intents).toEqual([{
       kind: "commitRotation", imageId: "img-1",
-      patch: { warp: composeWarpLeft(warp, rotationMatrix(90)) }, // no rotation:null
+      expectedPose: expect.any(String),
+      patch: { warp: expect.objectContaining({ a: expect.closeTo(-warp.b, 10), b: expect.closeTo(warp.a, 10), c: expect.closeTo(-warp.d, 10), d: expect.closeTo(warp.c, 10) }) }, // no rotation:null
     }]);
   });
 
@@ -298,16 +301,20 @@ describe("rotate (AC14)", () => {
     expect(rot).toBeCloseTo(10, 6);
   });
 
-  it("level-line drag straightens to the nearest axis with a normalized rotation", () => {
+  it("click-click keeps a line after release and prompts before rotating to the chosen axis", () => {
     const c = start("rotate", mkImage());
     c.pointer(ev("down", [30, 40], [30, 40])); // far from the knob, no Shift → line mode
     c.pointer(ev("move", [90, 55], [90, 55]));
+    expect(c.pointer(ev("up", [90, 55], [90, 55]))).toEqual([]);
+    c.hover({ x: 90, y: 55 });
     const withLine = item(c, "rotateGizmo")!;
     expect(withLine.line).toBeDefined();
     expect(withLine.line!.a).toEqual({ x: 30, y: 40 });
     expect(withLine.line!.b).toEqual({ x: 90, y: 55 });
     expect(withLine.line!.axis).toBe("horizontal");
-    const intents = c.pointer(ev("up", [90, 55], [90, 55]));
+    const prompt = c.pointer(ev("down", [90, 55], [90, 55]));
+    expect(prompt[0]).toMatchObject({ kind: "promptStraighten", axis: "horizontal" });
+    const intents = c.modalResult("horizontal");
     expect(intents).toHaveLength(2);
     expect(intents[0].kind).toBe("commitRotation");
     const rot = rotOf(intents[0])!;
@@ -315,9 +322,12 @@ describe("rotate (AC14)", () => {
     expect(rot).toBeLessThan(360); // −14.04° normalized, never negative
     expect(rot).toBeCloseTo(345.964, 3);
     expect(intents[1]).toEqual({ kind: "toast", message: "Straightened to horizontal" });
-    // a steep line levels to vertical
-    c.pointer(ev("down", [30, 40], [30, 40]));
-    const steep = c.pointer(ev("up", [40, 90], [40, 90]));
+    // A fresh steep line can explicitly use vertical, even after another commit.
+    const steepController = start("rotate", mkImage());
+    steepController.pointer(ev("down", [30, 40], [30, 40]));
+    steepController.pointer(ev("up", [30, 40], [30, 40]));
+    steepController.pointer(ev("down", [40, 90], [40, 90]));
+    const steep = steepController.modalResult("vertical");
     expect(rotOf(steep[0])).toBeCloseTo(11.31, 2);
     expect(steep[1]).toEqual({ kind: "toast", message: "Straightened to vertical" });
   });
@@ -325,10 +335,12 @@ describe("rotate (AC14)", () => {
   it("rejects too-short level lines and no-op knob clicks", () => {
     const c = start("rotate", mkImage());
     c.pointer(ev("down", [30, 40], [30, 40]));
-    expect(c.pointer(ev("up", [34, 40], [34, 40]))).toEqual([
-      { kind: "toast", message: "Line too short — drag ALONG a feature that should be level" },
+    expect(c.pointer(ev("up", [34, 40], [34, 40]))).toEqual([]);
+    expect(c.pointer(ev("down", [34, 40], [34, 40]))).toEqual([
+      { kind: "toast", message: "Points too close — choose a second point farther along the feature." },
     ]);
     expect(c.tool()).toBe("rotate");
+    c.key("Backspace");
     c.pointer(ev("down", [135, 70], [135, 70])); // grab the knob, release without turning
     expect(c.pointer(ev("up", [135, 70], [135, 70]))).toEqual([]);
   });

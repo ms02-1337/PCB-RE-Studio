@@ -199,7 +199,11 @@ function drawItem(ctx: CanvasRenderingContext2D, item: VisualToolOverlay, view: 
       if (item.line) {
         const la = worldToScreen(view, item.line.a), lb = worldToScreen(view, item.line.b);
         strokeLine(ctx, la, lb, "#ffd24d", true);
-        const tag = item.line.axis === "horizontal" ? "→ horizontal" : "↕ vertical";
+        strokeTicks(ctx, la, lb, "#ffd24d");
+        text(ctx, "1", la.x + 10, la.y + 10, "#ffd24d");
+        if (Math.hypot(lb.x - la.x, lb.y - la.y) > 3)
+          text(ctx, "2", lb.x + 10, lb.y + 10, "#ffd24d");
+        const tag = "Choose Horizontal or Vertical";
         text(ctx, tag, midpoint(la, lb).x, midpoint(la, lb).y - 11, "#ffd24d", "center");
       }
       drawKnob(ctx, knob, item.dragging);

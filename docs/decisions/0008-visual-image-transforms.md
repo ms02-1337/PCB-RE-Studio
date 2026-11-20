@@ -100,6 +100,21 @@ mapping (0003) and a strict asset boundary where image bytes never cross JS.
 
 ## Consequences
 
+- Rotate now exposes a controller-owned `previewRotation()` draft. Rendering,
+  footprints and tile selection consume the preview; pointer movements never
+  mutate document/history. Release commits one edit using the final pointer
+  position. Escape, pointer cancellation and lost capture discard it. Shift
+  snaps the displayed image axis, accounting for the knob grab offset.
+- Rotate's level line uses click-click rather than drag-release: the first
+  world-space point survives pan/zoom/view flips, the second opens a themed
+  Horizontal/Vertical choice modal. The smallest undirected correction about
+  the crop-center anchor left-composes into the existing transform. Modal
+  replies accept an axis in addition to existing numeric values; cancel is
+  inert. Backspace resets the first point, and progress reports 1/2 or 2/2.
+  The controller advances its captured pose after each commit for repeated
+  adjustments. Pose/session guards reject stale confirmations and changed or
+  locked targets. No schema, asset or IPC changes are required.
+
 - Crop is non-destructive and cheap to undo (one rect per gesture); it
   deviates from the reference app's pixel baking by design — pixels never
   cross IPC, no new assets are created, and crop never invalidates other

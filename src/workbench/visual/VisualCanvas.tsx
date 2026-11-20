@@ -1,5 +1,6 @@
 import type { createComponentEditor } from "../electrical/ComponentEditor";
 import type { IssueReveal } from "../issues";
+import { applyRotationPatch, rotationPose, type StraightenChoice, type VisualToolResult } from "./rotation";
 import { Show, on, createSignal, createEffect, onCleanup, onMount } from "solid-js";
 import { assetRead } from "../../bridge/project";
 import { prepareImage, type ImagePyramid } from "../../bridge/imageTiles";
@@ -42,11 +43,12 @@ const MEASURE_PLACEHOLDER: VisualImage = {
 };
 
 /** Prompt requests forwarded to the panel (which owns the value modal),
- * together with a reply seam back into the controller: a positive number
- * confirms, 0 means "skip this axis", null cancels. */
+ * together with a reply seam back into the controller: a number or Rotate
+ * line axis confirms, 0 skips a resize axis, and null cancels. */
 export type VisualToolPrompt =
   | { kind: "calibrate"; spanPx: number }
-  | { kind: "resizeAxis"; axis: "x" | "y"; spanPx: number };
+  | { kind: "resizeAxis"; axis: "x" | "y"; spanPx: number }
+  | ({ kind: "straighten" } & StraightenChoice);
 
 /** Camera math for "go to element": center a world box with a comfortable
  * margin, clamped so tiny elements never zoom in unbounded. Pure so the
@@ -101,14 +103,14 @@ export function VisualCanvas(props: {
   /** Panel callback: the controller went idle after Esc/a commit, so the
    * toolbar button unpresses. */
   onToolEnd: () => void;
-  /** Panel callback: align point progress while a tool runs ({placed, total};
+  /** Panel callback: Align/Rotate point progress while a tool runs ({placed, total};
    * null when idle or for the other tools), so the panel can confirm before
    * an action would discard placed points. */
   onToolProgress?: (progress: { placed: number; total: number } | null) => void;
   /** Panel callback: open the value modal for a prompt intent. */
   onPrompt: (
     prompt: VisualToolPrompt,
-    reply: (value: number | null) => void,
+    reply: (value: VisualToolResult) => void,
   ) => void;
 }) {
   let canvas!: HTMLCanvasElement;
@@ -177,6 +179,9 @@ export function VisualCanvas(props: {
   /** Drag-draft positions ride along through the transform seam so previews,
    * outlines and hit tests track the gesture, not the committed record. */
   const displayed = (image: VisualImage): VisualImage => {
+    const rotation = controller.previewRotation();
+    if (rotation?.imageId === image.id && !image.locked && rotationPose(image) === rotation.expectedPose)
+      return applyRotationPatch(image, rotation.patch);
     if (multiDrag && selectedImages.has(image.id) && !image.locked) {
       const dx = multiDrag.currentWorld.x - multiDrag.startWorld.x;
       const dy = multiDrag.currentWorld.y - multiDrag.startWorld.y;
@@ -252,8 +257,21 @@ export function VisualCanvas(props: {
       bottom: Math.max(box.bottom, next.bottom),
     }));
   };
-  const reply = (value: number | null) =>
-    execute(controller.modalResult(value));
+  let promptGeneration = 0;
+  const modalReply = (valid?: () => boolean) => {
+    const generation = ++promptGeneration;
+    const session = props.store.projectSession(), pcbId = props.store.visual.activePcb()?.id;
+    return (value: VisualToolResult) => {
+      if (generation !== promptGeneration || !props.active || session !== props.store.projectSession() || pcbId !== props.store.visual.activePcb()?.id) return;
+      promptGeneration++;
+      if (value !== null && valid && !valid()) {
+        showToast("The photograph changed. Start the rotation again.");
+        execute(controller.cancel());
+        return;
+      }
+      execute(controller.modalResult(value));
+    };
+  };
   /** Executes controller intents: document commits go through the store
    * (one mutate per commit), toasts stay local, prompts forward to the panel.
    * When the controller ends up idle while a tool is still requested (Esc,
@@ -262,6 +280,11 @@ export function VisualCanvas(props: {
     for (const intent of intents) {
       switch (intent.kind) {
         case "commitRotation":
+          if (!props.store.visual.activePcb()?.images.some(image => image.id === intent.imageId && !image.locked && rotationPose(image) === intent.expectedPose)) {
+            showToast("The photograph changed. Start the rotation again.");
+            execute(controller.cancel());
+            return;
+          }
           props.store.visual.updateImageTransform(intent.imageId, intent.patch);
           break;
         case "commitCrop":
@@ -287,14 +310,19 @@ export function VisualCanvas(props: {
           showToast(intent.message);
           break;
         case "promptCalibrate":
-          props.onPrompt({ kind: "calibrate", spanPx: intent.spanPx }, reply);
+          props.onPrompt({ kind: "calibrate", spanPx: intent.spanPx }, modalReply());
           break;
         case "promptResizeAxis":
           props.onPrompt(
             { kind: "resizeAxis", axis: intent.axis, spanPx: intent.spanPx },
-            reply,
+            modalReply(),
           );
           break;
+        case "promptStraighten": {
+          const reply = modalReply(() => Boolean(props.store.visual.activePcb()?.images.some(image => image.id === intent.imageId && !image.locked && rotationPose(image) === intent.expectedPose)));
+          props.onPrompt({ ...intent, kind: "straighten" }, reply);
+          break;
+        }
       }
     }
     if (props.tool && !controller.tool()) props.onToolEnd();
@@ -819,6 +847,10 @@ export function VisualCanvas(props: {
     const target = controller.targetId();
     if (target && !list.some((image) => image.id === target))
       execute(controller.cancel());
+    else if (target && props.tool === "rotate" && !controller.previewRotation() && !controller.progress()) {
+      const current = list.find(image => image.id === target);
+      if (current) execute(controller.begin("rotate", current, props.store.visual.activePcb()?.pxPerMm));
+    }
   });
   createEffect(() => {
     void props.flipX;
@@ -1362,6 +1394,10 @@ export function VisualCanvas(props: {
             canvas.releasePointerCapture?.(e.pointerId);
         }}
         onPointerCancel={(e) => {
+          if (controller.tool() === "rotate" && !(drag && !drag.imageId)) {
+            execute(controller.cancel());
+            return;
+          }
           props.components?.cancelDrag();
           props.copper?.cancelDrag();
           boxSelect = null;
@@ -1387,6 +1423,7 @@ export function VisualCanvas(props: {
           end(false);
         }}
         onLostPointerCapture={() => {
+          if (controller.previewRotation()) execute(controller.cancel());
           props.components?.cancelDrag();
           props.copper?.cancelDrag();
           boxSelect = null;

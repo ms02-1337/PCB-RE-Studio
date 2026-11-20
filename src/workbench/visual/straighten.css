@@ -1,0 +1,5 @@
+.ve-straighten-options { display:flex; flex-wrap:wrap; gap:12px 24px; margin:0; padding:8px 12px 12px; border:1px solid var(--border); }
+.ve-straighten-options legend { color:var(--muted); font-size:12px; padding:0 4px; }
+.ve-straighten-options label { display:flex; align-items:center; gap:6px; cursor:pointer; }
+.ve-straighten-options input { width:auto; margin:0; accent-color:var(--accent); }
+.ve-straighten-angle { margin:12px 0 0; color:var(--muted); font-size:12px; }

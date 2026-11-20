@@ -16,9 +16,9 @@
 //  rotate    — gizmo ring + knob at the image anchor (radius = quarter of the
 //              image's smaller on-screen dimension, floored so it stays
 //              grabbable). Drag the knob (or anywhere with Shift) to rotate
-//              about the crop center; Shift snaps to 15°. Drag a line along a
-//              feature that should be level → the image rotates so that line
-//              becomes horizontal or vertical (nearest axis).
+//              about the crop center; Shift snaps to 15°. Choose points along a
+//              feature with click → move → click, then choose Horizontal or
+//              Vertical in a modal. Knob movement is a render-only draft.
 //  align     — 4 numbered markers on the moving (selected) image, then 4
 //              reference markers anywhere in the world (usually on the base
 //              photo). A magnifier loupe follows the cursor. After the 8th
@@ -56,7 +56,6 @@ import {
   imageLinear,
   levelLine,
   maxResidualPx,
-  normalizeRotation,
   rotationMatrix,
   snap15,
   solveAffine,
@@ -65,6 +64,8 @@ import {
   worldAabb,
   worldToSource,
 } from "./transform";
+import { applyRotationPatch, lineRotation, rotationPatch, rotationPose, type RotationDraft, type StraightenChoice, type VisualToolResult } from "./rotation";
+export type { RotationPatch } from "./rotation";
 
 export type VisualToolId = "measure" | "calibrate" | "rotate" | "align" | "crop" | "resize" | "deskew";
 
@@ -75,16 +76,13 @@ export type ToolIntent =
   | { kind: "promptCalibrate"; spanPx: number }
   | { kind: "commitCalibrate"; pxPerMm: number }
   | { kind: "promptResizeAxis"; axis: "x" | "y"; spanPx: number }
-  | { kind: "commitRotation"; imageId: string; patch: RotationPatch }
+  | ({ kind: "commitRotation" } & RotationDraft)
+  | ({ kind: "promptStraighten"; imageId: string; expectedPose: string } & StraightenChoice)
   | { kind: "commitCrop"; imageId: string; patch: { crop: CropRect; x: number; y: number } }
   | { kind: "commitAlign"; imageId: string; patch: { x: number; y: number; warp: Warp2 }; residualPx: number }
   | { kind: "commitResize"; imageId: string; warp: Warp2 }
   | { kind: "commitDeskew"; imageId: string; perspective: Perspective3 }
   | { kind: "toast"; message: string };
-
-/** rotation: number sets (already normalized), null deletes the field;
- * warp: Warp2 sets, null deletes. Only the keys present change. */
-export interface RotationPatch { rotation?: number | null; warp?: Warp2 | null }
 
 /** View state injected by the canvas so the controller can convert between
  * world and CSS-screen coordinates (including view flips) for hit thresholds
@@ -141,13 +139,15 @@ export interface VisualToolController {
   pointer(e: VisualPointerEvent): ToolIntent[];
   /** Cursor tracking without buttons (click-click measure follow, loupe). */
   hover(world: Point): void;
-  /** Modal reply for promptCalibrate / promptResizeAxis; null = skipped. */
-  modalResult(value: number | null): ToolIntent[];
+  /** Numeric measurement reply, or an explicit line axis for Rotate; null cancels. */
+  modalResult(value: VisualToolResult): ToolIntent[];
+  /** Transient knob pose for the renderer; never touches document/history. */
+  previewRotation(): RotationDraft | null;
   /** Keyboard for the active tool (deskew: Enter applies, Escape cancels via
    * the canvas cancel path). Unhandled keys return [] so the canvas keeps
    * its own shortcuts. Mirrors the CopperEditor key() precedent. */
   key(key: string): ToolIntent[];
-  /** In-progress point count for the align procedure ({placed, total}); null
+  /** In-progress point count for Align or Rotate's line ({placed, total}); null
    * for the other tools. Lets the panel confirm before an action would
    * discard placed points. Additive like key(); no commit semantics. */
   progress(): { placed: number; total: number } | null;
@@ -192,8 +192,8 @@ interface MeasureState {
 interface RotateState {
   kind: "rotate";
   image: VisualImage;
-  gizmo: null | { startAngleDeg: number; deltaDeg: number };
-  line: null | { a: Point; b: Point; downScreen: Point };
+  gizmo: null | { startAngleDeg: number; startAxisDeg: number; deltaDeg: number };
+  line: null | { a: Point; b: Point; awaiting: boolean };
 }
 
 interface AlignState {
@@ -290,10 +290,14 @@ export function createVisualToolController(): VisualToolController {
    * b) no warp and flipH === flipV (F = ±I commutes) → into `rotation`;
    * c) no warp and a single-axis flip (R(δ)·F does not fold into F·R(δ′))
    *    → a fresh warp, rotation field untouched. Never rotation:null + warp. */
-  const rotationPatch = (image: VisualImage, deltaDeg: number): RotationPatch => {
-    if (image.warp) return { warp: composeWarpLeft(image.warp, rotationMatrix(deltaDeg)) };
-    if (image.flipH === image.flipV) return { rotation: normalizeRotation((image.rotation ?? 0) + deltaDeg) };
-    return { warp: rotationMatrix(deltaDeg) };
+  const rotationDraft = (s: RotateState, delta: number): RotationDraft => ({
+    imageId: s.image.id, expectedPose: rotationPose(s.image), patch: rotationPatch(s.image, delta),
+  });
+  const commitRotation = (s: RotateState, delta: number): ToolIntent[] => {
+    if (Math.abs(delta) < ROTATION_EPS) return [];
+    const draft = rotationDraft(s, delta);
+    s.image = applyRotationPatch(s.image, draft.patch);
+    return [{ kind: "commitRotation", ...draft }];
   };
 
   // ---- measure / calibrate -------------------------------------------------
@@ -365,16 +369,35 @@ export function createVisualToolController(): VisualToolController {
   // ---- rotate ---------------------------------------------------------------
 
   const rotateDown = (s: RotateState, e: VisualPointerEvent): ToolIntent[] => {
+    if (s.line?.awaiting) return [];
+    const pointOnPhoto = () => {
+      const p = worldToSource(s.image, e.world), r = visualCropRect(s.image);
+      return Number.isFinite(p.x) && Number.isFinite(p.y) &&
+        p.x >= r.x - 1e-6 && p.x <= r.x + r.w + 1e-6 && p.y >= r.y - 1e-6 && p.y <= r.y + r.h + 1e-6;
+    };
+    if (s.line) {
+      if (!pointOnPhoto()) return [{ kind: "toast", message: "Choose a point on the selected photograph." }];
+      if (dist(toScreen(s.line.a), e.screen) < LEVEL_LINE_MIN_PX) return [shortLineToast];
+      const horizontal = lineRotation(s.line.a, e.world, "horizontal");
+      const vertical = lineRotation(s.line.a, e.world, "vertical");
+      if (horizontal === null || vertical === null) return [shortLineToast];
+      s.line.b = e.world;
+      s.line.awaiting = true;
+      return [{ kind: "promptStraighten", imageId: s.image.id, expectedPose: rotationPose(s.image),
+        imageName: s.image.name, horizontal, vertical, axis: Math.abs(horizontal) <= Math.abs(vertical) ? "horizontal" : "vertical" }];
+    }
     const g = gizmoGeometry(s.image);
     if (dist(toScreen(g.knob), e.screen) <= KNOB_SCREEN_PX + KNOB_GRAB_SLACK_PX || e.shift) {
       s.line = null;
       s.gizmo = {
         startAngleDeg: deg(Math.atan2(e.world.y - g.center.y, e.world.x - g.center.x)),
+        startAxisDeg: deg(Math.atan2(g.knob.y - g.center.y, g.knob.x - g.center.x)),
         deltaDeg: 0,
       };
     } else {
+      if (!pointOnPhoto()) return [{ kind: "toast", message: "Choose a point on the selected photograph." }];
       s.gizmo = null;
-      s.line = { a: e.world, b: e.world, downScreen: e.screen };
+      s.line = { a: e.world, b: e.world, awaiting: false };
     }
     return [];
   };
@@ -382,34 +405,39 @@ export function createVisualToolController(): VisualToolController {
   const rotateMove = (s: RotateState, e: VisualPointerEvent): ToolIntent[] => {
     if (s.gizmo) {
       const g = gizmoGeometry(s.image);
-      let angleDeg = deg(Math.atan2(e.world.y - g.center.y, e.world.x - g.center.x));
-      if (e.shift) angleDeg = snap15(angleDeg); // snap the ABSOLUTE angle
-      s.gizmo.deltaDeg = angleDeg - s.gizmo.startAngleDeg;
-    } else if (s.line) {
+      const angleDeg = deg(Math.atan2(e.world.y - g.center.y, e.world.x - g.center.x));
+      const delta = angleDeg - s.gizmo.startAngleDeg;
+      s.gizmo.deltaDeg = Math.abs(delta) < ROTATION_EPS ? 0
+        : e.shift ? snap15(s.gizmo.startAxisDeg + delta) - s.gizmo.startAxisDeg : delta;
+    } else if (s.line && !s.line.awaiting) {
       s.line.b = e.world;
     }
     return [];
   };
 
-  const shortLineToast: ToolIntent = { kind: "toast", message: "Line too short — drag ALONG a feature that should be level" };
+  const shortLineToast: ToolIntent = { kind: "toast", message: "Points too close — choose a second point farther along the feature." };
 
   const rotateUp = (s: RotateState, e: VisualPointerEvent): ToolIntent[] => {
     if (s.gizmo) {
+      rotateMove(s, e); // the release coordinate is final, even without a last move event
       const deltaDeg = s.gizmo.deltaDeg;
       s.gizmo = null;
       if (Math.abs(deltaDeg) < ROTATION_EPS) return []; // knob grab with no turn
-      return [{ kind: "commitRotation", imageId: s.image.id, patch: rotationPatch(s.image, deltaDeg) }];
+      return commitRotation(s, deltaDeg);
     }
-    if (!s.line) return [];
-    const line = { a: s.line.a, b: e.world, downScreen: s.line.downScreen }; // the up position is final
+    return []; // point placement is click-click; releasing never levels the image
+  };
+
+  const rotateModal = (s: RotateState, value: VisualToolResult): ToolIntent[] => {
+    if (!s.line?.awaiting) return [];
+    if (value !== null && value !== "horizontal" && value !== "vertical") return [];
+    const line = s.line;
     s.line = null;
-    if (dist(line.downScreen, e.screen) < LEVEL_LINE_MIN_PX) return [shortLineToast];
-    const level = levelLine(line.a, line.b);
-    if (!level) return [shortLineToast]; // zero-length in world space despite screen span
-    return [
-      { kind: "commitRotation", imageId: s.image.id, patch: rotationPatch(s.image, level.deltaDeg) },
-      { kind: "toast", message: `Straightened to ${level.axis}` },
-    ];
+    if (value === null) return [];
+    const delta = lineRotation(line.a, line.b, value);
+    if (delta === null) return [];
+    const intents = commitRotation(s, delta);
+    return [...intents, { kind: "toast", message: intents.length ? `Straightened to ${value}` : `Already ${value}` }];
   };
 
   const rotateOverlay = (s: RotateState): VisualToolOverlay[] => {
@@ -424,10 +452,10 @@ export function createVisualToolController(): VisualToolController {
     const m = Math.hypot(rx, ry) || 1;
     const knob = { x: g.center.x + (rx / m) * g.radius, y: g.center.y + (ry / m) * g.radius };
     const base = { kind: "rotateGizmo", center: g.center, knob, radius: g.radius, dragging: s.gizmo !== null } as const;
-    if (!s.line) return [banner("ROTATE — drag the knob to rotate (Shift snaps to 15°), or drag a line along a feature to level; Esc exits"), base];
+    if (!s.line) return [banner("ROTATE — drag the knob for live rotation (Shift snaps to 15°), or click the first point on a feature; Esc exits"), base];
     const level = levelLine(s.line.a, s.line.b);
     const item: VisualToolOverlay = { ...base, line: { a: s.line.a, b: s.line.b, axis: level ? level.axis : "horizontal" } };
-    return [banner("ROTATE — drag the knob to rotate (Shift snaps to 15°), or drag a line along a feature to level; Esc exits"), item];
+    return [banner(s.line.awaiting ? "ROTATE — choose Horizontal or Vertical in the dialog" : "ROTATE — click the second point, then choose Horizontal or Vertical; Backspace resets; Esc exits"), item];
   };
 
   // ---- align ----------------------------------------------------------------
@@ -811,18 +839,28 @@ export function createVisualToolController(): VisualToolController {
       if (!s) return;
       if ((s.kind === "measure" || s.kind === "calibrate") && s.phase === "pending") s.b = world;
       else if (s.kind === "align") s.loupe = world;
+      else if (s.kind === "rotate" && s.line && !s.line.awaiting) s.line.b = world;
     },
     modalResult: (value) => {
       const s = active;
       if (!s) return [];
-      if (s.kind === "calibrate") return calibrateModal(s, value);
-      if (s.kind === "resize") return resizeModal(s, value);
+      if (s.kind === "rotate") return rotateModal(s, value);
+      if (typeof value === "number" || value === null) {
+        if (s.kind === "calibrate") return calibrateModal(s, value);
+        if (s.kind === "resize") return resizeModal(s, value);
+      }
       return [];
     },
+    previewRotation: () => active?.kind === "rotate" && active.gizmo
+      ? rotationDraft(active, active.gizmo.deltaDeg) : null,
     key: (key) => {
       const s = active;
       if (!s) return [];
       if (key === "Enter" && s.kind === "deskew") return deskewApply(s);
+      if (key === "Backspace" && s.kind === "rotate" && s.line && !s.line.awaiting) {
+        s.line = null;
+        return [{ kind: "toast", message: "Removed the first rotation point" }];
+      }
       // Align: Backspace removes the last placed marker (misclick recovery —
       // one stray click must not force a full restart). The toast doubles as
       // the redraw trigger through execute().
@@ -834,7 +872,8 @@ export function createVisualToolController(): VisualToolController {
     },
     progress: () => {
       const s = active;
-      return s && s.kind === "align" ? { placed: s.points.length, total: 8 } : null;
+      if (s?.kind === "align") return { placed: s.points.length, total: 8 };
+      return s?.kind === "rotate" && s.line ? { placed: s.line.awaiting ? 2 : 1, total: 2 } : null;
     },
     overlay: () => {
       const s = active;

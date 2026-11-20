@@ -18,6 +18,8 @@ import { layerLabel } from "./model";
 import type { VisualToolId } from "./toolController";
 import { VisualSettingsModal } from "./VisualSettingsModal";
 import { ValuePromptModal } from "./ValuePromptModal";
+import { StraightenModal } from "./StraightenModal";
+import type { VisualToolResult } from "./rotation";
 import { VisualCanvas, type VisualToolPrompt } from "./VisualCanvas";
 import "./visual.css";
 import { createCopperEditor } from "./CopperEditor";
@@ -71,8 +73,8 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
   );
   const [selected, setSelected] = createSignal<string | null>(null);
   const [activeTool, setActiveTool] = createSignal<VisualToolId | null>(null);
-  /** Align progress reported by the canvas controller: {placed, total} while
-   * the align procedure runs, null otherwise. Gates the discard confirmation
+  /** Align/Rotate progress reported by the canvas controller: {placed, total}
+   * while placing reference points, null otherwise. Gates the discard confirmation
    * so reflexive clicks cannot silently erase placed points. */
   const [toolProgress, setToolProgress] = createSignal<{
     placed: number;
@@ -116,7 +118,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
     [flipY, setFlipY] = createSignal(false);
   const [prompt, setPrompt] = createSignal<{
     request: VisualToolPrompt;
-    reply: (value: number | null) => void;
+    reply: (value: VisualToolResult) => void;
   } | null>(null);
   const toolButtons: Partial<Record<VisualToolId, HTMLButtonElement>> = {};
   const selectedImage = createMemo(() => {
@@ -165,7 +167,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
     const progress = toolProgress();
     if (!progress || progress.placed === 0) return true;
     return window.confirm(
-      `Cancel the alignment in progress? ${progress.placed} of ${progress.total} points placed.`,
+      `Cancel the ${activeTool() === "rotate" ? "rotation" : "alignment"} in progress? ${progress.placed} of ${progress.total} points placed.`,
     );
   };
   const activateTool = (id: VisualToolId) => {
@@ -885,6 +887,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           onToolEnd={() => {
             setActiveTool(null);
             setToolProgress(null);
+            setPrompt(null);
           }}
           onToolProgress={setToolProgress}
           onPrompt={(request, reply) => setPrompt({ request, reply })}
@@ -987,7 +990,11 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
       <components.Manager />
       <copper.Dialog />
       <Show when={prompt()} keyed>
-        {(state) => (
+        {(state) => state.request.kind === "straighten" ? (
+          <StraightenModal choice={state.request} restoreFocusTo={toolButtons.rotate ?? null}
+            onConfirm={axis => { setPrompt(null); state.reply(axis); }}
+            onCancel={() => { setPrompt(null); state.reply(null); }} />
+        ) : (
           <ValuePromptModal
             title={
               state.request.kind === "calibrate"

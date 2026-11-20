@@ -73,8 +73,11 @@ To recalibrate, run Calibrate again with a new span — the new scale replaces t
 For a photo that is only slightly rotated:
 
 1. Select the photo and click **Rotate**. A circular gizmo appears at the photograph's centre.
-2. Drag the knob to rotate freely. Hold **Shift** to snap to 15° steps.
-3. Alternatively, drag a line along a feature that should be level — the photo snaps so that feature becomes horizontal or vertical.
+2. Drag the knob to rotate freely: the photograph turns live as you move. Hold **Shift** to snap its displayed axis to 15° steps. Release to commit one undoable edit; **Escape** cancels the preview.
+3. To align a feature precisely, click its first point on the photograph, release the mouse, move to its second point and click again. You can pan or zoom between clicks. **Backspace** removes the first point.
+4. In **Straighten photograph**, choose **Horizontal** or **Vertical**, then **Apply rotation**. The nearest choice is selected initially, and the correction angle is shown. **Cancel**, **Escape** or clicking outside the dialog leaves the photograph unchanged.
+
+Both methods work after inserting or cropping a photo. Rotation uses the cropped image's centre, keeps the original pixels, crop and scale, and supports **Undo/Redo**. Rotate remains active for another adjustment. Existing alignment warnings and photograph locks still apply.
 
 ## Aligning photos to each other (Align)
 
