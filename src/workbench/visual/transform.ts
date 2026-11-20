@@ -138,6 +138,30 @@ export function worldToSource(image: VisualImage, p: Point): Point {
     : straightened;
 }
 
+/** Document patch that replaces an image's crop with `crop`: the rect itself
+ * plus the x/y translation that pins every source pixel at its CURRENT world
+ * position. The anchor is a function of the crop rect (imageAnchor = x +
+ * cropCenter), so a raw rect swap would shift content by (I − L)·Δc; t' =
+ * t + L·Δc absorbs it (L is unchanged by a crop-only commit; identity
+ * transforms leave x/y exactly as they were). Callers clamp/round the rect
+ * into the source bounds first — this function trusts its input. Used by
+ * both the crop tool's live frame draft and its final commit so the preview
+ * and the stored result cannot drift. */
+export function cropPatch(image: VisualImage, crop: CropRect): { crop: CropRect; x: number; y: number } {
+  const before = visualCropRect(image);
+  const anchor = imageAnchor(image);
+  const linear = imageLinear(image);
+  const delta = {
+    x: crop.x + crop.w / 2 - (before.x + before.w / 2),
+    y: crop.y + crop.h / 2 - (before.y + before.h / 2),
+  };
+  return {
+    crop,
+    x: anchor.x + (linear.a * delta.x + linear.c * delta.y) - (crop.x + crop.w / 2),
+    y: anchor.y + (linear.b * delta.x + linear.d * delta.y) - (crop.y + crop.h / 2),
+  };
+}
+
 /** The 4 crop-rect corners mapped to world space (render/hit footprint). */
 export function worldFootprint(image: VisualImage): Point[] {
   const r = visualCropRect(image);

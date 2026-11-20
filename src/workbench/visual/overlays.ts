@@ -1,8 +1,8 @@
 // Screen-space overlay rendering for the visual editor tools. Pure drawing:
 // consumes the controller's VisualToolOverlay descriptors plus the current
 // view (zoom/pan/flips) and paints banners, measure lines + labels, the
-// rotate gizmo, align badges + magnifier loupe, crop shading, resize tags
-// and the deskew quad (handles + Apply/Cancel pills).
+// rotate gizmo, align badges + magnifier loupe, the crop frame (shade +
+// thirds grid + handles), resize tags and the deskew quad (handles + pills).
 // Everything draws in CSS-pixel space with ctx.setTransform(dpr, 0, 0, dpr,
 // 0, 0) applied by the caller; world→screen conversion (including view
 // flips) happens here through the same mapping the canvas uses for pointers,
@@ -12,7 +12,7 @@
 // device pixel ratio). All helpers tolerate a null context for jsdom tests.
 
 import type { Point } from "../placement/projectDoc";
-import { DESKEW_PILL, type OverlayView, type VisualToolOverlay } from "./toolController";
+import { TOOL_PILL, type OverlayView, type VisualToolOverlay } from "./toolController";
 
 // ---------------------------------------------------------------------------
 // View mapping — ONE pure module shared by the canvas and the overlays.
@@ -94,6 +94,7 @@ const KNOB_DRAG = ACCENT;
 const MOVING = "#ffb648";
 const REFERENCE = "#4fd07f";
 const CROP_STROKE = "#4fd0ff";
+const CROP_GRID = "rgba(79, 208, 255, 0.45)";
 const DARK = "#141a22";
 const LOUPE_SIZE = 140;
 const LOUPE_ZOOM = 4;
@@ -229,11 +230,11 @@ function drawItem(ctx: CanvasRenderingContext2D, item: VisualToolOverlay, view: 
       }
       return;
     }
-    case "cropPreview": {
+    case "cropFrame": {
       const poly = item.polygon.map((p) => worldToScreen(view, p));
       if (poly.length < 3) return;
       ctx.save();
-      // Dim everything outside the kept polygon: canvas rect + polygon under
+      // Dim everything outside the frame: canvas rect + frame polygon under
       // the evenodd fill rule punches the kept region out of the shade.
       ctx.beginPath();
       ctx.rect(0, 0, view.width, view.height);
@@ -242,16 +243,37 @@ function drawItem(ctx: CanvasRenderingContext2D, item: VisualToolOverlay, view: 
       ctx.closePath();
       ctx.fillStyle = "rgba(0, 0, 0, 0.35)";
       ctx.fill("evenodd");
+      ctx.restore();
+      // Rule-of-thirds grid: source-exact segments supplied by the controller.
+      ctx.save();
+      ctx.strokeStyle = CROP_GRID;
+      ctx.lineWidth = 1;
+      for (const line of item.grid) {
+        const a = worldToScreen(view, line.a), b = worldToScreen(view, line.b);
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+      }
+      ctx.restore();
+      // Solid frame border: a persistent border, unlike the transient dashed
+      // quads used by in-flight gestures.
+      ctx.save();
       ctx.beginPath();
       ctx.moveTo(poly[0].x, poly[0].y);
       for (const corner of poly.slice(1)) ctx.lineTo(corner.x, corner.y);
       ctx.closePath();
       ctx.strokeStyle = CROP_STROKE;
       ctx.lineWidth = 1.5;
-      ctx.setLineDash([6, 4]);
       ctx.stroke();
-      ctx.setLineDash([]);
       ctx.restore();
+      for (let i = 0; i < item.handles.length; i++)
+        drawCornerHandle(ctx, worldToScreen(view, item.handles[i]), item.dragging === i);
+      if (item.moving) {
+        const center = midpoint(midpoint(poly[0], poly[2]), midpoint(poly[1], poly[3]));
+        text(ctx, "move all", center.x, center.y, ACCENT, "center");
+      }
+      drawApplyCancelPills(ctx, view);
       return;
     }
     case "resizeLine": {
@@ -283,7 +305,7 @@ function drawItem(ctx: CanvasRenderingContext2D, item: VisualToolOverlay, view: 
         const center = midpoint(midpoint(quad[0], quad[2]), midpoint(quad[1], quad[3]));
         text(ctx, "move all", center.x, center.y, ACCENT, "center");
       }
-      drawDeskewPills(ctx, view);
+      drawApplyCancelPills(ctx, view);
       return;
     }
   }
@@ -371,10 +393,11 @@ function drawCornerHandle(ctx: CanvasRenderingContext2D, at: Point, dragging: bo
   ctx.restore();
 }
 
-/** Deskew Apply/Cancel badges (geometry based on DESKEW_PILL).
- * Stacked right above the bottom banner in the app's refined dark theme. */
-function drawDeskewPills(ctx: CanvasRenderingContext2D, view: OverlayView): void {
-  const { width, height, gap } = DESKEW_PILL;
+/** Apply/Cancel badges shared by the frame tools (geometry based on
+ * TOOL_PILL). Stacked right above the bottom banner in the app's refined
+ * dark theme. */
+function drawApplyCancelPills(ctx: CanvasRenderingContext2D, view: OverlayView): void {
+  const { width, height, gap } = TOOL_PILL;
   const x0 = Math.round(view.width / 2 - (width * 2 + gap) / 2);
   const top = view.height - 28 - 16 - height - 8;
   const labels: Array<[string, string]> = [["Apply", ACCENT], ["Cancel", TONES.neutral]];

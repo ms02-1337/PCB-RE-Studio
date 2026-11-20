@@ -25,11 +25,16 @@
 //              click: least-squares affine, composed left onto the image's
 //              linear part (warp' = A·warp), anchor moves under A, residual
 //              reported. Degenerate points → toast + markers reset.
-//  crop      — drag a rect in the image's OWN pixel space (axis-aligned in
-//              source px, so it appears glued to a rotated/warped image).
-//              Preview shows the transformed footprint; commit stores an
-//              integer CropRect clamped to the full image (re-crop wider to
-//              recover previously cropped-away pixels).
+//  crop      — an adjustable frame (Photoshop-style). It opens on the image's
+//              CURRENT crop edge; 8 perimeter handles resize it (corners move
+//              two edges, midpoints one), dragging inside moves it, dragging
+//              outside replaces it with a fresh rectangle. All geometry lives
+//              in the image's OWN source px (glued under rotation/warp/
+//              deskew), clamped to the source bounds (≥ 1 px per axis). While
+//              the tool runs the renderer draws the photo through the frame
+//              (previewCrop draft, anchor-pinned), so widening reveals
+//              recoverable pixels; ENTER commits (integer rect, one undo
+//              entry) and exits, ESC exits without committing.
 //  resize    — step 1: drag a HORIZONTAL line across a known width (locked to
 //              the anchor's y); step 2: a VERTICAL line (locked to anchor's x).
 //              Each completed line prompts for the real mm; blank skips the
@@ -51,6 +56,7 @@ import type { CropRect, Point } from "../placement/projectDoc";
 import type { Perspective3, VisualImage, Warp2 } from "./model";
 import {
   composeWarpLeft,
+  cropPatch,
   deskewHomography,
   imageAnchor,
   imageLinear,
@@ -78,7 +84,7 @@ export type ToolIntent =
   | { kind: "promptResizeAxis"; axis: "x" | "y"; spanPx: number }
   | ({ kind: "commitRotation" } & RotationDraft)
   | ({ kind: "promptStraighten"; imageId: string; expectedPose: string } & StraightenChoice)
-  | { kind: "commitCrop"; imageId: string; patch: { crop: CropRect; x: number; y: number } }
+  | { kind: "commitCrop"; imageId: string; /** Crop rect at begin: the execute-side staleness guard. */ expected: CropRect; patch: { crop: CropRect; x: number; y: number } }
   | { kind: "commitAlign"; imageId: string; patch: { x: number; y: number; warp: Warp2 }; residualPx: number }
   | { kind: "commitResize"; imageId: string; warp: Warp2 }
   | { kind: "commitDeskew"; imageId: string; perspective: Perspective3 }
@@ -106,7 +112,7 @@ export type VisualToolOverlay =
   | { kind: "measure"; a: Point; b: Point; label: string; hint?: string; live: boolean }
   | { kind: "rotateGizmo"; center: Point; knob: Point; /** World-space ring radius. */ radius: number; dragging: boolean; line?: { a: Point; b: Point; axis: "horizontal" | "vertical" } }
   | { kind: "alignMarkers"; points: Array<{ p: Point; index: number; phase: "moving" | "reference" }>; loupe: { at: Point } | null }
-  | { kind: "cropPreview"; /** Kept-region footprint polygon (world space, ≥ 4 pts). */ polygon: Point[] }
+  | { kind: "cropFrame"; /** Frame outline polygon (world space, ≥ 4 pts, TL TR BR BL). */ polygon: Point[]; /** 8 perimeter handle positions (world space). */ handles: Point[]; /** Rule-of-thirds segments (world space), perspective-exact from the controller. */ grid: Array<{ a: Point; b: Point }>; /** Index of the grabbed handle, or null. */ dragging: number | null; /** True while the whole frame translates. */ moving: boolean }
   | { kind: "resizeLine"; a: Point; b: Point; axis: "x" | "y"; step: 1 | 2 }
   | { kind: "deskewQuad"; corners: Point[]; /** Index of the corner being dragged, or null. */ dragging: number | null; /** True while the whole quad translates. */ moving: boolean };
 
@@ -143,8 +149,12 @@ export interface VisualToolController {
   modalResult(value: VisualToolResult): ToolIntent[];
   /** Transient knob pose for the renderer; never touches document/history. */
   previewRotation(): RotationDraft | null;
-  /** Keyboard for the active tool (deskew: Enter applies, Escape cancels via
-   * the canvas cancel path). Unhandled keys return [] so the canvas keeps
+  /** Transient crop-frame draft for the renderer (the anchor-compensated
+   * patch plus the crop rect the image must still carry); never touches
+   * document/history. Null outside the crop tool. */
+  previewCrop(): { imageId: string; expected: CropRect; patch: { crop: CropRect; x: number; y: number } } | null;
+  /** Keyboard for the active tool (deskew/crop: Enter applies, Escape cancels
+   * via the canvas cancel path). Unhandled keys return [] so the canvas keeps
    * its own shortcuts. Mirrors the CopperEditor key() precedent. */
   key(key: string): ToolIntent[];
   /** In-progress point count for Align or Rotate's line ({placed, total}); null
@@ -166,16 +176,18 @@ const KNOB_SCREEN_PX = 11; // rotate gizmo knob radius
 const KNOB_GRAB_SLACK_PX = 6; // extra grab tolerance around the knob
 const LEVEL_LINE_MIN_PX = 8; // rotate level-line minimum screen span
 const GIZMO_MIN_SCREEN_R_PX = 14; // ring stays grabbable when the image is tiny
-const CROP_MIN_SCREEN_PX = 4; // crop drag minimum screen span
-const CROP_MIN_SOURCE_PX = 1; // crop rect minimum per axis in source px
+const CROP_MIN_SCREEN_PX = 4; // crop new-rect drag minimum screen span
+const CROP_MIN_SOURCE_PX = 1; // crop frame minimum per axis in source px
+const CROP_HANDLE_GRAB_PX = 12; // crop frame handle grab radius (screen px)
 const RESIZE_LINE_MIN_PX = 8; // resize reference line minimum screen span
 const RESIZE_NOOP_EPS = 1e-4; // both factors within this of 1 = no-op
 const ROTATION_EPS = 1e-9; // gizmo released without turning = no commit
 const CORNER_GRAB_PX = 14; // deskew: nearest-corner grab radius (screen px)
-/** Deskew Apply/Cancel pills, drawn top-center under the banner by overlays.
- * v1 is visual + keyboard-operated (ENTER/ESC); pointer activation is not
- * wired. Geometry is shared through these constants. */
-export const DESKEW_PILL = { width: 64, height: 22, gap: 8, top: 38 } as const;
+/** Apply/Cancel pills shared by the frame tools (Deskew and Crop), drawn
+ * top-center under the banner by overlays. v1 is visual + keyboard-operated
+ * (ENTER/ESC); pointer activation is not wired. Geometry is shared through
+ * these constants. */
+export const TOOL_PILL = { width: 64, height: 22, gap: 8, top: 38 } as const;
 
 interface MeasureState {
   kind: "measure" | "calibrate";
@@ -206,7 +218,19 @@ interface AlignState {
 interface CropState {
   kind: "crop";
   image: VisualImage;
-  drag: null | { anchor: Point; current: Point; downScreen: Point };
+  /** The adjustable frame, source px (float while dragging; integer on
+   * apply). Clamped to the source bounds and ≥ 1 px per axis at all times. */
+  frame: CropRect;
+  /** The crop rect at begin: Enter with an unchanged frame exits silently. */
+  initial: CropRect;
+  drag: null | {
+    mode: "handle" | "inside" | "rect";
+    /** Grabbed perimeter handle index (0..7; −1 for inside/rect). */
+    handle: number;
+    startSource: Point;
+    startFrame: CropRect;
+    downScreen: Point;
+  };
 }
 
 interface ResizeState {
@@ -509,16 +533,115 @@ export function createVisualToolController(): VisualToolController {
     ];
   };
 
-  // ---- crop ---------------------------------------------------------------
+  // ---- crop (adjustable frame, Photoshop-style) ----------------------------
+
+  /** Which frame edges each perimeter handle controls (cycle: 0 TL, 1 top,
+   * 2 TR, 3 right, 4 BR, 5 bottom, 6 BL, 7 left). */
+  const cropHandleEdges = (handle: number): { left: boolean; right: boolean; top: boolean; bottom: boolean } => ({
+    left: handle === 0 || handle === 6 || handle === 7,
+    right: handle === 2 || handle === 3 || handle === 4,
+    top: handle === 0 || handle === 1 || handle === 2,
+    bottom: handle === 4 || handle === 5 || handle === 6,
+  });
+
+  /** The 8 handle positions of a frame rect in world space: source-space
+   * perimeter points mapped through the image pipeline, so they stay glued
+   * under rotation/warp/deskew. */
+  const cropFrameHandles = (image: VisualImage, frame: CropRect): Point[] => {
+    const x0 = frame.x, y0 = frame.y, x1 = frame.x + frame.w, y1 = frame.y + frame.h;
+    return [
+      { x: x0, y: y0 }, { x: (x0 + x1) / 2, y: y0 }, { x: x1, y: y0 }, { x: x1, y: (y0 + y1) / 2 },
+      { x: x1, y: y1 }, { x: (x0 + x1) / 2, y: y1 }, { x: x0, y: y1 }, { x: x0, y: (y0 + y1) / 2 },
+    ].map((p) => sourceToWorld(image, p));
+  };
+
+  const cropFramePolygon = (image: VisualImage, frame: CropRect): Point[] =>
+    [
+      { x: frame.x, y: frame.y },
+      { x: frame.x + frame.w, y: frame.y },
+      { x: frame.x + frame.w, y: frame.y + frame.h },
+      { x: frame.x, y: frame.y + frame.h },
+    ].map((p) => sourceToWorld(image, p));
+
+  /** Rule-of-thirds segments in world space: 2 vertical + 2 horizontal,
+   * mapped from source space so they stay exact under perspective (ratios
+   * are not preserved along edges, so interpolating the outline would drift). */
+  const cropFrameGrid = (image: VisualImage, frame: CropRect): Array<{ a: Point; b: Point }> => {
+    const { x, y, w, h } = frame;
+    return ([
+      { a: { x: x + w / 3, y }, b: { x: x + w / 3, y: y + h } },
+      { a: { x: x + (2 * w) / 3, y }, b: { x: x + (2 * w) / 3, y: y + h } },
+      { a: { x, y: y + h / 3 }, b: { x: x + w, y: y + h / 3 } },
+      { a: { x, y: y + (2 * h) / 3 }, b: { x: x + w, y: y + (2 * h) / 3 } },
+    ] as Array<{ a: Point; b: Point }>).map((line) => ({
+      a: sourceToWorld(image, line.a),
+      b: sourceToWorld(image, line.b),
+    }));
+  };
+
+  const sourceInFrame = (source: Point, frame: CropRect): boolean =>
+    source.x >= frame.x - 1e-6 && source.x <= frame.x + frame.w + 1e-6 &&
+    source.y >= frame.y - 1e-6 && source.y <= frame.y + frame.h + 1e-6;
+
+  /** Handle drag: the controlled edges follow the cursor (clamped into the
+   * source bounds) and never cross their opposite edge minus the 1 px
+   * minimum, so the frame cannot invert or collapse. */
+  const frameFromHandleDrag = (image: VisualImage, start: CropRect, handle: number, at: Point): CropRect => {
+    const p = {
+      x: Math.max(0, Math.min(at.x, image.width)),
+      y: Math.max(0, Math.min(at.y, image.height)),
+    };
+    const edges = cropHandleEdges(handle);
+    const min = CROP_MIN_SOURCE_PX;
+    let x0 = start.x, y0 = start.y, x1 = start.x + start.w, y1 = start.y + start.h;
+    if (edges.left) x0 = Math.max(0, Math.min(p.x, x1 - min));
+    if (edges.right) x1 = Math.max(x0 + min, Math.min(p.x, image.width));
+    if (edges.top) y0 = Math.max(0, Math.min(p.y, y1 - min));
+    if (edges.bottom) y1 = Math.max(y0 + min, Math.min(p.y, image.height));
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  };
+
+  /** Inside drag: translate the frame, clamped so it stays inside the source
+   * bounds; its size never changes. */
+  const frameFromInsideDrag = (image: VisualImage, start: CropRect, from: Point, to: Point): CropRect => ({
+    x: Math.max(0, Math.min(start.x + to.x - from.x, image.width - start.w)),
+    y: Math.max(0, Math.min(start.y + to.y - from.y, image.height - start.h)),
+    w: start.w,
+    h: start.h,
+  });
+
+  /** Outside drag: the normalized rect between two source points, clamped
+   * into the bounds (floats; the up-handler rejects degenerate rects). */
+  const frameFromRectDrag = (image: VisualImage, a: Point, b: Point): CropRect => ({
+    x: Math.max(0, Math.min(a.x, b.x)),
+    y: Math.max(0, Math.min(a.y, b.y)),
+    w: Math.min(image.width, Math.max(a.x, b.x)) - Math.max(0, Math.min(a.x, b.x)),
+    h: Math.min(image.height, Math.max(a.y, b.y)) - Math.max(0, Math.min(a.y, b.y)),
+  });
 
   const cropDown = (s: CropState, e: VisualPointerEvent): ToolIntent[] => {
-    const anchor = worldToSource(s.image, e.world);
-    s.drag = { anchor, current: anchor, downScreen: e.screen };
+    const source = worldToSource(s.image, e.world);
+    let handle = -1;
+    let nearest = CROP_HANDLE_GRAB_PX;
+    cropFrameHandles(s.image, s.frame).forEach((world, index) => {
+      const d = dist(world, e.world) * view.scale; // world → screen px
+      if (d < nearest) {
+        nearest = d;
+        handle = index;
+      }
+    });
+    const mode = handle >= 0 ? "handle" : sourceInFrame(source, s.frame) ? "inside" : "rect";
+    s.drag = { mode, handle, startSource: source, startFrame: { ...s.frame }, downScreen: e.screen };
     return [];
   };
 
   const cropMove = (s: CropState, e: VisualPointerEvent): ToolIntent[] => {
-    if (s.drag) s.drag.current = worldToSource(s.image, e.world);
+    const drag = s.drag;
+    if (!drag) return [];
+    const source = worldToSource(s.image, e.world);
+    if (drag.mode === "handle") s.frame = frameFromHandleDrag(s.image, drag.startFrame, drag.handle, source);
+    else if (drag.mode === "inside") s.frame = frameFromInsideDrag(s.image, drag.startFrame, drag.startSource, source);
+    else s.frame = frameFromRectDrag(s.image, drag.startSource, source);
     return [];
   };
 
@@ -526,45 +649,48 @@ export function createVisualToolController(): VisualToolController {
     const drag = s.drag;
     if (!drag) return [];
     s.drag = null;
-    const current = worldToSource(s.image, e.world); // the up position is final
-    const crop = clampedSourceRect(s.image, drag.anchor, current);
-    if (crop.w < CROP_MIN_SOURCE_PX || crop.h < CROP_MIN_SOURCE_PX || dist(drag.downScreen, e.screen) < CROP_MIN_SCREEN_PX) {
-      return [{ kind: "toast", message: "Crop area too small — try again" }]; // stay in tool
+    if (drag.mode !== "rect") return [];
+    // A replaced rectangle must be usable: click-sized or sub-pixel rects
+    // keep the previous frame (the toast teaches the minimum).
+    const rect = clampedSourceRect(s.image, drag.startSource, worldToSource(s.image, e.world));
+    if (rect.w < CROP_MIN_SOURCE_PX || rect.h < CROP_MIN_SOURCE_PX || dist(drag.downScreen, e.screen) < CROP_MIN_SCREEN_PX) {
+      s.frame = drag.startFrame;
+      return [{ kind: "toast", message: "Crop area too small — try again" }];
     }
-    const image = s.image;
-    // Keep every kept pixel at its current world position: the anchor is a
-    // function of the crop rect (imageAnchor = x + cropCenter), so shifting
-    // the crop center by Δc moves content by (I − L)·Δc unless x/y absorb
-    // the linear map of the center delta: t' = t + L·Δc (L unchanged by a
-    // crop-only commit). Identity transforms leave x/y exactly as they were.
-    const before = visualCropRect(image);
-    const anchor = imageAnchor(image);
-    const linear = imageLinear(image);
-    const delta = {
-      x: crop.x + crop.w / 2 - (before.x + before.w / 2),
-      y: crop.y + crop.h / 2 - (before.y + before.h / 2),
-    };
-    const patch = {
-      crop,
-      x: anchor.x + (linear.a * delta.x + linear.c * delta.y) - (crop.x + crop.w / 2),
-      y: anchor.y + (linear.b * delta.x + linear.d * delta.y) - (crop.y + crop.h / 2),
-    };
-    clear();
-    return [{ kind: "commitCrop", imageId: image.id, patch }];
+    return [];
   };
 
-  const cropOverlay = (s: CropState): VisualToolOverlay[] => {
-    const items: VisualToolOverlay[] = [banner("drag a box (in the image's own axes) to KEEP")];
-    if (!s.drag) return items;
-    const { anchor, current } = s.drag;
-    const x0 = Math.min(anchor.x, current.x), x1 = Math.max(anchor.x, current.x);
-    const y0 = Math.min(anchor.y, current.y), y1 = Math.max(anchor.y, current.y);
-    const polygon = [
-      { x: x0, y: y0 }, { x: x1, y: y0 }, { x: x1, y: y1 }, { x: x0, y: y1 },
-    ].map((p) => sourceToWorld(s.image, p));
-    items.push({ kind: "cropPreview", polygon });
-    return items;
+  /** ENTER: commit the frame (integer rect, every source pixel pinned at its
+   * current world position — the same patch the live draft rendered, so
+   * nothing shifts on apply) and exit. An untouched frame exits silently. */
+  const cropApply = (s: CropState): ToolIntent[] => {
+    const frame = clampedSourceRect(
+      s.image,
+      { x: s.frame.x, y: s.frame.y },
+      { x: s.frame.x + s.frame.w, y: s.frame.y + s.frame.h },
+    );
+    const unchanged =
+      frame.x === s.initial.x && frame.y === s.initial.y && frame.w === s.initial.w && frame.h === s.initial.h;
+    clear(); // done: exit the tool either way
+    if (unchanged) return [];
+    return [
+      { kind: "commitCrop", imageId: s.image.id, expected: s.initial, patch: cropPatch(s.image, frame) },
+      { kind: "toast", message: "Cropped" },
+    ];
   };
+
+  const cropOverlay = (s: CropState): VisualToolOverlay[] => [
+    banner("CROP — drag the handles or inside the frame; ENTER applies, ESC cancels"),
+    { kind: "banner", text: "Drag outside the frame to draw a new one", tone: "neutral" },
+    {
+      kind: "cropFrame",
+      polygon: cropFramePolygon(s.image, s.frame),
+      handles: cropFrameHandles(s.image, s.frame),
+      grid: cropFrameGrid(s.image, s.frame),
+      dragging: s.drag?.mode === "handle" ? s.drag.handle : null,
+      moving: s.drag?.mode === "inside",
+    },
+  ];
 
   // ---- resize ---------------------------------------------------------------
 
@@ -794,9 +920,11 @@ export function createVisualToolController(): VisualToolController {
         case "align":
           active = { kind: "align", image: snapshot, points: [], loupe: null };
           break;
-        case "crop":
-          active = { kind: "crop", image: snapshot, drag: null };
+        case "crop": {
+          const frame = visualCropRect(snapshot);
+          active = { kind: "crop", image: snapshot, frame, initial: { ...frame }, drag: null };
           break;
+        }
         case "resize":
           active = { kind: "resize", image: snapshot, pxPerMm, step: 1, fx: 1, fy: 1, line: null, drag: null, awaiting: null };
           break;
@@ -853,10 +981,16 @@ export function createVisualToolController(): VisualToolController {
     },
     previewRotation: () => active?.kind === "rotate" && active.gizmo
       ? rotationDraft(active, active.gizmo.deltaDeg) : null,
+    previewCrop: () => {
+      const s = active;
+      if (s?.kind !== "crop") return null;
+      return { imageId: s.image.id, expected: s.initial, patch: cropPatch(s.image, s.frame) };
+    },
     key: (key) => {
       const s = active;
       if (!s) return [];
       if (key === "Enter" && s.kind === "deskew") return deskewApply(s);
+      if (key === "Enter" && s.kind === "crop") return cropApply(s);
       if (key === "Backspace" && s.kind === "rotate" && s.line && !s.line.awaiting) {
         s.line = null;
         return [{ kind: "toast", message: "Removed the first rotation point" }];

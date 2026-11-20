@@ -497,79 +497,175 @@ describe("align (AC15)", () => {
   });
 });
 
-describe("crop (AC16)", () => {
-  it("drags in the image's own source pixels and commits an integer rect", () => {
-    const c = start("crop", mkImage());
-    c.pointer(ev("down", [50, 60], [50, 60])); // source (40,40)
-    c.pointer(ev("move", [110, 120], [110, 120])); // source (100,100)
-    expect(item(c, "cropPreview")!.polygon).toEqual([
-      { x: 50, y: 60 }, { x: 110, y: 60 }, { x: 110, y: 120 }, { x: 50, y: 120 },
+describe("crop (adjustable frame)", () => {
+  it("opens the frame on the current crop and exposes the live draft", () => {
+    const image = mkImage({ crop: { x: 40, y: 30, w: 120, h: 40 } });
+    const c = start("crop", image);
+    expect(c.progress()).toBeNull(); // no placed points to guard on exit
+    const frame = item(c, "cropFrame")!;
+    expect(frame.handles).toHaveLength(8);
+    expect(frame.grid).toHaveLength(4);
+    expect(frame.dragging).toBeNull();
+    expect(frame.moving).toBe(false);
+    // The frame outline sits on the committed crop's world corners
+    // (identity image: world = source + (10, 20)).
+    expect(frame.polygon).toEqual([
+      { x: 50, y: 50 }, { x: 170, y: 50 }, { x: 170, y: 90 }, { x: 50, y: 90 },
     ]);
-    expect(c.pointer(ev("up", [110, 120], [110, 120]))).toEqual([
-      { kind: "commitCrop", imageId: "img-1", patch: { crop: { x: 40, y: 40, w: 60, h: 60 }, x: 10, y: 20 } },
-    ]);
-    expect(c.tool()).toBeNull();
+    expect(c.previewCrop()).toEqual({
+      imageId: "img-1",
+      expected: { x: 40, y: 30, w: 120, h: 40 },
+      patch: { crop: { x: 40, y: 30, w: 120, h: 40 }, x: 10, y: 20 },
+    });
+    expect(c.overlay().some((o) => o.kind === "banner")).toBe(true);
   });
 
-  it("clamps the committed rect into the image with rounded integers", () => {
+  it("resizes through corner and edge handles", () => {
+    const c = start("crop", mkImage()); // frame {0,0,200,100}; world = source + (10,20)
+    // TL corner (handle 0) at world (10,20), dragged to source (35,25).
+    c.pointer(ev("down", [10, 20], [10, 20]));
+    expect(item(c, "cropFrame")!.dragging).toBe(0);
+    c.pointer(ev("move", [45, 45], [45, 45]));
+    expect(c.previewCrop()!.patch.crop).toEqual({ x: 35, y: 25, w: 165, h: 75 });
+    c.pointer(ev("up", [45, 45], [45, 45]));
+    expect(item(c, "cropFrame")!.dragging).toBeNull();
+    // Top edge midpoint (handle 1) of the {35,25,165,75} frame at source
+    // (117.5, 25) → world (127.5, 45); only the top edge moves.
+    c.pointer(ev("down", [127.5, 45], [127.5, 45]));
+    c.pointer(ev("move", [110, 30], [110, 30])); // source (100,10)
+    expect(c.previewCrop()!.patch.crop).toEqual({ x: 35, y: 10, w: 165, h: 90 });
+    c.pointer(ev("up", [110, 30], [110, 30]));
+  });
+
+  it("clamps handle drags into the source bounds and past a 1 px minimum", () => {
     const c = start("crop", mkImage());
-    c.pointer(ev("down", [0, 10], [0, 10])); // source (−10,−10)
-    const intents = c.pointer(ev("up", [220.4, 130.4], [220, 130])); // source (210.4, 110.4)
-    expect(intents).toEqual([{ kind: "commitCrop", imageId: "img-1", patch: { crop: { x: 0, y: 0, w: 200, h: 100 }, x: 10, y: 20 } }]);
-    expect(c.tool()).toBeNull();
+    // TL corner dragged beyond the right edge: x clamps to width, then stops
+    // 1 px short of the opposite edge — the frame can neither leave the
+    // image nor collapse.
+    c.pointer(ev("down", [10, 20], [10, 20])); // TL handle
+    c.pointer(ev("move", [500, 70], [500, 70])); // source (490,50) → clamped
+    expect(c.previewCrop()!.patch.crop).toEqual({ x: 199, y: 50, w: 1, h: 50 });
+    c.pointer(ev("up", [500, 70], [500, 70]));
   });
 
-  it("rejects sub-pixel source rects even when the screen span passes", () => {
-    const c = start("crop", mkImage(), undefined, { ...idView, scale: 10 });
-    c.pointer(ev("down", [10.04, 10.06], [100.4, 100.6])); // source (0.04, 0.06)
-    const intents = c.pointer(ev("up", [10.44, 10.06], [104.4, 100.6])); // 4 screen px, 0.4 source px
-    expect(intents).toEqual([{ kind: "toast", message: "Crop area too small — try again" }]);
-    expect(c.tool()).toBe("crop"); // stays in tool, nothing committed
+  it("moves the whole frame from inside, clamped to the source bounds", () => {
+    const image = mkImage({ crop: { x: 40, y: 30, w: 120, h: 40 } });
+    const c = start("crop", image);
+    // Frame center, source (100,50) → world (110,70); far from every handle.
+    c.pointer(ev("down", [110, 70], [110, 70]));
+    expect(item(c, "cropFrame")!.moving).toBe(true);
+    c.pointer(ev("move", [90, 90], [90, 90])); // source (80,70): frame shifts (−20,+20)
+    expect(c.previewCrop()!.patch.crop).toEqual({ x: 20, y: 50, w: 120, h: 40 });
+    // A huge translation pins the frame at the bottom-left corner.
+    c.pointer(ev("move", [-500, 500], [-500, 500]));
+    expect(c.previewCrop()!.patch.crop).toEqual({ x: 0, y: 60, w: 120, h: 40 });
+    c.pointer(ev("up", [-500, 500], [-500, 500]));
+    expect(item(c, "cropFrame")!.moving).toBe(false);
   });
 
-  it("rejects drags under 4 screen px even when the source span is large", () => {
-    const c = start("crop", mkImage(), undefined, { ...idView, scale: 0.1 });
-    c.pointer(ev("down", [50, 60], [5, 6]));
-    expect(c.pointer(ev("up", [80, 60], [8, 6]))).toEqual([
+  it("replaces the frame from an outside drag; degenerate drags keep it", () => {
+    const image = mkImage({ crop: { x: 40, y: 30, w: 120, h: 40 } });
+    const c = start("crop", image);
+    // Source (10,10) → world (20,30): outside the frame, away from handles.
+    c.pointer(ev("down", [20, 30], [20, 30]));
+    c.pointer(ev("move", [80, 80], [80, 80])); // source (70,60)
+    expect(c.previewCrop()!.patch.crop).toEqual({ x: 10, y: 10, w: 60, h: 50 });
+    c.pointer(ev("up", [80, 80], [80, 80]));
+    expect(c.previewCrop()!.patch.crop).toEqual({ x: 10, y: 10, w: 60, h: 50 });
+    // A click-sized drag keeps the previous frame and teaches the minimum.
+    c.pointer(ev("down", [15, 115], [15, 115])); // source (5,95): outside
+    expect(c.pointer(ev("up", [18, 115], [18, 115]))).toEqual([
       { kind: "toast", message: "Crop area too small — try again" },
     ]);
     expect(c.tool()).toBe("crop");
+    expect(c.previewCrop()!.patch.crop).toEqual({ x: 10, y: 10, w: 60, h: 50 });
   });
 
-  it("previews a rect glued to a rotated image (source axes, not world axes)", () => {
+  it("ENTER commits an integer rect with every kept pixel pinned", () => {
+    const image = mkImage();
+    const c = start("crop", image);
+    c.pointer(ev("down", [10, 20], [10, 20])); // TL handle → source (40,40)
+    c.pointer(ev("move", [50, 60], [50, 60]));
+    c.pointer(ev("up", [50, 60], [50, 60]));
+    const intents = c.key("Enter");
+    expect(intents).toHaveLength(2); // commit + toast
+    const commit = intents[0] as Extract<ToolIntent, { kind: "commitCrop" }>;
+    expect(commit.imageId).toBe("img-1");
+    expect(commit.expected).toEqual({ x: 0, y: 0, w: 200, h: 100 });
+    expect(commit.patch.crop).toEqual({ x: 40, y: 40, w: 160, h: 60 });
+    expect(commit.patch.x).toBe(10); // identity transform keeps x/y
+    expect(commit.patch.y).toBe(20);
+    expect(c.tool()).toBeNull();
+    expect(c.previewCrop()).toBeNull();
+    const pinned = { ...image, ...commit.patch };
+    for (const p of [{ x: 40, y: 40 }, { x: 100, y: 50 }, { x: 199, y: 99 }]) {
+      expect(sourceToWorld(pinned, p)).toEqual(sourceToWorld(image, p));
+    }
+  });
+
+  it("ENTER on a widened frame recovers cropped-away pixels", () => {
+    const image = mkImage({ crop: { x: 40, y: 30, w: 120, h: 40 } });
+    const c = start("crop", image);
+    // One outside drag spanning the whole source image replaces the frame.
+    c.pointer(ev("down", [-20, -10], [-20, -10])); // source (−30,−30): outside
+    c.pointer(ev("move", [210, 120], [210, 120])); // source (200,100)
+    c.pointer(ev("up", [210, 120], [210, 120]));
+    expect(c.previewCrop()!.patch.crop).toEqual({ x: 0, y: 0, w: 200, h: 100 });
+    const commit = c.key("Enter")[0] as Extract<ToolIntent, { kind: "commitCrop" }>;
+    expect(commit.patch.crop).toEqual({ x: 0, y: 0, w: 200, h: 100 });
+    expect(commit.expected).toEqual({ x: 40, y: 30, w: 120, h: 40 });
+    const pinned = { ...image, ...commit.patch };
+    for (const p of [{ x: 40, y: 30 }, { x: 160, y: 70 }, { x: 100, y: 50 }]) {
+      expect(sourceToWorld(pinned, p)).toEqual(sourceToWorld(image, p));
+    }
+  });
+
+  it("ENTER with an untouched frame exits without committing", () => {
+    const c = start("crop", mkImage());
+    expect(c.key("Enter")).toEqual([]);
+    expect(c.tool()).toBeNull();
+  });
+
+  it("cancel exits without committing after adjustments", () => {
+    const c = start("crop", mkImage());
+    c.pointer(ev("down", [10, 20], [10, 20]));
+    c.pointer(ev("move", [50, 60], [50, 60]));
+    c.pointer(ev("up", [50, 60], [50, 60]));
+    expect(c.cancel()).toEqual([]);
+    expect(c.tool()).toBeNull();
+    expect(c.previewCrop()).toBeNull();
+  });
+
+  it("keeps the frame glued to a rotated image's own axes", () => {
     const image = mkImage({ rotation: 37.2 });
     const c = start("crop", image);
-    const s0 = { x: 20, y: 20 };
-    const s1 = { x: 80, y: 70 };
-    const w0 = sourceToWorld(image, s0);
-    const w1 = sourceToWorld(image, s1);
-    c.pointer(ev("down", [w0.x, w0.y], [w0.x, w0.y]));
-    c.pointer(ev("move", [w1.x, w1.y], [w1.x, w1.y]));
-    const polygon = item(c, "cropPreview")!.polygon;
-    const expected = [s0, { x: 80, y: 20 }, s1, { x: 20, y: 70 }].map((p) => sourceToWorld(image, p));
+    const s0 = sourceToWorld(image, { x: 0, y: 0 });
+    const s1 = sourceToWorld(image, { x: 40, y: 40 });
+    c.pointer(ev("down", [s0.x, s0.y], [s0.x, s0.y]));
+    c.pointer(ev("move", [s1.x, s1.y], [s1.x, s1.y]));
+    c.pointer(ev("up", [s1.x, s1.y], [s1.x, s1.y]));
+    const frame = item(c, "cropFrame")!;
+    const expected = [
+      { x: 40, y: 40 }, { x: 200, y: 40 }, { x: 200, y: 100 }, { x: 40, y: 100 },
+    ].map((p) => sourceToWorld(image, p));
     for (let i = 0; i < 4; i++) {
-      expect(polygon[i].x).toBeCloseTo(expected[i].x, 6);
-      expect(polygon[i].y).toBeCloseTo(expected[i].y, 6);
+      expect(frame.polygon[i].x).toBeCloseTo(expected[i].x, 6);
+      expect(frame.polygon[i].y).toBeCloseTo(expected[i].y, 6);
     }
-    // glued: NOT the axis-aligned world rect between the down and up points
-    expect(Math.abs(polygon[1].x - w1.x) + Math.abs(polygon[1].y - w0.y)).toBeGreaterThan(1);
-    const [commit] = c.pointer(ev("up", [w1.x, w1.y], [w1.x, w1.y])) as [
-      Extract<ToolIntent, { kind: "commitCrop" }>,
-    ];
-    expect(commit.kind).toBe("commitCrop");
-    expect(commit.patch.crop).toEqual({ x: 20, y: 20, w: 60, h: 50 });
+    // Glued: NOT the axis-aligned world rect between the two pointer points.
+    expect(Math.abs(frame.polygon[1].x - s1.x) + Math.abs(frame.polygon[1].y - s0.y)).toBeGreaterThan(1);
+    const commit = c.key("Enter")[0] as Extract<ToolIntent, { kind: "commitCrop" }>;
+    expect(commit.patch.crop).toEqual({ x: 40, y: 40, w: 160, h: 60 });
     // Pinning invariant: the compensated x/y keep every kept source pixel at
-    // its current world position, matching the preview polygon exactly (the
-    // raw crop would shift content by (I − L)·Δc ≈ (29, 34) px here).
+    // its current world position (the raw crop would shift content by
+    // (I − L)·Δc under rotation).
     const pinned = { ...image, ...commit.patch };
-    for (const p of [s0, s1, { x: 50, y: 45 }]) {
+    for (const p of [{ x: 40, y: 40 }, { x: 50, y: 45 }, { x: 199, y: 99 }]) {
       const before = sourceToWorld(image, p);
       const after = sourceToWorld(pinned, p);
       expect(after.x).toBeCloseTo(before.x, 9);
       expect(after.y).toBeCloseTo(before.y, 9);
     }
-    expect(pinned.x).toBeCloseTo(23.2, 1);
-    expect(pinned.y).toBeCloseTo(-9.21, 1);
   });
 });
 

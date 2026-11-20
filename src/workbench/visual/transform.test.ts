@@ -12,6 +12,7 @@ import {
   isInvertiblePerspective,
   mirrorVisualImages,
   composeWarpLeft,
+  cropPatch,
   effectiveVisualTransform,
   imageAnchor,
   imageLinear,
@@ -52,6 +53,76 @@ describe("visual crop rect and effective transform", () => {
     expect(visualCropRect(image({ crop: { x: 150, y: 0, w: 100, h: 100 } }))).toEqual({ x: 150, y: 0, w: 50, h: 100 });
     expect(visualCropRect(image({ crop: { x: -20, y: -30, w: 100, h: 50 } }))).toEqual({ x: 0, y: 0, w: 80, h: 20 });
     expect(visualCropRect(image({ crop: { x: 0, y: 0, w: 200, h: 100 } }))).toEqual({ x: 0, y: 0, w: 200, h: 100 });
+  });
+});
+
+describe("cropPatch (one seam for the crop tool's draft and its commit)", () => {
+  it("returns the identity patch when the crop is unchanged", () => {
+    const img = image({ crop: { x: 40, y: 30, w: 120, h: 40 } });
+    expect(cropPatch(img, { x: 40, y: 30, w: 120, h: 40 })).toEqual({
+      crop: { x: 40, y: 30, w: 120, h: 40 },
+      x: img.x,
+      y: img.y,
+    });
+  });
+
+  it("keeps identity x/y exact and absorbs (I − L)·Δc under rotation", () => {
+    // Identity linear map: every kept pixel already sits at its world
+    // position, so x/y come back exactly as stored even though the crop
+    // center moved (this is the widening-recovery case).
+    const plain = image({ crop: { x: 20, y: 16, w: 60, h: 48 } });
+    const widened = cropPatch(plain, { x: 0, y: 0, w: 80, h: 64 });
+    expect(widened).toEqual({ crop: { x: 0, y: 0, w: 80, h: 64 }, x: 10, y: 20 });
+    const pinned = { ...plain, ...widened };
+    for (const p of [{ x: 20, y: 16 }, { x: 50, y: 40 }, { x: 79, y: 63 }])
+      expect(sourceToWorld(pinned, p)).toEqual(sourceToWorld(plain, p));
+    // Rotated: a raw crop swap would shift content by (I − L)·Δc ≈ (29, 34)
+    // px here; the patch absorbs it (numeric pins ported from the previous
+    // drag-rect crop tool, which used the same compensation at commit).
+    const rotated = image({ rotation: 37.2 });
+    const patch = cropPatch(rotated, { x: 20, y: 20, w: 60, h: 50 });
+    expect(patch.crop).toEqual({ x: 20, y: 20, w: 60, h: 50 });
+    expect(patch.x).toBeCloseTo(23.2, 1);
+    expect(patch.y).toBeCloseTo(-9.21, 1);
+    const pinnedRot = { ...rotated, ...patch };
+    for (const p of [{ x: 20, y: 20 }, { x: 80, y: 70 }, { x: 50, y: 45 }]) {
+      const before = sourceToWorld(rotated, p);
+      const after = sourceToWorld(pinnedRot, p);
+      expect(after.x).toBeCloseTo(before.x, 9);
+      expect(after.y).toBeCloseTo(before.y, 9);
+    }
+  });
+
+  it("pins every kept pixel for arbitrary stacked transforms", () => {
+    const combos: VisualImage[] = [
+      image({ crop: { x: 20, y: 10, w: 120, h: 60 } }),
+      image({ rotation: 37.2, flipH: true, scaleX: 1.7, scaleY: 0.6, crop: { x: 15, y: 10, w: 100, h: 50 } }),
+      image({ warp: { a: 1.1, b: 0.15, c: -0.1, d: 0.95 }, crop: { x: 30, y: 25, w: 90, h: 45 } }),
+      image({ rotation: 90, flipV: true, scaleY: 2, warp: { a: 0.9, b: -0.2, c: 0.25, d: 1.1 }, crop: { x: 5, y: 5, w: 60, h: 30 } }),
+    ];
+    for (const img of combos) {
+      const r = visualCropRect(img);
+      // Widen 5 px on the top-left, clamp into the source, keep integers.
+      const target = {
+        x: Math.max(0, r.x - 5),
+        y: Math.max(0, r.y - 5),
+        w: Math.min(img.width, r.w + 5),
+        h: Math.min(img.height, r.h + 5),
+      };
+      const patch = cropPatch(img, target);
+      expect(patch.crop).toEqual(target);
+      const pinned = { ...img, ...patch };
+      for (const p of [
+        { x: target.x, y: target.y },
+        { x: target.x + target.w, y: target.y + target.h },
+        { x: target.x + target.w / 2, y: target.y + target.h / 2 },
+      ]) {
+        const before = sourceToWorld(img, p);
+        const after = sourceToWorld(pinned, p);
+        expect(after.x, `x @ ${p.x},${p.y} (${img.rotation ?? 0}°)`).toBeCloseTo(before.x, 9);
+        expect(after.y, `y @ ${p.x},${p.y} (${img.rotation ?? 0}°)`).toBeCloseTo(before.y, 9);
+      }
+    }
   });
 });
 

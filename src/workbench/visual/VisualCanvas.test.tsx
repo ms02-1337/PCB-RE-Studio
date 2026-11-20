@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { createSignal } from "solid-js";
 import { createPlacementStore } from "../placement/store";
 import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
@@ -170,6 +170,127 @@ it("renders perspective images via the triangle mesh and plain images with one d
     const restoresAfter = ops.filter((op) => op.op === "restore").length;
     expect(savesAfter).toBe(restoresAfter);
     expect(savesAfter).toBe(12 * 12 * 2 + 3);
+  } finally { cleanup(); store.dispose(); }
+});
+
+/** Crop tool: while it runs the canvas renders the photograph through the
+ * live frame (widening reveals recoverable pixels before ENTER commits), one
+ * ENTER is exactly one undo entry, and the draft drops when the record's
+ * crop changes mid-tool so a stale commit is refused. */
+async function cropFrameFixture() {
+  observerStubs.length = 0;
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  let frame: FrameRequestCallback | undefined;
+  vi.stubGlobal("requestAnimationFrame", vi.fn((cb: FrameRequestCallback) => { frame = cb; return 1; }));
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  const bitmap = vi.fn(async () => ({ width: 100, height: 80, close: vi.fn() }));
+  vi.stubGlobal("createImageBitmap", bitmap);
+  const { ctx, ops } = recordingContext();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(domRect(500, 400));
+  const doc: ProjectDoc = {
+    schemaVersion: 1, name: "Crop frame", createdAt: "t", updatedAt: "t",
+    types: SEED_TYPES, boards: [], components: [], assets: {},
+  };
+  const store = createPlacementStore({ openProject: async () => ({ doc, assets: {}, path: "C:\\test.pcbre" }), save: vi.fn() });
+  await store.openProject("C:\\test.pcbre");
+  store.configureAutosave({ enabled: false, delayMs: 2000 });
+  // Two photographs avoid the asynchronous single-photo auto-fit: the view
+  // stays at scale 1, offset (30, 30), so screen = source + (30, 30) for the
+  // identity-placed target.
+  const pcbId = store.visual.activePcb()!.id;
+  store.visual.addImage(pcbId, { hash: "a".repeat(64), size: 8, name: "photo.png" }, "Front", 100, 80);
+  store.visual.addImage(pcbId, { hash: "b".repeat(64), size: 8, name: "other.png" }, "Back", 40, 30);
+  const target = store.visual.activePcb()!.images[0];
+  store.visual.updateImageTransform(target.id, { crop: { x: 20, y: 16, w: 60, h: 48 } });
+  return { store, target, bitmap, ops, flush: () => { const cb = frame; frame = undefined; cb?.(0); } };
+}
+
+/** 9-arg drawImage source rects seen this frame: the renderer's crop window. */
+const drawnCrops = (ops: { op: string; args: unknown[] }[]) =>
+  ops.filter((op) => op.op === "drawImage" && op.args.length === 9).map((op) => op.args.slice(1, 5));
+
+it("renders the photo through the live crop frame and commits one edit on ENTER", async () => {
+  const { store, target, bitmap, ops, flush } = await cropFrameFixture();
+  const onToolEnd = vi.fn();
+  try {
+    render(() => <VisualCanvas store={store} selected={target.id} select={() => {}} active opacityDraft={null} tool="crop" flipX={false} flipY={false} onToolEnd={onToolEnd} onPrompt={() => {}} />);
+    const canvas = screen.getByLabelText("Visual editor photographs") as HTMLCanvasElement;
+    Object.defineProperties(canvas, {
+      setPointerCapture: { value: vi.fn() },
+      hasPointerCapture: { value: () => false },
+      releasePointerCapture: { value: vi.fn() },
+    });
+    const pointer = (type: string, x: number, y: number) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+      Object.defineProperty(event, "pointerId", { value: 3 });
+      Object.defineProperty(event, "buttons", { value: type === "pointerup" ? 0 : 1 });
+      fireEvent(canvas, event);
+    };
+    await waitFor(() => expect(bitmap).toHaveBeenCalled());
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    // The frame opens on the committed crop and the renderer draws the photo
+    // through it immediately (draft == record at begin).
+    expect(drawnCrops(ops)).toContainEqual([20, 16, 60, 48]);
+    // TL handle sits at source (20, 16) → screen (50, 46); drag to source (0, 0).
+    ops.length = 0;
+    pointer("pointerdown", 50, 46);
+    pointer("pointermove", 30, 30);
+    flush();
+    expect(drawnCrops(ops)).toContainEqual([0, 0, 80, 64]); // widened: recoverable pixels revealed live
+    pointer("pointerup", 30, 30);
+    expect(store.visual.activePcb()!.images[0].crop).toEqual({ x: 20, y: 16, w: 60, h: 48 }); // draft only
+    fireEvent.keyDown(canvas, { key: "Enter" });
+    const committed = store.visual.activePcb()!.images[0];
+    expect(committed.crop).toEqual({ x: 0, y: 0, w: 80, h: 64 });
+    expect(committed.x).toBe(0); // identity transform: pinning keeps x/y
+    expect(onToolEnd).toHaveBeenCalled(); // apply exits the tool
+    expect(screen.getByText("Cropped")).toBeDefined();
+    ops.length = 0;
+    flush();
+    expect(drawnCrops(ops)).toContainEqual([0, 0, 80, 64]); // committed record renders identically
+    store.undo(); // exactly one undo entry per applied crop
+    expect(store.visual.activePcb()!.images[0].crop).toEqual({ x: 20, y: 16, w: 60, h: 48 });
+  } finally { cleanup(); store.dispose(); }
+});
+
+it("refuses a stale crop commit when the photograph changed mid-tool", async () => {
+  const { store, target, bitmap, ops, flush } = await cropFrameFixture();
+  const onToolEnd = vi.fn();
+  try {
+    render(() => <VisualCanvas store={store} selected={target.id} select={() => {}} active opacityDraft={null} tool="crop" flipX={false} flipY={false} onToolEnd={onToolEnd} onPrompt={() => {}} />);
+    const canvas = screen.getByLabelText("Visual editor photographs") as HTMLCanvasElement;
+    Object.defineProperties(canvas, {
+      setPointerCapture: { value: vi.fn() },
+      hasPointerCapture: { value: () => false },
+      releasePointerCapture: { value: vi.fn() },
+    });
+    const pointer = (type: string, x: number, y: number) => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+      Object.defineProperty(event, "pointerId", { value: 3 });
+      Object.defineProperty(event, "buttons", { value: type === "pointerup" ? 0 : 1 });
+      fireEvent(canvas, event);
+    };
+    await waitFor(() => expect(bitmap).toHaveBeenCalled());
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    // Adjust the frame (TL handle source (20,16) → (15,10)) so ENTER would
+    // commit, then change the record underneath (panel edit / undo).
+    pointer("pointerdown", 50, 46);
+    pointer("pointermove", 45, 40);
+    pointer("pointerup", 45, 40);
+    store.visual.updateImageTransform(target.id, { crop: { x: 10, y: 10, w: 30, h: 20 } });
+    ops.length = 0;
+    flush();
+    expect(drawnCrops(ops)).toContainEqual([10, 10, 30, 20]); // live record
+    expect(drawnCrops(ops)).not.toContainEqual([15, 10, 65, 54]); // stale draft dropped
+    fireEvent.keyDown(canvas, { key: "Enter" });
+    expect(store.visual.activePcb()!.images[0].crop).toEqual({ x: 10, y: 10, w: 30, h: 20 }); // refused
+    expect(screen.getByText("The photograph changed. Start the crop again.")).toBeDefined();
+    expect(onToolEnd).toHaveBeenCalled(); // the guard cancels the tool
   } finally { cleanup(); store.dispose(); }
 });
 

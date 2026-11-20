@@ -8,7 +8,7 @@ import { createImageTileCache, needsImageTiles, planImageTiles, type SourceTile,
 import { hitVisualImage, type VisualImage, type VisualPcb } from "./model";
 import { padPoint, footprintBounds } from "../electrical/domain";
 import type { PlacementStore } from "../placement/store";
-import type { Point } from "../placement/projectDoc";
+import type { CropRect, Point } from "../placement/projectDoc";
 import {
   createVisualToolController,
   type OverlayView,
@@ -21,6 +21,7 @@ import {
   imageAnchor,
   imageLinear,
   perspectiveMesh,
+  visualCropRect,
   worldAabb,
   worldFootprint,
   worldToSource,
@@ -175,10 +176,18 @@ export function VisualCanvas(props: {
       : image.opacity;
   /** Drag-draft positions ride along through the transform seam so previews,
    * outlines and hit tests track the gesture, not the committed record. */
+  const sameRect = (a: CropRect, b: CropRect): boolean =>
+    a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
   const displayed = (image: VisualImage): VisualImage => {
     const rotation = controller.previewRotation();
     if (rotation?.imageId === image.id && !image.locked && rotationPose(image) === rotation.expectedPose)
       return applyRotationPatch(image, rotation.patch);
+    // Crop tool: render the photo through the live frame (anchor-pinned, so
+    // nothing shifts) — widening the frame reveals recoverable pixels and the
+    // committed-crop guard drops the draft if the record changed mid-tool.
+    const cropDraft = controller.previewCrop();
+    if (cropDraft?.imageId === image.id && !image.locked && sameRect(visualCropRect(image), cropDraft.expected))
+      return { ...image, ...cropDraft.patch };
     if (multiDrag && selectedImages.has(image.id) && !image.locked) {
       const dx = multiDrag.currentWorld.x - multiDrag.startWorld.x;
       const dy = multiDrag.currentWorld.y - multiDrag.startWorld.y;
@@ -284,9 +293,19 @@ export function VisualCanvas(props: {
           }
           props.store.visual.updateImageTransform(intent.imageId, intent.patch);
           break;
-        case "commitCrop":
+        case "commitCrop": {
+          // Same staleness contract as commitRotation: the crop tool holds a
+          // long-lived snapshot, so the live record must still carry the crop
+          // the frame was opened on (undo/external edits otherwise misapply).
+          const live = props.store.visual.activePcb()?.images.find((image) => image.id === intent.imageId);
+          if (!live || live.locked || !sameRect(visualCropRect(live), intent.expected)) {
+            showToast("The photograph changed. Start the crop again.");
+            execute(controller.cancel());
+            return;
+          }
           props.store.visual.updateImageTransform(intent.imageId, intent.patch);
           break;
+        }
         case "commitAlign":
           props.store.visual.updateImageTransform(intent.imageId, intent.patch);
           break;
