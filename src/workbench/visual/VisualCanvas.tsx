@@ -1527,6 +1527,24 @@ export function VisualCanvas(props: {
                 selectedCopper.size >
               0
             ) {
+              // Photograph deletion always confirms — the sidebar trash asks
+              // too, and the Delete key must not silently drop photos whose
+              // transforms/alignments are expensive to rebuild. Declining
+              // aborts the WHOLE multi-delete (never a partial one);
+              // component/copper-only selections stay immediate like their
+              // editors.
+              const photos = (props.store.visual.activePcb()?.images ?? []).filter(
+                (img) => selectedImages.has(img.id) && !img.locked,
+              );
+              if (
+                photos.length > 0 &&
+                !window.confirm(
+                  photos.length === 1
+                    ? `Delete image '${photos[0].name}'?`
+                    : `Delete ${photos.length} images?`,
+                )
+              )
+                return;
               e.preventDefault();
               deleteMultiSelection();
               return;

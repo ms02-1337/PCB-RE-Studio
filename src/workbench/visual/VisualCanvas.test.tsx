@@ -369,18 +369,29 @@ it("keeps align alive across a copper-layer switch, forwards progress and commit
 });
 
 /** Delete must be inert while a photograph tool runs: pressing it against a
- * misplaced align marker must never delete the selected photograph. */
-it("gates Delete multi-delete on having no active tool", async () => {
+ * misplaced align marker must never delete the selected photograph. Once no
+ * tool runs, the same key confirms before deleting — photograph deletion
+ * always asks (like the sidebar trash); declining keeps everything. */
+it("gates Delete on having no active tool, then confirms before deleting photographs", async () => {
   const { store, imageId } = await alignFixture();
   const onToolEnd = vi.fn();
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   try {
     render(() => <VisualCanvas store={store} selected={imageId} select={() => {}} active opacityDraft={null} tool="align" flipX={false} flipY={false} onToolEnd={onToolEnd} onPrompt={() => {}} />);
     const canvas = screen.getByLabelText("Visual editor photographs") as HTMLCanvasElement;
     fireEvent.keyDown(canvas, { key: "Delete" });
     expect(store.visual.activePcb()!.images).toHaveLength(1); // gated
+    expect(confirm).not.toHaveBeenCalled(); // the gate asks nothing
     expect(onToolEnd).not.toHaveBeenCalled();
     fireEvent.keyDown(canvas, { key: "Escape" }); // the normal exit path
     expect(onToolEnd).toHaveBeenCalled();
+    // Declined: the photograph stays, no history entry, selection intact.
+    fireEvent.keyDown(canvas, { key: "Delete" });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenLastCalledWith("Delete image 'Front'?");
+    expect(store.visual.activePcb()!.images).toHaveLength(1);
+    // Accepted: the same key deletes as before.
+    confirm.mockReturnValue(true);
     fireEvent.keyDown(canvas, { key: "Delete" });
     expect(store.visual.activePcb()!.images).toHaveLength(0); // regular path
   } finally { cleanup(); store.dispose(); }
