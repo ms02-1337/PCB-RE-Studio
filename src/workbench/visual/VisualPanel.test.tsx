@@ -107,8 +107,8 @@ it("enables tools only for a selection, gates transforms on lock and toggles ari
   fireEvent.click(measure);
   expect(measure.getAttribute("aria-pressed")).toBe("false");
   fireEvent.click(screen.getByRole("button", { name: "Lock Front" }));
-  for (const name of ["Rotate", "Align", "Crop", "Resize", "Deskew"]) expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(true);
-  for (const name of ["Measure", "Calibrate"]) expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(false);
+  for (const name of ["Rotate", "Crop", "Resize", "Deskew"]) expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(true);
+  for (const name of ["Measure", "Calibrate", "Align"]) expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(false);
   expect(screen.getByRole("button", { name: "Deskew" }).title).toBe("Deskew: unlock the photograph first");
 });
 it("flips the view without marking the project dirty and resets on scene change", () => {
@@ -469,7 +469,7 @@ it("confirms before discarding placed align points and keeps the tool on decline
   expect(align().getAttribute("aria-pressed")).toBe("false");
   expect(confirm).not.toHaveBeenCalled();
   fireEvent.click(align());
-  for (const [x, y] of [[20, 20], [60, 20], [60, 60], [20, 60]]) {
+  for (const [x, y] of [[40, 40], [90, 40], [90, 70], [40, 70]]) {
     pointer("pointerdown", x, y);
     pointer("pointerup", x, y);
   }

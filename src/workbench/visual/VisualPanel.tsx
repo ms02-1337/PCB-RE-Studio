@@ -39,7 +39,7 @@ const TOOLS: Array<{ id: VisualToolId; label: string; title: string }> = [
   {
     id: "align",
     label: "Align",
-    title: "Align the photograph to reference points",
+    title: "Use this photograph as the fixed reference, then select another to align",
   },
   { id: "crop", label: "Crop", title: "Crop the photograph" },
   {
@@ -72,6 +72,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
       ),
   );
   const [selected, setSelected] = createSignal<string | null>(null);
+  const [selectionGeneration, setSelectionGeneration] = createSignal(0);
   const [activeTool, setActiveTool] = createSignal<VisualToolId | null>(null);
   /** Align/Rotate progress reported by the canvas controller: {placed, total}
    * while placing reference points, null otherwise. Gates the discard confirmation
@@ -155,7 +156,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
   }) => {
     // Measure works anywhere on the canvas, with or without a selection.
     if (tool.id === "measure") return { enabled: true, title: tool.title };
-    const locked = TRANSFORM_TOOLS.has(tool.id) && selectedImage()?.locked === true;
+    const locked = tool.id !== "align" && TRANSFORM_TOOLS.has(tool.id) && selectedImage()?.locked === true;
     if (TRANSFORM_TOOLS.has(tool.id)) {
       return {
         enabled: photoSelected() && !locked,
@@ -204,7 +205,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
     const image = selectedImage();
     if (!image) return;
     if (TRANSFORM_TOOLS.has(id)) {
-      if (image.locked) return;
+      if (image.locked && id !== "align") return;
       if (
         image.warp ||
         image.perspective ||
@@ -212,7 +213,9 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
       ) {
         if (
           !window.confirm(
-            `Transforming "${image.name}" may break existing alignments. Continue?`,
+            id === "align"
+              ? `Aligning another photograph to "${image.name}" may break existing alignments. The reference will stay fixed. Continue?`
+              : `Transforming "${image.name}" may break existing alignments. Continue?`,
           )
         )
           return;
@@ -638,6 +641,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
                       }}
                       onClick={() => {
                         setSelected(image().id);
+                        setSelectionGeneration(value => value + 1);
                         if (image().layerId)
                           copper.selectLayer(image().layerId!);
                       }}
@@ -904,6 +908,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           store={props.store}
           selected={selected()}
           select={setSelected}
+          selectionGeneration={selectionGeneration()}
           active={props.active}
           opacityDraft={opacityDraft()}
           tool={activeTool()}

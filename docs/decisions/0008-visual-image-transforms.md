@@ -59,21 +59,29 @@ mapping (0003) and a strict asset boundary where image bytes never cross JS.
   P⁻¹, and re-deskewing replaces the previous perspective. The frozen
   `VisualToolController` contract gains one additive method, `key(key)`,
   for the ENTER path.
-- Align solves a least-squares affine T from 4 clicked features on the moving
-  image to 4 clicked references (normal equations; collinear input aborts) and
+- Align starts with the selected fixed reference photograph and four ordered
+  features. The user then explicitly selects a different, unlocked photograph
+  (Images card or a separate canvas click) and places four matching features
+  on that photograph in the same order. A locked reference is allowed. Only
+  the second photograph moves. Align solves a least-squares affine T from
+  those second-photo features to the first-photo references (normal equations;
+  collinear input aborts) and
   composes left: `warp' = A · (warp ?? I)`, `anchor' = A · anchor + (e,f)`,
   which moves only `x`/`y` and `warp`. Rotation, flips and scales are never
   rewritten, so align is incremental and reversible; mirroring falls out of
   the solve naturally.
-- Align guidance (procedure clarity + work protection): while a photograph
-  tool runs, the canvas outlines the captured target with a dashed
-  moving-marker stroke in place of the selection outline — the selection can
-  change mid-procedure without touching the tool. Banners name the moving
-  image and mark the phase (the reference half reads "no selection needed,
-  just click"), with a persistent hint banner beneath; Backspace removes the
+- Align guidance (procedure clarity + work protection): the canvas outlines
+  the reference during its phase and the moving photograph after selection.
+  Banners name each photograph and explicitly request the second selection;
+  selecting it never consumes a feature point. Changing the moving photograph
+  keeps the four references and clears its matching points. Backspace removes the
   last placed marker with toast feedback, so one stray click never forces a
-  full restart. The frozen controller contract gains a second additive
-  method, `progress()`, reporting the align point count; the panel confirms
+  full restart; crossing back into the reference phase requires choosing the
+  moving photograph again. Both captured poses and the moving photograph's
+  lock are checked during the procedure and before commit; pose changes or
+  deletion cancel without applying a stale transform. The controller exposes
+  additive `selectAlignImage()` and `alignment()` methods. The contract also has
+  a `progress()` method reporting the align point count; the panel confirms
   before any action that would discard ≥ 1 placed point (copper tool
   buttons, the tool's own toolbar toggle-off, switching tools). The canvas
   "target disappeared" guard checks every image of the active PCB —

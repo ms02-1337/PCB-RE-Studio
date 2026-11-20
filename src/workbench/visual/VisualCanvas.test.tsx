@@ -332,10 +332,15 @@ async function alignFixture() {
  * cancelled the tool instead, silently discarding the placed points. */
 it("keeps align alive across a copper-layer switch, forwards progress and commits", async () => {
   const { store, imageId, setLayer, layer, copper } = await alignFixture();
+  store.visual.addImage(store.visual.activePcb()!.id, { hash: "b".repeat(64), size: 8, name: "back.png" }, "Back", 100, 120);
+  const movingId = store.visual.activePcb()!.images[1].id;
+  store.visual.updateImage(movingId, { x: 170, y: 0 });
+  const fixed = structuredClone(store.visual.activePcb()!.images[0]);
+  const [selected, select] = createSignal<string | null>(imageId);
   const onToolEnd = vi.fn();
   const progress: Array<{ placed: number; total: number } | null> = [];
   try {
-    render(() => <VisualCanvas store={store} selected={imageId} select={() => {}} active opacityDraft={null} tool="align" flipX={false} flipY={false} onToolEnd={onToolEnd} onToolProgress={(p) => progress.push(p)} onPrompt={() => {}} copper={copper} />);
+    render(() => <VisualCanvas store={store} selected={selected()} select={select} active opacityDraft={null} tool="align" flipX={false} flipY={false} onToolEnd={onToolEnd} onToolProgress={(p) => progress.push(p)} onPrompt={() => {}} copper={copper} />);
     const canvas = screen.getByLabelText("Visual editor photographs") as HTMLCanvasElement;
     Object.defineProperties(canvas, {
       setPointerCapture: { value: vi.fn() },
@@ -352,17 +357,17 @@ it("keeps align alive across a copper-layer switch, forwards progress and commit
     };
     expect(progress[0]).toEqual({ placed: 0, total: 8 }); // begin reported
     expect(onToolEnd).not.toHaveBeenCalled();
-    for (const [x, y] of [[40, 40], [120, 40], [120, 120], [40, 120]]) click(x, y);
+    for (const [x, y] of [[40, 40], [120, 40], [120, 100], [40, 100]]) click(x, y);
     expect(progress).toContainEqual({ placed: 4, total: 8 }); // half done
-    // Switch the shown layer away from the moving photograph: the image
-    // vanishes from the VIEW, not from the document — the tool must stay.
+    // Switching the copper layer preserves all photographs and placed points.
     setLayer(layer() === store.visual.activePcb()!.layers[0]
       ? store.visual.activePcb()!.layers[1]
       : store.visual.activePcb()!.layers[0]);
     expect(onToolEnd).not.toHaveBeenCalled();
-    // Reference clicks land anywhere; the 8th commits through the store.
-    for (const [x, y] of [[200, 60], [280, 60], [280, 160], [200, 160]]) click(x, y);
-    expect(store.visual.activePcb()!.images[0].warp).toBeDefined();
+    select(movingId);
+    for (const [x, y] of [[210, 50], [290, 50], [290, 130], [210, 130]]) click(x, y);
+    expect(store.visual.activePcb()!.images[0]).toEqual(fixed);
+    expect(store.visual.activePcb()!.images[1].warp).toBeDefined();
     expect(onToolEnd).toHaveBeenCalled(); // commit-and-exit unpressed the tool
     expect(progress.at(-1)).toBeNull(); // idle again
   } finally { cleanup(); store.dispose(); }

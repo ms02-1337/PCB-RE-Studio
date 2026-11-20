@@ -83,10 +83,12 @@ Both methods work after inserting or cropping a photo. Rotation uses the cropped
 
 Use **Align** to make a second photo sit exactly over the base photo. One four-point pass corrects position, rotation, scale and skew in a single step.
 
-1. Select the photo you want to move and click **Align**.
-2. Click **four features on this photo** that you can also recognise on the base photo — numbered markers 1–4 are placed as you click. Good choices are corner pads or mounting holes; spread the points toward the corners for the best fit.
-3. Click the **same four features, in the same order, anywhere in the scene** (they may be on another photo). A magnifier loupe (~4×) follows the cursor so you can place each point precisely.
-4. After the fourth reference point, the photo snaps into place and a message reports how close the fit is (the maximum residual).
+1. Select the **base photo that must stay fixed** and click **Align**. The base photo may be locked.
+2. Click **four features on this reference photo** — numbered markers 1–4 are placed as you click. Good choices are corner pads or mounting holes; spread the points toward the corners for the best fit.
+3. Select a **different, unlocked photo to move**, using its Images card or a separate click on the canvas. This selection click does not place a point. Hide overlapping photographs or adjust their opacity as needed to see the features.
+4. Click the **same four features on the second photo, in the same order**. A magnifier loupe (~4×) follows the cursor for precision. After its fourth point, only this second photo moves into alignment with the fixed reference; a message reports the maximum residual. **Undo** restores its previous transform in one step.
+
+Backspace removes the last point. If you go back into the reference points, select the moving photo again after completing them. Selecting a different moving photo keeps the references and clears the previous moving points. Escape cancels; changing either photo's geometry during alignment cancels the procedure so stale points cannot move it incorrectly.
 
 <!-- TODO(capture): mid-align — numbered markers 1 and 2 placed on the moving photo, the loupe visible near the cursor. -->
 

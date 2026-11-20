@@ -367,27 +367,28 @@ describe("align (AC15)", () => {
   const moving: Point[] = [{ x: 30, y: 40 }, { x: 150, y: 40 }, { x: 150, y: 100 }, { x: 30, y: 100 }];
   const refs = moving.map((p) => ({ x: A.a * p.x + A.c * p.y + 5, y: A.b * p.x + A.d * p.y - 7 }));
 
-  it("collects 4 moving then 4 reference markers, then commits and exits", () => {
-    const c = start("align", mkImage());
-    expect(item(c, "banner")!.text).toBe(`ALIGN 1/2 — click feature 1/4 on "Photo"`);
+  it("collects 4 fixed reference markers, selects the moving image, then commits only that image", () => {
+    const c = start("align", mkImage({ id: "reference" }));
+    expect(item(c, "banner")!.text).toBe(`ALIGN 1/2 — reference "Photo": click feature 1/4`);
     expect(item(c, "alignMarkers")!.points).toEqual([]);
     expect(item(c, "alignMarkers")!.loupe).toBeNull();
     c.hover({ x: 55, y: 66 }); // loupe follows the cursor
     expect(item(c, "alignMarkers")!.loupe).toEqual({ at: { x: 55, y: 66 } });
-    for (let i = 0; i < 3; i++) click(c, [moving[i].x, moving[i].y]);
-    expect(item(c, "banner")!.text).toBe(`ALIGN 1/2 — click feature 4/4 on "Photo"`);
-    click(c, [moving[3].x, moving[3].y]);
-    expect(item(c, "banner")!.text).toBe(`ALIGN 2/2 — click matching feature 1/4 anywhere — no selection needed, just click`);
+    for (let i = 0; i < 3; i++) click(c, [refs[i].x, refs[i].y]);
+    expect(item(c, "banner")!.text).toBe(`ALIGN 1/2 — reference "Photo": click feature 4/4`);
+    click(c, [refs[3].x, refs[3].y]);
+    expect(item(c, "banner")!.text).toBe(`ALIGN — select a different photograph in Images or on the canvas to align to "Photo"`);
     const banners = c.overlay().filter((o) => o.kind === "banner");
     expect(banners.map((b) => (b as { text: string }).text)).toContain("Esc exits · Backspace removes the last point");
     const points = item(c, "alignMarkers")!.points;
-    expect(points.map((m) => m.phase)).toEqual(["moving", "moving", "moving", "moving"]);
-    expect(points[2]).toEqual({ p: { x: 150, y: 100 }, index: 3, phase: "moving" });
-    for (let i = 0; i < 3; i++) click(c, [refs[i].x, refs[i].y]);
-    expect(item(c, "banner")!.text).toBe(`ALIGN 2/2 — click matching feature 4/4 anywhere — no selection needed, just click`);
-    expect(item(c, "alignMarkers")!.points[5]).toEqual({ p: refs[1], index: 2, phase: "reference" });
-    const intents = c.pointer(ev("down", [refs[3].x, refs[3].y], [refs[3].x, refs[3].y])); // 8th click commits
-    c.pointer(ev("up", [refs[3].x, refs[3].y], [refs[3].x, refs[3].y]));
+    expect(points.map((m) => m.phase)).toEqual(["reference", "reference", "reference", "reference"]);
+    expect(points[2]).toEqual({ p: refs[2], index: 3, phase: "reference" });
+    c.selectAlignImage(mkImage());
+    for (let i = 0; i < 3; i++) click(c, [moving[i].x, moving[i].y]);
+    expect(item(c, "banner")!.text).toBe(`ALIGN 2/2 — moving "Photo": click matching feature 4/4`);
+    expect(item(c, "alignMarkers")!.points[5]).toEqual({ p: moving[1], index: 2, phase: "moving" });
+    const intents = c.pointer(ev("down", [moving[3].x, moving[3].y], [moving[3].x, moving[3].y])); // 8th click commits
+    c.pointer(ev("up", [moving[3].x, moving[3].y], [moving[3].x, moving[3].y]));
     expect(intents).toHaveLength(2);
     const commit = intents[0];
     if (commit.kind !== "commitAlign") throw new Error("expected commitAlign");
@@ -414,10 +415,11 @@ describe("align (AC15)", () => {
 
   it("left-composes onto an existing warp", () => {
     const base: Warp2 = { a: 0.9, b: 0.2, c: -0.15, d: 1.1 };
-    const c = start("align", mkImage({ warp: base }));
-    for (const p of moving) click(c, [p.x, p.y]);
-    for (let i = 0; i < 3; i++) click(c, [refs[i].x, refs[i].y]);
-    const final = c.pointer(ev("down", [refs[3].x, refs[3].y], [refs[3].x, refs[3].y]));
+    const c = start("align", mkImage({ id: "reference" }));
+    for (const p of refs) click(c, [p.x, p.y]);
+    c.selectAlignImage(mkImage({ warp: base }));
+    for (let i = 0; i < 3; i++) click(c, [moving[i].x, moving[i].y]);
+    const final = c.pointer(ev("down", [moving[3].x, moving[3].y], [moving[3].x, moving[3].y]));
     const commit = final[0];
     if (commit.kind !== "commitAlign") throw new Error("expected commitAlign");
     const expected = composeWarpLeft(base, { a: A.a, b: A.b, c: A.c, d: A.d });
@@ -429,10 +431,11 @@ describe("align (AC15)", () => {
 
   it("aligns flipped images: clicked features still land on the references (AC9 under the new order)", () => {
     const base = mkImage({ flipH: true, flipV: true, rotation: 37.2 });
-    const c = start("align", base);
-    for (const p of moving) click(c, [p.x, p.y]);
-    for (let i = 0; i < 3; i++) click(c, [refs[i].x, refs[i].y]);
-    const intents = c.pointer(ev("down", [refs[3].x, refs[3].y], [refs[3].x, refs[3].y]));
+    const c = start("align", mkImage({ id: "reference" }));
+    for (const p of refs) click(c, [p.x, p.y]);
+    c.selectAlignImage(base);
+    for (let i = 0; i < 3; i++) click(c, [moving[i].x, moving[i].y]);
+    const intents = c.pointer(ev("down", [moving[3].x, moving[3].y], [moving[3].x, moving[3].y]));
     const commit = intents[0];
     if (commit.kind !== "commitAlign") throw new Error("expected commitAlign");
     expect(commit.residualPx).toBeLessThan(1e-9);
@@ -446,33 +449,35 @@ describe("align (AC15)", () => {
   });
 
   it("aborts degenerate (collinear) points with a toast and resets the markers", () => {
-    const c = start("align", mkImage());
+    const c = start("align", mkImage({ id: "reference" }));
     for (const [x] of [[30], [60], [90], [120]] as const) click(c, [x, 40]);
+    c.selectAlignImage(mkImage());
     for (const [x] of [[30], [60], [90]] as const) click(c, [x, 55]);
     const intents = c.pointer(ev("down", [120, 55], [120, 55]));
     expect(intents).toEqual([{ kind: "toast", message: "Points are collinear — alignment aborted" }]);
     expect(item(c, "alignMarkers")!.points).toEqual([]); // markers reset, still in tool
-    expect(item(c, "banner")!.text).toBe(`ALIGN 1/2 — click feature 1/4 on "Photo"`);
+    expect(item(c, "banner")!.text).toBe(`ALIGN 1/2 — reference "Photo": click feature 1/4`);
     expect(c.tool()).toBe("align");
     expect(c.cancel()).toEqual([]); // Esc exits
     expect(c.tool()).toBeNull();
   });
 
   it("aborts collinear REFERENCE points instead of committing a singular align", () => {
-    const c = start("align", mkImage());
+    const c = start("align", mkImage({ id: "reference" }));
     // Non-degenerate moving quad, collinear reference quad: solveAffine
     // succeeds on the source side but the affine is singular — that must not
     // half-commit as a warp-less translation with a success toast.
-    for (const [x, y] of [[30, 40], [60, 40], [60, 70], [30, 70]] as const) click(c, [x, y]);
-    for (const [x] of [[130], [160], [190]] as const) click(c, [x, 55]);
-    const intents = c.pointer(ev("down", [220, 55], [220, 55]));
+    for (const [x] of [[130], [160], [190], [220]] as const) click(c, [x, 55]);
+    c.selectAlignImage(mkImage());
+    for (const [x, y] of [[30, 40], [60, 40], [60, 70]] as const) click(c, [x, y]);
+    const intents = c.pointer(ev("down", [30, 70], [30, 70]));
     expect(intents).toEqual([{ kind: "toast", message: "Reference points are collinear — alignment aborted" }]);
     expect(item(c, "alignMarkers")!.points).toEqual([]);
     expect(c.tool()).toBe("align");
   });
 
   it("removes the last placed marker on Backspace and stays in the tool", () => {
-    const c = start("align", mkImage());
+    const c = start("align", mkImage({ id: "reference" }));
     expect(c.key("Backspace")).toEqual([]); // nothing placed yet: unhandled
     click(c, [moving[0].x, moving[0].y]);
     click(c, [moving[1].x, moving[1].y]);
@@ -481,7 +486,7 @@ describe("align (AC15)", () => {
     const intents = c.key("Backspace");
     expect(intents).toEqual([{ kind: "toast", message: "Removed the last point — 1 of 8 placed" }]);
     expect(item(c, "alignMarkers")!.points).toHaveLength(1);
-    expect(item(c, "banner")!.text).toBe(`ALIGN 1/2 — click feature 2/4 on "Photo"`);
+    expect(item(c, "banner")!.text).toBe(`ALIGN 1/2 — reference "Photo": click feature 2/4`);
     expect(c.progress()).toEqual({ placed: 1, total: 8 });
     expect(c.tool()).toBe("align"); // recovery never exits the tool
   });
@@ -489,11 +494,55 @@ describe("align (AC15)", () => {
   it("reports align progress only while aligning", () => {
     const measure = start("measure", mkImage());
     expect(measure.progress()).toBeNull();
-    const c = start("align", mkImage());
+    const c = start("align", mkImage({ id: "reference" }));
     expect(c.progress()).toEqual({ placed: 0, total: 8 });
     for (const p of moving) click(c, [p.x, p.y]);
     expect(c.progress()).toEqual({ placed: 4, total: 8 });
     expect(c.tool()).toBe("align");
+  });
+
+  it("requires an explicit different unlocked moving image and preserves reference points on retargeting", () => {
+    const c = start("align", mkImage({ id: "reference", locked: true }));
+    c.selectAlignImage(mkImage()); // choosing too early does not capture a target
+    for (const p of refs) click(c, [p.x, p.y]);
+    expect(c.alignment()?.moving).toBeNull();
+    click(c, [moving[0].x, moving[0].y]);
+    expect(c.progress()?.placed).toBe(4);
+    c.selectAlignImage(mkImage({ id: "reference" }));
+    expect(c.alignment()?.moving).toBeNull();
+    expect(c.selectAlignImage(mkImage({ locked: true }))[0].kind).toBe("toast");
+    c.selectAlignImage(mkImage());
+    click(c, [moving[0].x, moving[0].y]);
+    expect(c.progress()?.placed).toBe(5);
+    c.selectAlignImage(mkImage({ id: "another" }));
+    expect(c.progress()?.placed).toBe(4);
+    expect(c.targetId()).toBe("another");
+    expect(item(c, "alignMarkers")!.points.map(p => p.p)).toEqual(refs);
+    c.key("Backspace");
+    expect(c.alignment()?.moving).toBeNull();
+    expect(c.targetId()).toBe("reference");
+  });
+
+  it("composes alignment on a cropped, scaled, flipped and perspective-corrected moving photograph", () => {
+    const image = mkImage({ crop: { x: 20, y: 10, w: 150, h: 70 }, rotation: 27, flipH: true, scaleX: 1.4, scaleY: 0.8,
+      warp: { a: 1.1, b: 0.1, c: 0.2, d: 0.9 }, perspective: { a: 1, b: 0.02, c: 0, d: -0.01, e: 1, f: 0, g: 0.0001, h: 0.0002 } });
+    const source = [{ x: 30, y: 20 }, { x: 150, y: 20 }, { x: 150, y: 65 }, { x: 30, y: 65 }];
+    const mov = source.map(p => sourceToWorld(image, p));
+    const fixed = mov.map(p => ({ x: -1.2 * p.x + 0.1 * p.y + 130, y: 0.2 * p.x + 0.9 * p.y - 40 }));
+    const c = start("align", mkImage({ id: "reference" }));
+    for (const p of fixed) click(c, [p.x, p.y]);
+    c.selectAlignImage(image);
+    for (const p of mov.slice(0, 3)) click(c, [p.x, p.y]);
+    const commit = c.pointer(ev("down", [mov[3].x, mov[3].y], [mov[3].x, mov[3].y]))[0];
+    if (commit.kind !== "commitAlign") throw new Error("expected commitAlign");
+    expect(commit.referenceId).toBe("reference"); expect(commit.imageId).toBe(image.id);
+    const aligned = { ...image, ...commit.patch };
+    for (let i = 0; i < 4; i++) {
+      const landed = sourceToWorld(aligned, source[i]);
+      expect(landed.x).toBeCloseTo(fixed[i].x, 7); expect(landed.y).toBeCloseTo(fixed[i].y, 7);
+    }
+    expect(aligned.perspective).toEqual(image.perspective); expect(aligned.crop).toEqual(image.crop);
+    expect(aligned.rotation).toBe(image.rotation); expect(aligned.flipH).toBe(true);
   });
 });
 

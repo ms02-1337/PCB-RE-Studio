@@ -19,10 +19,10 @@
 //              about the crop center; Shift snaps to 15°. Choose points along a
 //              feature with click → move → click, then choose Horizontal or
 //              Vertical in a modal. Knob movement is a render-only draft.
-//  align     — 4 numbered markers on the moving (selected) image, then 4
-//              reference markers anywhere in the world (usually on the base
-//              photo). A magnifier loupe follows the cursor. After the 8th
-//              click: least-squares affine, composed left onto the image's
+//  align     — 4 numbered features on the fixed reference, explicitly select
+//              a different moving photograph, then its 4 matching features.
+//              A magnifier loupe follows the cursor. After the 8th feature:
+//              least-squares affine, composed left onto the moving image's
 //              linear part (warp' = A·warp), anchor moves under A, residual
 //              reported. Degenerate points → toast + markers reset.
 //  crop      — an adjustable frame (Photoshop-style). It opens on the image's
@@ -85,7 +85,7 @@ export type ToolIntent =
   | ({ kind: "commitRotation" } & RotationDraft)
   | ({ kind: "promptStraighten"; imageId: string; expectedPose: string } & StraightenChoice)
   | { kind: "commitCrop"; imageId: string; /** Crop rect at begin: the execute-side staleness guard. */ expected: CropRect; patch: { crop: CropRect; x: number; y: number } }
-  | { kind: "commitAlign"; imageId: string; patch: { x: number; y: number; warp: Warp2 }; residualPx: number }
+  | { kind: "commitAlign"; imageId: string; expectedPose: string; referenceId: string; referencePose: string; patch: { x: number; y: number; warp: Warp2 }; residualPx: number }
   | { kind: "commitResize"; imageId: string; warp: Warp2 }
   | { kind: "commitDeskew"; imageId: string; perspective: Perspective3 }
   | { kind: "toast"; message: string };
@@ -129,10 +129,13 @@ export interface VisualPointerEvent {
 // ---------------------------------------------------------------------------
 
 export interface VisualToolController {
-  /** Activate a tool against a target image (captured at start — the align
-   * target never changes mid-procedure, mirroring the reference app). Locked
-   * images are rejected with a toast intent. Re-begin replaces prior state. */
+  /** Activate against a captured image; Align starts with the fixed reference.
+   * Locked moving images are rejected. Re-begin replaces prior state. */
   begin(tool: VisualToolId, image: VisualImage, pxPerMm: number | undefined): ToolIntent[];
+  /** After four reference points, explicitly choose the different moving photo.
+   * Changing it discards only its matching points, preserving the reference. */
+  selectAlignImage(image: VisualImage): ToolIntent[];
+  alignment(): { reference: VisualImage; moving: VisualImage | null } | null;
   /** Esc: cancel any in-progress gesture and exit the tool. */
   cancel(): ToolIntent[];
   /** The active tool, or null when idle. */
@@ -211,7 +214,8 @@ interface RotateState {
 interface AlignState {
   kind: "align";
   image: VisualImage;
-  points: Point[]; // 0..3 moving, 4..7 reference (world space)
+  moving: VisualImage | null;
+  points: Point[]; // 0..3 fixed reference, 4..7 moving (world space)
   loupe: Point | null;
 }
 
@@ -485,14 +489,17 @@ export function createVisualToolController(): VisualToolController {
   // ---- align ----------------------------------------------------------------
 
   const alignDown = (s: AlignState, e: VisualPointerEvent): ToolIntent[] => {
+    if (s.points.length >= 4 && !s.moving)
+      return [{ kind: "toast", message: "Select a different photograph to align to the reference" }];
     if (s.points.length >= 8) return [];
     s.points.push(e.world);
     if (s.points.length < 8) return [];
-    const mov = s.points.slice(0, 4);
-    const ref = s.points.slice(4);
+    const ref = s.points.slice(0, 4);
+    const mov = s.points.slice(4);
     const T = solveAffine(mov, ref);
     if (!T) {
       s.points = []; // stay in the tool, start over
+      s.moving = null;
       return [{ kind: "toast", message: "Points are collinear — alignment aborted" }];
     }
     // solveAffine only rejects degeneracy of the MOVING points; a collinear
@@ -500,9 +507,10 @@ export function createVisualToolController(): VisualToolController {
     // warp cleanWarp would drop while the x/y translation half-commits.
     if (Math.abs(T.a * T.d - T.b * T.c) < 1e-6) {
       s.points = [];
+      s.moving = null;
       return [{ kind: "toast", message: "Reference points are collinear — alignment aborted" }];
     }
-    const image = s.image;
+    const image = s.moving!;
     const r = visualCropRect(image);
     const t = imageAnchor(image);
     const residualPx = maxResidualPx(T, mov, ref);
@@ -512,7 +520,7 @@ export function createVisualToolController(): VisualToolController {
       warp: composeWarpLeft(image.warp ?? null, { a: T.a, b: T.b, c: T.c, d: T.d }),
     };
     const intents: ToolIntent[] = [
-      { kind: "commitAlign", imageId: image.id, patch, residualPx },
+      { kind: "commitAlign", imageId: image.id, expectedPose: rotationPose(image), referenceId: s.image.id, referencePose: rotationPose(s.image), patch, residualPx },
       { kind: "toast", message: `Aligned (max residual ${residualPx.toFixed(1)} px)` },
     ];
     clear(); // done: exit the tool
@@ -520,12 +528,13 @@ export function createVisualToolController(): VisualToolController {
   };
 
   const alignOverlay = (s: AlignState): VisualToolOverlay[] => {
-    const phase = s.points.length < 4 ? "moving" : "reference";
     const n = (s.points.length % 4) + 1;
-    const text = phase === "moving"
-      ? `ALIGN 1/2 — click feature ${n}/4 on "${s.image.name}"`
-      : `ALIGN 2/2 — click matching feature ${n}/4 anywhere — no selection needed, just click`;
-    const points = s.points.map((p, i) => ({ p, index: (i % 4) + 1, phase: i < 4 ? ("moving" as const) : ("reference" as const) }));
+    const text = s.points.length < 4
+      ? `ALIGN 1/2 — reference "${s.image.name}": click feature ${n}/4`
+      : !s.moving
+        ? `ALIGN — select a different photograph in Images or on the canvas to align to "${s.image.name}"`
+        : `ALIGN 2/2 — moving "${s.moving.name}": click matching feature ${n}/4`;
+    const points = s.points.map((p, i) => ({ p, index: (i % 4) + 1, phase: i < 4 ? ("reference" as const) : ("moving" as const) }));
     return [
       banner(text),
       { kind: "banner", text: "Esc exits · Backspace removes the last point", tone: "neutral" },
@@ -901,9 +910,9 @@ export function createVisualToolController(): VisualToolController {
 
   const controller: VisualToolController = {
     begin: (tool, image, pxPerMm) => {
-      // Measure never mutates the image, so a locked photograph must not
-      // block it; the transform tools keep their lock rejection.
-      if (image.locked && tool !== "measure") {
+      // Measure never mutates the photo; Align begins with a fixed reference.
+      // Both accept a locked photo. Align checks its moving photo separately.
+      if (image.locked && tool !== "measure" && tool !== "align") {
         clear();
         return [{ kind: "toast", message: "Image is locked" }];
       }
@@ -918,7 +927,7 @@ export function createVisualToolController(): VisualToolController {
           active = { kind: "rotate", image: snapshot, gizmo: null, line: null };
           break;
         case "align":
-          active = { kind: "align", image: snapshot, points: [], loupe: null };
+          active = { kind: "align", image: snapshot, moving: null, points: [], loupe: null };
           break;
         case "crop": {
           const frame = visualCropRect(snapshot);
@@ -939,7 +948,18 @@ export function createVisualToolController(): VisualToolController {
       return [];
     },
     tool: () => activeTool,
-    targetId: () => active?.image.id ?? null,
+    targetId: () => active?.kind === "align" ? (active.moving ?? active.image).id : active?.image.id ?? null,
+    alignment: () => active?.kind === "align" ? { reference: active.image, moving: active.moving } : null,
+    selectAlignImage: (image) => {
+      const s = active;
+      if (s?.kind !== "align" || s.points.length < 4 || s.moving?.id === image.id) return [];
+      s.points = s.points.slice(0, 4);
+      s.moving = null;
+      if (image.id === s.image.id) return [{ kind: "toast", message: "Select a different photograph; the first photograph stays fixed" }];
+      if (image.locked) return [{ kind: "toast", message: "Unlock the photograph to align it to the reference" }];
+      s.moving = { ...image };
+      return [];
+    },
     update: (next) => {
       view = next;
     },
@@ -1000,6 +1020,7 @@ export function createVisualToolController(): VisualToolController {
       // the redraw trigger through execute().
       if (key === "Backspace" && s.kind === "align" && s.points.length > 0) {
         s.points.pop();
+        if (s.points.length < 4) s.moving = null;
         return [{ kind: "toast", message: `Removed the last point — ${s.points.length} of 8 placed` }];
       }
       return []; // Escape cancels through the canvas's existing cancel path

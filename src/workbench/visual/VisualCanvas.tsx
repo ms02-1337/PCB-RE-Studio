@@ -90,6 +90,8 @@ export function VisualCanvas(props: {
   tool: VisualToolId | null;
   /** View-only whole-canvas mirrors (never written to the document). */
   cancelGeneration?: number;
+  /** Repeated explicit card selections also advance Align's image-selection step. */
+  selectionGeneration?: number;
   flipX: boolean;
   flipY: boolean;
   /** Camera request from the nets browser: center this world box in view.
@@ -306,9 +308,18 @@ export function VisualCanvas(props: {
           props.store.visual.updateImageTransform(intent.imageId, intent.patch);
           break;
         }
-        case "commitAlign":
+        case "commitAlign": {
+          const list = props.store.visual.activePcb()?.images ?? [];
+          const moving = list.find(image => image.id === intent.imageId);
+          const reference = list.find(image => image.id === intent.referenceId);
+          if (!moving || moving.locked || !reference || rotationPose(moving) !== intent.expectedPose || rotationPose(reference) !== intent.referencePose) {
+            showToast("A photograph changed. Start the alignment again.");
+            execute(controller.cancel());
+            return;
+          }
           props.store.visual.updateImageTransform(intent.imageId, intent.patch);
           break;
+        }
         case "commitResize":
           props.store.visual.updateImageTransform(intent.imageId, {
             warp: intent.warp,
@@ -839,9 +850,8 @@ export function VisualCanvas(props: {
       }
     redraw();
   });
-  // Tool activation: the panel owns the signal, the canvas owns the
-  // controller. begin() captures the target image at activation; re-selecting
-  // another tool re-begins (the controller replaces its own prior state).
+  // Tool activation captures the reference for Align and the moving target
+  // for other tools. Explicit selection below supplies Align's second photo.
   createEffect(on(() => props.tool, (tool) => {
     const running = controller.tool();
     if (tool && running !== tool) {
@@ -868,6 +878,16 @@ export function VisualCanvas(props: {
   // Drawing-layer switches leave the photograph stack and its tool targets intact.
   createEffect(() => {
     const list = props.store.visual.activePcb()?.images ?? [];
+    const alignment = controller.alignment();
+    if (alignment && [alignment.reference, alignment.moving].some(snapshot => {
+      if (!snapshot) return false;
+      const live = list.find(image => image.id === snapshot.id);
+      return !live || (snapshot === alignment.moving && live.locked) || rotationPose(live) !== rotationPose(snapshot);
+    })) {
+      showToast("A photograph changed. Start the alignment again.");
+      execute(controller.cancel());
+      return;
+    }
     const target = controller.targetId();
     if (target && !list.some((image) => image.id === target))
       execute(controller.cancel());
@@ -876,6 +896,10 @@ export function VisualCanvas(props: {
       if (current) execute(controller.begin("rotate", current, props.store.visual.activePcb()?.pxPerMm));
     }
   });
+  createEffect(on(() => [props.selected, props.selectionGeneration] as const, ([id]) => {
+    const image = images().find(entry => entry.id === id);
+    if (image && controller.tool() === "align") execute(controller.selectAlignImage(image));
+  }));
   createEffect(() => {
     void props.flipX;
     void props.flipY;
@@ -1025,8 +1049,24 @@ export function VisualCanvas(props: {
             return;
           }
           if (controller.tool()) {
-            // AC26: tool gestures never select or move images
             if (e.button !== 0) return; // right button does nothing mid-tool
+            const alignment = controller.alignment();
+            if (alignment) {
+              if (controller.progress()?.placed === 4 && !alignment.moving) {
+                const hit = hitVisualImage(images(), world.x, world.y, opacity, toSource);
+                if (hit) {
+                  props.select(hit.id);
+                  execute(controller.selectAlignImage(hit));
+                } else showToast("Select the photograph to move in Images or on the canvas");
+                return; // selecting the second photo never consumes a feature point
+              }
+              const target = alignment.moving ?? alignment.reference;
+              const live = images().find(image => image.id === target.id);
+              if (!live || !hitVisualImage([live], world.x, world.y, opacity, toSource)) {
+                showToast(`Click a feature on "${target.name}"`);
+                return;
+              }
+            }
             controller.update(view());
             execute(
               controller.pointer({
