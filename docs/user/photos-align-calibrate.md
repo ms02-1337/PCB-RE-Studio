@@ -32,7 +32,7 @@ Drag a card's grip (or select it and use the arrow keys) to change stacking orde
 
 Each PCB starts with two copper layers (front and back); the layer count can be changed in [Visual editor settings](#visual-editor-settings). Assigning a photo to a layer is a label — it tells you which side the photo shows, and it is used when you select where to draw copper. Several photos may share one layer, and photos left **Unassigned** act as pure reference backgrounds.
 
-The layer selector in the toolbar filters what you see: assigned photos and the copper of the chosen layer.
+The layer selector in the toolbar filters copper and components for drawing. Photograph visibility follows each card's eye and opacity, regardless of its layer assignment. For example, hiding two Front photos reveals the enabled Back photos underneath without switching the drawing layer. Reordering changes the photograph stack without selecting another drawing layer.
 
 ## The photograph tools
 

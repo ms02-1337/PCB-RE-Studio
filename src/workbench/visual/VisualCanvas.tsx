@@ -151,9 +151,11 @@ export function VisualCanvas(props: {
   } | null = null;
   let capturedPointer: number | undefined;
   let identity = "";
+  let loadGeneration = 0;
   const [loadError, setLoadError] = createSignal("");
   const [pendingCount, setPendingCount] = createSignal(0);
   const [retry, setRetry] = createSignal(0);
+  const [completedLoads, setCompletedLoads] = createSignal(0);
   const [preparationMessage, setPreparationMessage] = createSignal("");
   const [toast, setToast] = createSignal<string | null>(null);
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -161,13 +163,8 @@ export function VisualCanvas(props: {
     props.store.visualLoadingMessage() ||
     preparationMessage() ||
     (pendingCount() > 1 ? "Loading images..." : pendingCount() === 1 ? "Loading image..." : null);
-  const images = () =>
-    (props.store.visual.activePcb()?.images ?? []).filter(
-      (image) =>
-        !props.copper ||
-        !image.layerId ||
-        image.layerId === props.copper.layer(),
-    );
+  // Copper layers filter electrical elements; photograph eyes control the photo stack.
+  const images = () => props.store.visual.activePcb()?.images ?? [];
   const redraw = () => {
     if (!frame && !disposed) frame = requestAnimationFrame(draw);
   };
@@ -713,6 +710,7 @@ export function VisualCanvas(props: {
   createEffect(() => {
     const nextIdentity = `${props.store.projectSession()}:${props.store.visual.activePcb()?.id}`;
     if (identity !== nextIdentity) {
+      loadGeneration++;
       handledIssueToken = 0;
       identity = nextIdentity;
       drag = null;
@@ -737,8 +735,10 @@ export function VisualCanvas(props: {
     void props.selected;
     void props.opacityDraft;
     void props.copperFrame;
+    void props.copper?.layer();
     void props.store.visual.activePcb();
     retry();
+    completedLoads();
     if (!props.active) {
       tileCache.clear();
       drag = null;
@@ -758,7 +758,8 @@ export function VisualCanvas(props: {
       }
     for (const hash of hashes)
       if (!cache.has(hash) && !pending.has(hash) && !failed.has(hash)) {
-        const image = current.find(entry => entry.assetHash === hash)!;
+        const image = current.find(entry => entry.assetHash === hash && entry.visible && opacity(entry) > 0)
+          ?? current.find(entry => entry.assetHash === hash)!;
         if (needsImageTiles(image.width, image.height)) {
           if (!props.active || !image.visible || opacity(image) === 0 || pyramids.has(hash) || preparing.has(hash)) continue;
           const job = new AbortController(); preparing.set(hash, job);
@@ -789,10 +790,12 @@ export function VisualCanvas(props: {
         }
         pending.add(hash);
         setPendingCount(pending.size);
+        const requestGeneration = loadGeneration;
         void assetRead(hash)
-          .then((bytes) => createImageBitmap(new Blob([bytes])))
+          .then((bytes) => disposed || requestGeneration !== loadGeneration || !images().some(image => image.assetHash === hash) ? null : createImageBitmap(new Blob([bytes])))
           .then((bitmap) => {
-            if (disposed || !images().some((image) => image.assetHash === hash))
+            if (!bitmap) return;
+            if (disposed || requestGeneration !== loadGeneration || !images().some((image) => image.assetHash === hash))
               bitmap.close();
             else {
               cache.set(hash, bitmap);
@@ -801,12 +804,18 @@ export function VisualCanvas(props: {
             }
           })
           .catch(() => {
-            failed.add(hash);
-            setLoadError("Some photographs could not be loaded.");
+            if (!disposed && requestGeneration === loadGeneration && images().some(image => image.assetHash === hash)) {
+              failed.add(hash);
+              setLoadError("Some photographs could not be loaded.");
+            }
           })
           .finally(() => {
             pending.delete(hash);
-            setPendingCount(pending.size);
+            if (!disposed) {
+              setPendingCount(pending.size);
+              // A PCB may have returned while this hash was still pending.
+              setCompletedLoads(value => value + 1);
+            }
           });
       }
     redraw();
@@ -814,8 +823,7 @@ export function VisualCanvas(props: {
   // Tool activation: the panel owns the signal, the canvas owns the
   // controller. begin() captures the target image at activation; re-selecting
   // another tool re-begins (the controller replaces its own prior state).
-  createEffect(() => {
-    const tool = props.tool;
+  createEffect(on(() => props.tool, (tool) => {
     const running = controller.tool();
     if (tool && running !== tool) {
       // Measure needs no photograph selection: it falls back to the first
@@ -836,12 +844,9 @@ export function VisualCanvas(props: {
     } else if (!tool && running) {
       execute(controller.cancel());
     }
-  });
+  }));
   // The captured target image disappeared (deleted/undone): cancel the tool.
-  // The check must cover EVERY image of the PCB, not the layer-filtered view:
-  // switching the shown copper layer (e.g. by picking another image card in
-  // the sidebar) only filters what renders, while tool markers live in world
-  // space — cancelling there would silently discard an in-progress align.
+  // Drawing-layer switches leave the photograph stack and its tool targets intact.
   createEffect(() => {
     const list = props.store.visual.activePcb()?.images ?? [];
     const target = controller.targetId();

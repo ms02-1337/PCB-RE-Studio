@@ -622,6 +622,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
                           class="ve-icon ve-reorder"
                           title="Drag to reorder; arrow keys move image in stack"
                           aria-label={`Reorder ${image().name}`}
+                          onClick={event => event.stopPropagation()}
                           onPointerDown={(event) => {
                             if (event.button !== 0 || !props.active) return;
                             event.preventDefault();

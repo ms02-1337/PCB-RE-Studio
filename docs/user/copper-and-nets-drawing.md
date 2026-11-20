@@ -10,7 +10,7 @@ Copper tools require **calibration** — copper dimensions are real-world, so th
 
 ## Choosing the layer
 
-The **Layer** selector at the left end of the toolbar chooses which copper layer you are looking at and drawing on. It filters the assigned photographs and the copper to that layer. Through-vias are visible on every layer.
+The **Layer** selector at the left end of the toolbar chooses which copper layer you are looking at and drawing on. It filters copper and components to that layer. Photographs follow their eye and opacity controls regardless of layer assignment, so you can compare Front and Back photos together. Through-vias are visible on every layer.
 
 Several photos may share a layer; selecting an image card whose layer differs from the drawing layer also switches the drawing layer.
 
