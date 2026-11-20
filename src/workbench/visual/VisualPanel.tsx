@@ -116,6 +116,22 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
   });
   const [flipX, setFlipX] = createSignal(false),
     [flipY, setFlipY] = createSignal(false);
+  /** Flip board view: toggle the shown copper layer between the front and
+   * back outer layers; any inner-layer view returns to the front. Riding
+   * copper.selectLayer keeps one switch path (drafts cancel, the
+   * photograph/copper layer filter follows) while the document is never
+   * written — a view-only side switch, distinct from the canvas mirrors. */
+  const flipBoardView = () => {
+    const layers = visual.activePcb()?.layers ?? [];
+    if (layers.length < 2) return;
+    copper.selectLayer(copper.layer() === layers[0] ? layers.at(-1)! : layers[0]);
+  };
+  /** True while the front side is shown. Inner layers count as the back
+   * group so the pressed state always names where a click lands. */
+  const showingFront = () => {
+    const layers = visual.activePcb()?.layers ?? [];
+    return layers.length < 2 || copper.layer() === layers[0];
+  };
   const [prompt, setPrompt] = createSignal<{
     request: VisualToolPrompt;
     reply: (value: VisualToolResult) => void;
@@ -516,6 +532,16 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           onClick={() => setFlipY(!flipY())}
         >
           <ActionIcon name="Mirror vertical" />
+        </button>
+        <button
+          aria-label="Flip board view"
+          title={showingFront() ? "Flip board view — showing front, click to show back" : "Flip board view — showing back, click to show front"}
+          aria-pressed={showingFront() ? "false" : "true"}
+          classList={{ "is-active": !showingFront() }}
+          disabled={!visual.activePcb() || (visual.activePcb()?.layers.length ?? 0) < 2}
+          onClick={flipBoardView}
+        >
+          <ActionIcon name="Flip board view" />
         </button>
         <button
           ref={settingsButton}

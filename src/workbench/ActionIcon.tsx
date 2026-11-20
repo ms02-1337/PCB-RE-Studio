@@ -38,6 +38,9 @@ export function ActionIcon(props: { name: string }) {
           mirror) or a horizontal axis (vertical mirror). */}
       <Match when={/mirror/i.test(props.name) && /vertical/i.test(props.name)}><path d="M3 10h14M6 3l4 5 4-5zM6 17l4-5 4 5z" /></Match>
       <Match when={/mirror/i.test(props.name)}><path d="M10 3v14M3 6l5 4-5 4zM17 6l-5 4 5 4z" /></Match>
+      {/* Board side flip: the stack seen from the other outer layer; a board
+          with an arrow arcing over it (Visual Editor toolbar). */}
+      <Match when={/flip board/i.test(props.name)}><><rect x="5" y="9" width="10" height="8" rx="1" /><path d="M5 8a5 5 0 0 1 10 0M13.2 6.2L15 8l1.8-1.8" /></></Match>
     </Switch>
   </svg>;
 }

@@ -69,7 +69,7 @@ it("shows the tool toolbar with gated enablement and independent PCB tabs", () =
   expect(within(tools).getByRole("heading", { name: "Visual Editor" })).toBeTruthy();
   const buttons = within(tools).getAllByRole("button");
   // The copper placement tools are icon-only (aria-labels carry their names).
-  expect(buttons.map((button) => button.textContent)).toEqual(["", "", "", "", "", "Measure", "Calibrate", "Rotate", "Align", "Crop", "Resize", "Deskew", "", "", ""]);
+  expect(buttons.map((button) => button.textContent)).toEqual(["", "", "", "", "", "Measure", "Calibrate", "Rotate", "Align", "Crop", "Resize", "Deskew", "", "", "", ""]);
   expect(within(tools).getAllByRole("button").slice(0, 5).map((button) => button.getAttribute("aria-label"))).toEqual(["Select", "Place trace", "Place zone", "Place via", "Place component"]);
   // Measure is always enabled; the photograph tools stay gated.
   expect(buttons[5].hasAttribute("disabled")).toBe(false);
@@ -82,6 +82,7 @@ it("shows the tool toolbar with gated enablement and independent PCB tabs", () =
   expect(addImage.hasAttribute("disabled")).toBe(true);
   expect(within(tools).getByRole("button", { name: "Flip view horizontally" }).hasAttribute("disabled")).toBe(false);
   expect(within(tools).getByRole("button", { name: "Flip view vertically" }).hasAttribute("disabled")).toBe(false);
+  expect(within(tools).getByRole("button", { name: "Flip board view" }).hasAttribute("disabled")).toBe(false);
   expect(screen.getByRole("complementary", { name: "Selection details" }).textContent).toContain("Calibrate the PCB");
   // Collapsing the Images sidebar hides the heading Add image button.
   fireEvent.click(screen.getByRole("button", { name: "Hide images" }));
@@ -158,6 +159,40 @@ it("switches the shown copper layer from a card's Layer dropdown", () => {
   fireEvent.change(card, { target: { value: "" } });
   expect(store.visual.activePcb()!.images[0].layerId).toBeUndefined();
   expect(toolbar.value).toBe(layers[1]);
+});
+it("flips the shown board side between the front and back outer layers", () => {
+  store.visual.resizeLayers(3);
+  const [front, inner, back] = store.visual.activePcb()!.layers;
+  store.visual.addImage(store.visual.activePcb()!.id, asset, "Front photo", 100, 80);
+  store.visual.addImage(store.visual.activePcb()!.id, asset, "Back photo", 100, 80);
+  store.visual.updateImage(store.visual.activePcb()!.images[0].id, { layerId: front });
+  store.visual.updateImage(store.visual.activePcb()!.images[1].id, { layerId: back });
+  render(() => <VisualPanel store={store} active />);
+  const before = JSON.stringify(store.doc());
+  const saveBefore = store.saveState();
+  const flip = screen.getByRole("button", { name: "Flip board view" });
+  const toolbar = screen.getByRole("combobox", { name: "Shown copper layer" }) as HTMLSelectElement;
+  expect(toolbar.value).toBe(front);
+  expect(flip.getAttribute("aria-pressed")).toBe("false");
+  expect(flip.title).toContain("showing front");
+  fireEvent.click(flip);
+  expect(toolbar.value).toBe(back);
+  expect(flip.getAttribute("aria-pressed")).toBe("true");
+  expect(flip.title).toContain("showing back");
+  fireEvent.click(flip);
+  expect(toolbar.value).toBe(front);
+  expect(flip.getAttribute("aria-pressed")).toBe("false");
+  // Inner-layer views count as the back side; a flip lands on the front.
+  fireEvent.change(toolbar, { target: { value: inner } });
+  expect(flip.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(flip);
+  expect(toolbar.value).toBe(front);
+  // Side switching is view-only: no document or save-state change.
+  expect(store.saveState()).toBe(saveBefore);
+  expect(JSON.stringify(store.doc())).toBe(before);
+  // A single-layer PCB has no back side to flip to.
+  store.visual.resizeLayers(1);
+  expect(flip.hasAttribute("disabled")).toBe(true);
 });
 it("confirms assigned inner-layer removal and can cancel it", () => {
   store.visual.resizeLayers(8); store.visual.addImage(store.visual.activePcb()!.id, asset, "Inner", 100, 80);
