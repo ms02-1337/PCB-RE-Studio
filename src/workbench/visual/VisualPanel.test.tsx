@@ -73,7 +73,7 @@ it("shows the tool toolbar with gated enablement and independent PCB tabs", () =
   expect(within(tools).getByRole("heading", { name: "Visual Editor" })).toBeTruthy();
   const buttons = within(tools).getAllByRole("button");
   // The copper placement tools are icon-only (aria-labels carry their names).
-  expect(buttons.map((button) => button.textContent)).toEqual(["", "", "", "", "", "Measure", "Calibrate", "Rotate", "Align", "Crop", "Resize", "Deskew", "", "", "", ""]);
+  expect(buttons.map((button) => button.textContent)).toEqual(["", "", "", "", "", "Measure", "Calibrate", "Rotate", "Align", "Crop", "Resize", "Deskew", "", "", "", "", "", "", "", ""]);
   expect(within(tools).getAllByRole("button").slice(0, 5).map((button) => button.getAttribute("aria-label"))).toEqual(["Select", "Place trace", "Place zone", "Place via", "Place component"]);
   // Measure is always enabled; the photograph tools stay gated.
   expect(buttons[5].hasAttribute("disabled")).toBe(false);
@@ -87,6 +87,12 @@ it("shows the tool toolbar with gated enablement and independent PCB tabs", () =
   expect(within(tools).getByRole("button", { name: "Flip view horizontally" }).hasAttribute("disabled")).toBe(false);
   expect(within(tools).getByRole("button", { name: "Flip view vertically" }).hasAttribute("disabled")).toBe(false);
   expect(within(tools).getByRole("button", { name: "Flip board view" }).hasAttribute("disabled")).toBe(false);
+  // Overlay visibility toggles sit after the view mirrors, unpressed by default.
+  for (const name of ["components", "traces", "vias", "zones"]) {
+    const toggle = within(tools).getByRole("button", { name: `Hide ${name}` });
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    expect(toggle.hasAttribute("disabled")).toBe(false);
+  }
   expect(screen.getByRole("complementary", { name: "Selection details" }).textContent).toContain("Calibrate the PCB");
   // Collapsing the Images sidebar hides the heading Add image button.
   fireEvent.click(screen.getByRole("button", { name: "Hide images" }));

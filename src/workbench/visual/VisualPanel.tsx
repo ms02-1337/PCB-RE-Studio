@@ -14,7 +14,7 @@ import type { PlacementStore } from "../placement/store";
 import { ActionIcon } from "../ActionIcon";
 import { TabScroller } from "../TabScroller";
 import { ContextMenu } from "../placement/ContextMenu";
-import { layerLabel } from "./model";
+import { layerLabel, type OverlayKind, type OverlayVisibility } from "./model";
 import type { VisualToolId } from "./toolController";
 import type { CropAlignment } from "./editorCrop";
 import { VisualSettingsModal } from "./VisualSettingsModal";
@@ -63,6 +63,14 @@ const TRANSFORM_TOOLS = new Set<VisualToolId>([
   "resize",
   "deskew",
 ]);
+/** Overlay families the toolbar can hide: element groups drawn over the
+ * photographs. Icon-only toggles in the view group, next to the mirrors. */
+const OVERLAY_TOGGLES = [
+  { kind: "components", label: "components" },
+  { kind: "traces", label: "traces" },
+  { kind: "vias", label: "vias" },
+  { kind: "zones", label: "zones" },
+] as const satisfies Array<{ kind: OverlayKind; label: string }>;
 
 export function VisualPanel(props: { store: PlacementStore; active: boolean; issueReveal?: IssueReveal | null }) {
   const visual = props.store.visual;
@@ -77,6 +85,37 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
   const [selectionGeneration, setSelectionGeneration] = createSignal(0);
   const [activeTool, setActiveTool] = createSignal<VisualToolId | null>(null);
   const [cropAlignment, setCropAlignment] = createSignal<CropAlignment>("image");
+  /** Overlay visibility (components/traces/vias/zones): view-only session
+   * state like the canvas mirrors — never written to the document, reset on
+   * scene changes. Hidden families are excluded from rendering, hit testing,
+   * snapping and selection (see OverlayVisibility). */
+  const [showComponents, setShowComponents] = createSignal(true),
+    [showTraces, setShowTraces] = createSignal(true),
+    [showVias, setShowVias] = createSignal(true),
+    [showZones, setShowZones] = createSignal(true);
+  const overlayVisibility: OverlayVisibility = {
+    isVisible: (kind) =>
+      kind === "components"
+        ? showComponents()
+        : kind === "traces"
+          ? showTraces()
+          : kind === "vias"
+            ? showVias()
+            : showZones(),
+    reveal: (kind) => {
+      if (kind === "components") setShowComponents(true);
+      else if (kind === "traces") setShowTraces(true);
+      else if (kind === "vias") setShowVias(true);
+      else setShowZones(true);
+    },
+  };
+  const toggleOverlay = (kind: OverlayKind) => {
+    const next = !overlayVisibility.isVisible(kind);
+    if (kind === "components") setShowComponents(next);
+    else if (kind === "traces") setShowTraces(next);
+    else if (kind === "vias") setShowVias(next);
+    else setShowZones(next);
+  };
   /** Align/Rotate progress reported by the canvas controller: {placed, total}
    * while placing reference points, null otherwise. Gates the discard confirmation
    * so reflexive clicks cannot silently erase placed points. */
@@ -99,6 +138,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
       components?.cancel();
     },
     () => components.open(),
+    overlayVisibility,
   );
   const components = createComponentEditor(
     props.store,
@@ -106,6 +146,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
     () => props.active && !activeTool() && copper.mode() === "select",
     () => setCopperFrame((n) => n + 1),
     copper.selectLayer,
+    overlayVisibility,
   );
   createEffect(() => {
     if (!props.active) return;
@@ -275,6 +316,10 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
       if (request !== props.issueReveal || request.session !== props.store.projectSession() || !props.active) return;
       const target = request.issue.target;
       if (!target) return;
+      // "Show on canvas" must actually show: re-show families the target
+      // lives in before selecting, or the reveal would land on hidden ink.
+      if (target.traceId) setShowTraces(true);
+      if (target.componentIds?.length) setShowComponents(true);
       setActiveTool(null); setPrompt(null); components.cancel(); copper.key("Escape");
       setCancelGeneration(n => n + 1);
       setSelected(null);
@@ -384,6 +429,11 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
       setActiveTool(null);
       setFlipX(false);
       setFlipY(false);
+      // Overlay visibility is per-scene view state, like the mirrors.
+      setShowComponents(true);
+      setShowTraces(true);
+      setShowVias(true);
+      setShowZones(true);
       setPrompt(null);
     }
     if (!props.active) {
@@ -561,6 +611,21 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
         >
           <ActionIcon name="Flip board view" />
         </button>
+        <span class="ve-tool-separator" aria-hidden="true" />
+        <For each={OVERLAY_TOGGLES}>
+          {({ kind, label }) => (
+            <button
+              aria-label={overlayVisibility.isVisible(kind) ? `Hide ${label}` : `Show ${label}`}
+              title={overlayVisibility.isVisible(kind) ? `Hide ${label} on the canvas` : `Show ${label} on the canvas`}
+              aria-pressed={!overlayVisibility.isVisible(kind)}
+              classList={{ "is-active": !overlayVisibility.isVisible(kind) }}
+              disabled={!visual.activePcb()}
+              onClick={() => toggleOverlay(kind)}
+            >
+              <ActionIcon name={overlayVisibility.isVisible(kind) ? `Show ${label}` : `Hide ${label}`} />
+            </button>
+          )}
+        </For>
         <button
           ref={settingsButton}
           class="ve-settings-button"
@@ -935,6 +1000,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           cropAlignment={cropAlignment()}
           flipX={flipX()}
           flipY={flipY()}
+          overlay={overlayVisibility}
           focusBox={focusBox}
           issueHighlight={issueHighlight()}
           onToolEnd={() => {

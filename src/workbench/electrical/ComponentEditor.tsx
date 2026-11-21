@@ -17,7 +17,7 @@ import {
   terminalNumbers,
 } from "./domain";
 import { mergeNets, newNet, ncContacts } from "../visual/copper";
-import { layerLabel, visualId, type VisualPcb } from "../visual/model";
+import { layerLabel, visualId, type OverlayVisibility, type VisualPcb } from "../visual/model";
 import { NetSelector } from "../visual/NetSelector";
 import { ComponentManager } from "./ComponentManager";
 import { ActionIcon } from "../ActionIcon";
@@ -27,6 +27,8 @@ export function createComponentEditor(
   active: () => boolean,
   changed: () => void,
   selectLayer: (id: string) => void = () => {},
+  /** View-only overlay filter for placed components; absent = visible. */
+  visibility?: OverlayVisibility,
 ) {
   const pcb = store.visual.activePcb,
     [selected, setSelected] = createSignal(""),
@@ -377,6 +379,9 @@ export function createComponentEditor(
       return;
     }
     setError("");
+    // A drop into a hidden family would commit an invisible component; the
+    // placement ghost is drawn regardless, and arming re-shows the family.
+    visibility?.reveal("components");
     setArmed(structuredClone(d));
     setPlacementRotation(0);
     setPlacementGeneration(n => n + 1);
@@ -389,9 +394,11 @@ export function createComponentEditor(
     selected,
     setSelected: (id: string) => setSelected(id),
     hit: (p: Point) =>
-      [...(pcb()?.components ?? [])]
-        .reverse()
-        .find((c) => componentContains(c, p, pcb()?.pxPerMm ?? 1, layer())),
+      visibility?.isVisible("components") === false
+        ? undefined
+        : [...(pcb()?.components ?? [])]
+            .reverse()
+            .find((c) => componentContains(c, p, pcb()?.pxPerMm ?? 1, layer())),
     current,
     open,
     remove,
@@ -1205,10 +1212,16 @@ export function createComponentEditor(
       highlightNet?: string,
     ) => {
       const px = pcb()?.pxPerMm ?? 1;
-      const visible = (pcb()?.components ?? []).filter(
-        (c) =>
-          c.layerId === layer() ||
-          c.definition.footprint.pads.some((p) => p.plated && p.drill),
+      // Hidden components are fully hidden: no footprints, labels or overlap
+      // outlines. The placement ghost below still draws so placement works.
+      // (Document-level overlap diagnostics remain in the Issues browser.)
+      const visible = (visibility?.isVisible("components") === false
+        ? []
+        : (pcb()?.components ?? []).filter(
+            (c) =>
+              c.layerId === layer() ||
+              c.definition.footprint.pads.some((p) => p.plated && p.drill),
+          )
       );
       // Drawn variants (drag/multi-drag drafts) so extents track the gesture.
       const shown = visible.map((c) =>

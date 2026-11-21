@@ -125,6 +125,16 @@ export interface VisualEditor {
   pcbs: VisualPcb[];
   activePcbId: string;
 }
+/** Overlay element families the Visual Editor canvas can filter per view. */
+export type OverlayKind = "components" | "traces" | "vias" | "zones";
+/** View-only overlay visibility for the Visual Editor canvas: hidden
+ * families are excluded from rendering, hit testing, snapping and selection
+ * without touching the document. Session state — never persisted. */
+export interface OverlayVisibility {
+  isVisible: (kind: OverlayKind) => boolean;
+  /** Re-shows a family (placement arming, element reveals). */
+  reveal: (kind: OverlayKind) => void;
+}
 /** Resource ceiling, not a copper-stack preset. */
 export const MAX_VISUAL_LAYERS = 1024;
 let sequence = 0;

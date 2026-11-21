@@ -7,6 +7,8 @@ import type { Point } from "../placement/projectDoc";
 import {
   layerLabel,
   visualId,
+  type OverlayKind,
+  type OverlayVisibility,
   type VisualPcb,
   type CopperTrace,
   type CopperZone,
@@ -38,6 +40,8 @@ export function createCopperEditor(
   changed: () => void,
   activate: () => void = () => {},
   placeComponent: () => void = () => {},
+  /** View-only overlay filters; absent = every family visible. */
+  visibility?: OverlayVisibility,
 ) {
   const pcb = store.visual.activePcb;
   const openEnds = createMemo(() => pcb() ? openTraceEnds(pcb()!) : []);
@@ -67,6 +71,9 @@ export function createCopperEditor(
   } | null>(null);
   const [choice, setChoice] = createSignal(""),
     [netName, setNetName] = createSignal("");
+  /** Overlay families are fully hidden: not drawn, not hit, not snapped. */
+  const kindVisible = (kind: OverlayKind) => visibility?.isVisible(kind) ?? true;
+  const revealKind = (kind: OverlayKind) => visibility?.reveal(kind);
   let draftStartPad: PadAnchor | undefined, draftEndPad: PadAnchor | undefined;
   let points: Point[] = [],
     cursor: Point | null = null,
@@ -83,9 +90,9 @@ export function createCopperEditor(
   let revision: VisualPcb | undefined;
   let projectSession = -1;
   const elements = (): Element[] => [
-    ...(pcb()?.traces ?? []),
-    ...(pcb()?.vias ?? []),
-    ...(pcb()?.zones ?? []),
+    ...(kindVisible("traces") ? pcb()?.traces ?? [] : []),
+    ...(kindVisible("vias") ? pcb()?.vias ?? [] : []),
+    ...(kindVisible("zones") ? pcb()?.zones ?? [] : []),
   ];
   const element = () => elements().find((e) => e.id === selected());
   const cancel = () => {
@@ -109,6 +116,9 @@ export function createCopperEditor(
     cancel();
     setMode("select");
     const p = pcb();
+    if (p?.traces?.some((t) => t.id === elementId)) revealKind("traces");
+    else if (p?.vias?.some((v) => v.id === elementId)) revealKind("vias");
+    else if (p?.zones?.some((z) => z.id === elementId)) revealKind("zones");
     if (layerId && p?.layers.includes(layerId)) setLayer(layerId);
     setSelected(elementId);
     setHighlight(netId);
@@ -325,7 +335,7 @@ export function createCopperEditor(
     }) ?? []) {
       if (e.id === excludeId) continue;
       if ("padTerminal" in e) {
-        if (e.layerId !== layer()) continue;
+        if (!kindVisible("components") || e.layerId !== layer()) continue;
         const d = distance(p, e.padCenter);
         if ((inside(p, e.points) || d <= 8 / scale) && d < best) {
           nearest = e.padCenter;
@@ -336,7 +346,7 @@ export function createCopperEditor(
         continue;
       }
       if ("points" in e) {
-        if (!("width" in e) || e.layerId !== layer()) continue;
+        if (!kindVisible("traces") || !("width" in e) || e.layerId !== layer()) continue;
         for (let i = 1; i < e.points.length; i++) {
           const q = project(p, e.points[i - 1], e.points[i]);
           const d = distance(p, q);
@@ -348,6 +358,7 @@ export function createCopperEditor(
           }
         }
       } else {
+        if (!kindVisible("vias")) continue;
         const d = distance(p, e);
         if (d <= Math.max(8 / scale, e.diameter / 2) && d < best) {
           anchor = undefined;
@@ -396,6 +407,7 @@ export function createCopperEditor(
     }) ?? []) {
       if ("padTerminal" in c) {
         if (
+          kindVisible("components") &&
           c.layerId === layer() &&
           (inside(p, c.points) || distance(p, c.padCenter) <= 6 / scale) &&
           c.netId
@@ -598,9 +610,9 @@ export function createCopperEditor(
       p.nets?.find((n) => n.id === e.netId)?.color ?? "#a0a0a0";
     const hl = activeHighlight();
     for (const e of [
-      ...(p.zones ?? []),
-      ...(p.traces ?? []),
-      ...(p.vias ?? []),
+      ...(kindVisible("zones") ? p.zones ?? [] : []),
+      ...(kindVisible("traces") ? p.traces ?? [] : []),
+      ...(kindVisible("vias") ? p.vias ?? [] : []),
     ]) {
       if ("points" in e && e.layerId !== layer()) continue;
       ctx.save();
@@ -710,7 +722,8 @@ export function createCopperEditor(
       if (e.locked) drawLock(ctx, scale, box);
     }
     // Screen-sized rings stay readable at every zoom. Suppress stale draft positions.
-    if (!drag && !offset?.dx && !offset?.dy) {
+    // The rings diagnose trace endpoints, so they vanish with hidden traces.
+    if (!drag && !offset?.dx && !offset?.dy && kindVisible("traces")) {
       ctx.save();
       ctx.globalAlpha = hl ? 0.2 : 1;
       ctx.strokeStyle = "#ff5555";
@@ -827,6 +840,11 @@ export function createCopperEditor(
               cancel();
               setMode(m);
               setSelected(null);
+              // Placing into a hidden family would commit invisible geometry;
+              // arming its mode re-shows it first.
+              if (m === "trace") revealKind("traces");
+              else if (m === "via") revealKind("vias");
+              else if (m === "zone") revealKind("zones");
             }}
           >
             <ActionIcon name={m === "select" ? "Select tool" : `Place ${m}`} />

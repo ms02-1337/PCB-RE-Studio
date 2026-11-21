@@ -14,6 +14,8 @@ The **Layer** selector at the left end of the toolbar chooses which copper layer
 
 Several photos may share a layer; selecting an image card whose layer differs from the drawing layer also switches the drawing layer.
 
+Next to the view-flip buttons, four icon-only toggles hide or show overlay families on the canvas: **components**, **traces**, **vias** and **zones**. A hidden family is fully hidden — nothing is drawn, nothing can be clicked, rubber-band selection skips it and new geometry does not snap onto it; an open selection of that family is dropped. The toggles are a view for your eyes only: they never change the saved project, they are not part of undo, and they reset when you switch PCB or project. Arming a placement tool (or revealing an element from the [Issues browser](checking-your-work.md) or a nets list) automatically re-shows the family it lands in, so nothing you place or navigate to ends up invisible.
+
 ## The copper tools
 
 Right of the layer selector: **Select**, **Place trace**, **Place zone**, **Place via**, and **Place component**.

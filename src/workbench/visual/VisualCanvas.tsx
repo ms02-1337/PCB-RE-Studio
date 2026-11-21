@@ -6,7 +6,7 @@ import { Show, on, createSignal, createEffect, onCleanup, onMount } from "solid-
 import { assetRead } from "../../bridge/project";
 import { prepareImage, type ImagePyramid } from "../../bridge/imageTiles";
 import { createImageTileCache, needsImageTiles, planImageTiles, type SourceTile, type Tile } from "./imageTiles";
-import { hitVisualImage, type VisualImage, type VisualPcb } from "./model";
+import { hitVisualImage, type VisualImage, type VisualPcb, type OverlayKind, type OverlayVisibility } from "./model";
 import { padPoint, footprintBounds } from "../electrical/domain";
 import type { PlacementStore } from "../placement/store";
 import type { Point } from "../placement/projectDoc";
@@ -91,6 +91,9 @@ export function VisualCanvas(props: {
   cropAlignment?: CropAlignment;
   /** View-only whole-canvas mirrors (never written to the document). */
   cancelGeneration?: number;
+  /** View-only overlay visibility (components/traces/vias/zones); absent =
+   * everything visible. Filters rendering-side queries and selection. */
+  overlay?: OverlayVisibility;
   /** Repeated explicit card selections also advance Align's image-selection step. */
   selectionGeneration?: number;
   flipX: boolean;
@@ -251,17 +254,22 @@ export function VisualCanvas(props: {
   // (transform-aware crop containment and the union world AABB).
   const toSource = (image: VisualImage, x: number, y: number): Point =>
     worldToSource(displayed(image), { x, y });
+  const kindVisible = (kind: OverlayKind) => props.overlay?.isVisible(kind) ?? true;
   const visibleCopper = () => {
     const pcb = props.store.visual.activePcb();
     const layer = props.copper?.layer();
     return {
-      traces: (pcb?.traces ?? []).filter(
-        (trace) => !layer || trace.layerId === layer,
-      ),
-      zones: (pcb?.zones ?? []).filter(
-        (zone) => !layer || zone.layerId === layer,
-      ),
-      vias: pcb?.vias ?? [],
+      traces: kindVisible("traces")
+        ? (pcb?.traces ?? []).filter(
+            (trace) => !layer || trace.layerId === layer,
+          )
+        : [],
+      zones: kindVisible("zones")
+        ? (pcb?.zones ?? []).filter(
+            (zone) => !layer || zone.layerId === layer,
+          )
+        : [],
+      vias: kindVisible("vias") ? pcb?.vias ?? [] : [],
     };
   };
   const hasVisibleCopper = () => {
@@ -916,6 +924,34 @@ export function VisualCanvas(props: {
     publishImageReadiness();
     redraw();
   });
+  // Hiding an overlay family also drops its members from live selections
+  // (Board Mapping's toggle precedent): fully hidden elements cannot be
+  // nudged, deleted or dragged through a stale selection.
+  createEffect(() => {
+    void props.overlay?.isVisible("components");
+    void props.overlay?.isVisible("traces");
+    void props.overlay?.isVisible("vias");
+    void props.overlay?.isVisible("zones");
+    const pcb = props.store.visual.activePcb();
+    if (
+      !kindVisible("components") &&
+      (selectedComponents.size || props.components?.selected?.())
+    ) {
+      selectedComponents.clear();
+      props.components?.setSelected?.("");
+    }
+    const hiddenCopper = (id: string) =>
+      pcb?.traces?.some((t) => t.id === id)
+        ? !kindVisible("traces")
+        : pcb?.vias?.some((v) => v.id === id)
+          ? !kindVisible("vias")
+          : pcb?.zones?.some((z) => z.id === id)
+            ? !kindVisible("zones")
+            : false;
+    const selectedId = props.copper?.selected?.();
+    if (selectedId && hiddenCopper(selectedId)) props.copper?.setSelected?.(null);
+    for (const id of selectedCopper) if (hiddenCopper(id)) selectedCopper.delete(id);
+  });
   // Tool activation captures the reference for Align and the moving target
   // for other tools. Explicit selection below supplies Align's second photo.
   createEffect(on(() => props.tool, (tool) => {
@@ -1390,93 +1426,98 @@ export function VisualCanvas(props: {
                 }
               }
 
-              // 2. Components
-              for (const c of pcb?.components ?? []) {
-                if (
-                  !layer ||
-                  c.layerId === layer ||
-                  c.definition.footprint.pads.some((p) => p.plated && p.drill)
-                ) {
+              // 2. Components (hidden components are not box-selectable)
+              if (kindVisible("components")) {
+                for (const c of pcb?.components ?? []) {
                   if (
-                    c.x >= minX &&
-                    c.x <= maxX &&
-                    c.y >= minY &&
-                    c.y <= maxY
+                    !layer ||
+                    c.layerId === layer ||
+                    c.definition.footprint.pads.some((p) => p.plated && p.drill)
                   ) {
-                    selectedComponents.add(c.id);
-                  } else {
-                    const b = footprintBounds(c.definition.footprint);
-                    if (b) {
-                      const px = pcb?.pxPerMm ?? 1;
-                      const cMinX = c.x + b.minX * px;
-                      const cMaxX = c.x + b.maxX * px;
-                      const cMinY = c.y + b.minY * px;
-                      const cMaxY = c.y + b.maxY * px;
-                      if (
-                        cMinX <= maxX &&
-                        cMaxX >= minX &&
-                        cMinY <= maxY &&
-                        cMaxY >= minY
-                      ) {
-                        selectedComponents.add(c.id);
+                    if (
+                      c.x >= minX &&
+                      c.x <= maxX &&
+                      c.y >= minY &&
+                      c.y <= maxY
+                    ) {
+                      selectedComponents.add(c.id);
+                    } else {
+                      const b = footprintBounds(c.definition.footprint);
+                      if (b) {
+                        const px = pcb?.pxPerMm ?? 1;
+                        const cMinX = c.x + b.minX * px;
+                        const cMaxX = c.x + b.maxX * px;
+                        const cMinY = c.y + b.minY * px;
+                        const cMaxY = c.y + b.maxY * px;
+                        if (
+                          cMinX <= maxX &&
+                          cMaxX >= minX &&
+                          cMinY <= maxY &&
+                          cMaxY >= minY
+                        ) {
+                          selectedComponents.add(c.id);
+                        }
                       }
                     }
                   }
                 }
               }
 
-              // 3. Copper traces
-              for (const t of pcb?.traces ?? []) {
-                if (!layer || t.layerId === layer) {
-                  const xs = t.points.map((p) => p.x);
-                  const ys = t.points.map((p) => p.y);
-                  const tMinX = Math.min(...xs),
-                    tMaxX = Math.max(...xs);
-                  const tMinY = Math.min(...ys),
-                    tMaxY = Math.max(...ys);
-                  if (
-                    tMinX <= maxX &&
-                    tMaxX >= minX &&
-                    tMinY <= maxY &&
-                    tMaxY >= minY
-                  ) {
-                    selectedCopper.add(t.id);
+              // 3. Copper traces (hidden traces are not box-selectable)
+              if (kindVisible("traces"))
+                for (const t of pcb?.traces ?? []) {
+                  if (!layer || t.layerId === layer) {
+                    const xs = t.points.map((p) => p.x);
+                    const ys = t.points.map((p) => p.y);
+                    const tMinX = Math.min(...xs),
+                      tMaxX = Math.max(...xs);
+                    const tMinY = Math.min(...ys),
+                      tMaxY = Math.max(...ys);
+                    if (
+                      tMinX <= maxX &&
+                      tMaxX >= minX &&
+                      tMinY <= maxY &&
+                      tMaxY >= minY
+                    ) {
+                      selectedCopper.add(t.id);
+                    }
                   }
                 }
-              }
 
-              // 4. Copper vias
-              for (const v of pcb?.vias ?? []) {
-                const r = (v.diameter || 0) / 2;
-                if (
-                  v.x + r >= minX &&
-                  v.x - r <= maxX &&
-                  v.y + r >= minY &&
-                  v.y - r <= maxY
-                ) {
-                  selectedCopper.add(v.id);
-                }
-              }
-
-              // 5. Copper zones
-              for (const z of pcb?.zones ?? []) {
-                if (!layer || z.layerId === layer) {
-                  const xs = z.points.map((p) => p.x);
-                  const ys = z.points.map((p) => p.y);
-                  const zMinX = Math.min(...xs),
-                    zMaxX = Math.max(...xs);
-                  const zMinY = Math.min(...ys),
-                    zMaxY = Math.max(...ys);
+              // 4. Copper vias (hidden vias are not box-selectable)
+              if (kindVisible("vias"))
+                for (const v of pcb?.vias ?? []) {
+                  const r = (v.diameter || 0) / 2;
                   if (
-                    zMinX <= maxX &&
-                    zMaxX >= minX &&
-                    zMinY <= maxY &&
-                    zMaxY >= minY
+                    v.x + r >= minX &&
+                    v.x - r <= maxX &&
+                    v.y + r >= minY &&
+                    v.y - r <= maxY
                   ) {
-                    selectedCopper.add(z.id);
+                    selectedCopper.add(v.id);
                   }
                 }
-              }
+
+              // 5. Copper zones (hidden zones are not box-selectable)
+              if (kindVisible("zones"))
+                for (const z of pcb?.zones ?? []) {
+                  if (!layer || z.layerId === layer) {
+                    const xs = z.points.map((p) => p.x);
+                    const ys = z.points.map((p) => p.y);
+                    const zMinX = Math.min(...xs),
+                      zMaxX = Math.max(...xs);
+                    const zMinY = Math.min(...ys),
+                      zMaxY = Math.max(...ys);
+                    if (
+                      zMinX <= maxX &&
+                      zMaxX >= minX &&
+                      zMinY <= maxY &&
+                      zMaxY >= minY
+                    ) {
+                      selectedCopper.add(z.id);
+                    }
+                  }
+                }
 
               if (selectedImages.size === 1) {
                 props.select(selectedImages.values().next().value ?? null);
