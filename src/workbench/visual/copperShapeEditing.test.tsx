@@ -69,6 +69,26 @@ it.each([0.5, 2, 4])("draws a dashed line with white border and black casing whe
   expect(strokes[casing + 1].strokeStyle).toBe("#ffffff");
   expect((strokes[casing].lineWidth - strokes[casing + 1].lineWidth) * scale / 2).toBeCloseTo(1, 8);
 });
+it("does not close the polygon when drafting the first zone segment with 1 placed point", () => {
+  fireEvent.click(screen.getByRole("button", { name: "Place zone" }));
+  const a = { x: 10, y: 20 }, b = { x: 73, y: 49 };
+  editor.down(a, 1, true, 0); editor.move(b, 1, true);
+  const { ctx, strokes } = recording(); editor.draw(ctx, 1);
+  expect(strokes).toContainEqual(expect.objectContaining({
+    globalAlpha: 1,
+    strokeStyle: "#000000",
+    lineWidth: 3.5,
+    dash: [6, 6],
+    points: [a, b],
+  }));
+  expect(strokes).toContainEqual(expect.objectContaining({
+    globalAlpha: 1,
+    strokeStyle: "#ffffff",
+    lineWidth: 1.5,
+    dash: [6, 6],
+    points: [a, b],
+  }));
+});
 it("shows every trace vertex above the thick line, following its live draft with one undo entry", () => {
   const vertices = [{ x: 0, y: 0 }, { x: 100, y: 40 }, { x: 200, y: 0 }];
   copper({ traces: [{ id: "t", layerId: layer(), width: 30, points: vertices }] }); editor.setSelected("t");

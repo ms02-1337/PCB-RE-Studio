@@ -92,11 +92,15 @@ export function drawZoneDraft(
   ctx.lineCap = "round";
   ctx.beginPath();
   polygon.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
-  ctx.closePath();
-  ctx.fillStyle = "#ffcd11";
-  ctx.globalAlpha = 0.22;
-  ctx.fill();
-  ctx.globalAlpha = 1;
+  // Only close and fill when there are at least 3 vertices (a real polygon).
+  // Closing a 2-point line doubles back on itself, causing dashed-line interference.
+  if (polygon.length >= 3) {
+    ctx.closePath();
+    ctx.fillStyle = "#ffcd11";
+    ctx.globalAlpha = 0.22;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+  }
   ctx.setLineDash([6 / scale, 6 / scale]);
   // Identical dash phase and geometry keep a 1 CSS-px black edge around white.
   ctx.strokeStyle = "#000000";
