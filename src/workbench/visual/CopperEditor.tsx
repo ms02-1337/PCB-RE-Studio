@@ -307,8 +307,16 @@ export function createCopperEditor(
     choices: { id: string; name: string }[],
     confirm: (id: string, name: string) => void,
     cancel?: () => void,
+    initialChoice?: string,
   ) {
-    setChoice(choices[0]?.id ?? "");
+    const isJoin = title.startsWith("Join");
+    setChoice(
+      initialChoice !== undefined
+        ? initialChoice
+        : isJoin
+          ? (choices[0]?.id ?? "")
+          : (placementNet() || ""),
+    );
     setNetName("");
     setModal({ title, choices, confirm, cancel });
   }
@@ -339,6 +347,7 @@ export function createCopperEditor(
         setSelected(null);
         setMode("select");
       },
+      placementNet() || "",
     );
   }
   function finish() {
@@ -1326,9 +1335,10 @@ export function createCopperEditor(
           restore?.focus();
         };
         const isJoin = state.title.startsWith("Join");
-        const executeJoin = (targetNetId: string, customName: string) => {
+        const executeConfirm = (targetNetId: string, customName: string) => {
           const trimmed = customName.trim();
           if (
+            isJoin &&
             trimmed &&
             pcb()?.nets?.some(
               (n) =>
@@ -1402,6 +1412,7 @@ export function createCopperEditor(
                         <label class="ve-value-field">
                           <span class="ve-join-label-text">Net</span>
                           <select
+                            aria-label="Net"
                             value={choice()}
                             onChange={(e) => setChoice(e.currentTarget.value)}
                           >
@@ -1414,8 +1425,15 @@ export function createCopperEditor(
                         <label class="ve-value-field" style={{ "margin-top": "14px" }}>
                           <span class="ve-join-label-text">New name (optional)</span>
                           <input
+                            aria-label="New name (optional)"
                             value={netName()}
                             onInput={(e) => setNetName(e.currentTarget.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") {
+                                e.preventDefault();
+                                executeConfirm(choice(), netName());
+                              }
+                            }}
                           />
                         </label>
                       </>
@@ -1435,7 +1453,7 @@ export function createCopperEditor(
                             <button
                               type="button"
                               class="ve-join-net-btn"
-                              onClick={() => executeJoin(net.id, "")}
+                              onClick={() => executeConfirm(net.id, "")}
                             >
                               <span class="ve-join-btn-arrow">
                                 {others} → {net.name}
@@ -1463,7 +1481,7 @@ export function createCopperEditor(
                           onKeyDown={(e) => {
                             if (e.key === "Enter") {
                               e.preventDefault();
-                              executeJoin(choice() || state.choices[0]?.id, netName());
+                              executeConfirm(choice() || state.choices[0]?.id, netName());
                             }
                           }}
                         />
@@ -1472,7 +1490,7 @@ export function createCopperEditor(
                           class="ve-join-custom-btn"
                           disabled={!netName().trim()}
                           onClick={() => {
-                            executeJoin(choice() || state.choices[0]?.id, netName());
+                            executeConfirm(choice() || state.choices[0]?.id, netName());
                           }}
                         >
                           {state.choices.length === 2
@@ -1494,7 +1512,7 @@ export function createCopperEditor(
                     class="ve-value-confirm"
                     disabled={isJoin && !choice() && !state.choices[0]?.id}
                     onClick={() => {
-                      executeJoin(choice() || state.choices[0]?.id, netName());
+                      executeConfirm(isJoin ? (choice() || state.choices[0]?.id) : choice(), netName());
                     }}
                   >
                     Confirm

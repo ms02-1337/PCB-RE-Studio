@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@solidjs/testing-library";
+import { render, screen, fireEvent, cleanup, within } from "@solidjs/testing-library";
 import { createPlacementStore } from "../placement/store";
 import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
 import { createCopperEditor, type CopperEditor } from "./CopperEditor";
@@ -159,6 +159,56 @@ it("destroys a zone whose net prompt is cancelled", () => {
   expect(store.visual.activePcb()!.nets).toHaveLength(1);
   // Cancelling the prompt also returns the copper mode to Select.
   expect(editor.mode()).toBe("select");
+});
+it("reuses an existing net for a zone typed with different letter case", () => {
+  trace({ x: 0, y: 0 }, { x: 100, y: 0 }); // auto-creates "NET1"
+  fireEvent.click(screen.getByRole("button", { name: "Place zone" }));
+  editor.down({ x: -20, y: -20 }, 1, false, 0);
+  editor.down({ x: 120, y: -20 }, 1, false, 0);
+  editor.down({ x: 120, y: 120 }, 1, false, 0);
+  editor.finish();
+  // "net1" must land on the existing NET1 (NetSelector semantics) instead of
+  // forking a duplicate net that differs only by case.
+  fireEvent.input(screen.getByLabelText("New name (optional)"), {
+    target: { value: "net1" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  const pcb = store.visual.activePcb()!;
+  expect(pcb.nets).toHaveLength(1);
+  expect(pcb.nets![0].name).toBe("NET1");
+  expect(pcb.zones![0].netId).toBe(pcb.nets![0].id);
+});
+it("commits an unassigned zone when Unassigned is confirmed in the net prompt", () => {
+  trace({ x: 0, y: 0 }, { x: 100, y: 0 }); // auto-creates "NET1"
+  fireEvent.click(screen.getByRole("button", { name: "Place zone" }));
+  editor.down({ x: -20, y: -20 }, 1, false, 0);
+  editor.down({ x: 120, y: -20 }, 1, false, 0);
+  editor.down({ x: 120, y: 120 }, 1, false, 0);
+  editor.finish();
+  const dialog = screen.getByRole("dialog", { name: "Zone net" });
+  // Select "Unassigned" from the dropdown in the modal dialog
+  fireEvent.change(within(dialog).getByRole("combobox", { name: "Net" }), {
+    target: { value: "" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  const pcb = store.visual.activePcb()!;
+  expect(pcb.zones).toHaveLength(1);
+  expect(pcb.zones![0].netId).toBeUndefined();
+});
+it("defaults to Unassigned in the net prompt when no placement net was active", () => {
+  trace({ x: 0, y: 0 }, { x: 100, y: 0 }); // auto-creates "NET1"
+  fireEvent.click(screen.getByRole("button", { name: "Place zone" }));
+  editor.down({ x: -20, y: -20 }, 1, false, 0);
+  editor.down({ x: 120, y: -20 }, 1, false, 0);
+  editor.down({ x: 120, y: 120 }, 1, false, 0);
+  editor.finish();
+  const dialog = screen.getByRole("dialog", { name: "Zone net" });
+  const select = within(dialog).getByRole("combobox", { name: "Net" }) as HTMLSelectElement;
+  expect(select.value).toBe("");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
+  const pcb = store.visual.activePcb()!;
+  expect(pcb.zones).toHaveLength(1);
+  expect(pcb.zones![0].netId).toBeUndefined();
 });
 it("does not commit stale copper drags after a PCB change", () => {
   trace({ x: 0, y: 0 }, { x: 100, y: 0 });
