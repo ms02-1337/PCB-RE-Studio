@@ -150,7 +150,7 @@ Two different flips exist, and it helps to keep them apart:
 The gear button at the right end of the toolbar opens the settings for the active PCB:
 
 - **Copper layer count** — changing it preserves the outer layers' assignments; removing inner layers that hold photos or copper asks for confirmation first.
-- **Copper placement defaults** — the starting trace width, via diameter and drill, and whether routing prefers 45° angles. See [Drawing copper and assigning nets](copper-and-nets-drawing.md).
+- **Copper placement defaults** — the starting trace width, via diameter and drill. Traces can be drawn at any angle. See [Drawing copper and assigning nets](copper-and-nets-drawing.md).
 
 ---
 

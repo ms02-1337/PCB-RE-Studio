@@ -56,7 +56,6 @@ export function createCopperEditor(
     [diameter, setDiameter] = createSignal(initialDefaults.viaDiameterMm),
     [drill, setDrill] = createSignal(initialDefaults.viaDrillMm);
   const [placementNet, setPlacementNet] = createSignal("");
-  const [angle, setAngle] = createSignal(initialDefaults.route45);
   const [message, setMessage] = createSignal("");
   const [modal, setModal] = createSignal<{
     title: string;
@@ -440,15 +439,6 @@ export function createCopperEditor(
       mode() === "zone"
         ? { point: p, hit: false, anchor: undefined }
         : snap(p, scale, shift);
-    if (angle() && points.length && mode() === "trace" && !s.hit) {
-      const a = points.at(-1)!,
-        ray =
-          (Math.round(Math.atan2(p.y - a.y, p.x - a.x) / (Math.PI / 4)) *
-            Math.PI) /
-          4;
-      const d = (p.x - a.x) * Math.cos(ray) + (p.y - a.y) * Math.sin(ray);
-      s.point = { x: a.x + d * Math.cos(ray), y: a.y + d * Math.sin(ray) };
-    }
     draftEndPad = s.anchor;
     cursor = s.point;
     if (mode() === "via") {
@@ -511,20 +501,6 @@ export function createCopperEditor(
     }
     cursor = snap(p, scale, shift).point;
     if (mode() === "zone") cursor = p;
-    if (
-      angle() &&
-      points.length &&
-      mode() === "trace" &&
-      !snap(p, scale, shift).hit
-    ) {
-      const a = points.at(-1)!,
-        r =
-          (Math.round(Math.atan2(p.y - a.y, p.x - a.x) / (Math.PI / 4)) *
-            Math.PI) /
-          4,
-        d = (p.x - a.x) * Math.cos(r) + (p.y - a.y) * Math.sin(r);
-      cursor = { x: a.x + d * Math.cos(r), y: a.y + d * Math.sin(r) };
-    }
     changed();
   }
   function up(p: Point, scale = 1, shift = false) {
@@ -917,14 +893,6 @@ export function createCopperEditor(
                   if (Number.isFinite(v) && v > 0) setWidth(v);
                 }}
               />
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                checked={angle()}
-                onChange={(e) => setAngle(e.currentTarget.checked)}
-              />
-              45° routing
             </label>
             <label>
               Via diameter (mm)
@@ -1328,7 +1296,6 @@ export function createCopperEditor(
     setWidth(defaults.traceWidthMm);
     setDiameter(defaults.viaDiameterMm);
     setDrill(defaults.viaDrillMm);
-    setAngle(defaults.route45);
   }
   return {
     layer,

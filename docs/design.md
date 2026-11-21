@@ -1,5 +1,7 @@
 # Workbench design contract
 
+Visual Editor traces use free angles in both the live preview and placed segments. Angle-restriction controls and their saved local preference are retired; older route45 settings are ignored. Pad/via/trace snapping and its Shift bypass remain available. Copper settings retain trace width and via diameter/drill defaults.
+
 Visual Editor image-card Horizontal/Vertical flips wait until the photograph has rendered and its current decoding/tile work has settled. A rendered JPEG preview can be flipped while full detail prepares in the background; replacement detail temporarily revokes readiness until its new pixels have rendered. Controls update automatically without zooming, explain loading through their tooltip, and restore their checked state when an early change or warning is rejected. Hidden/transparent photos can be flipped without rendering. Source assets and undo semantics remain unchanged.
 
 Opening a project fits each canvas's content on its first usable layout: Visual Editor frames visible photographs/copper, including large images before decoding finishes, and Board Mapping frames the whole scene. Hidden panels wait for a nonzero viewport. Later decoding and ordinary resizing preserve the user's camera; returning to a visited PCB or mapping tab restores its session view. Opening a project again starts a fresh view session. Explicit navigation to an element takes precedence over the initial fit.

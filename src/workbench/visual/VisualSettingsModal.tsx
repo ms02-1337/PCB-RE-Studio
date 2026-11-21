@@ -61,12 +61,6 @@ export function VisualSettingsModal(props: {
     saveCopperDefaults(next);
     props.onCopperDefaults?.(next);
   };
-  const setRoute45 = (checked: boolean) => {
-    const next = { ...copperDefaults(), route45: checked };
-    setCopperDefaults(next);
-    saveCopperDefaults(next);
-    props.onCopperDefaults?.(next);
-  };
   return (
     <div
       class="overlay overlay--center"
@@ -272,14 +266,6 @@ export function VisualSettingsModal(props: {
                 step="0.05"
                 value={copperDefaults().viaDrillMm}
                 onChange={(event) => setDimension(event, "viaDrillMm")}
-              />
-            </label>
-            <label>
-              45° routing by default
-              <input
-                type="checkbox"
-                checked={copperDefaults().route45}
-                onChange={(event) => setRoute45(event.currentTarget.checked)}
               />
             </label>
           </div>

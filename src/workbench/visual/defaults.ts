@@ -11,8 +11,6 @@ export interface CopperDefaults {
   viaDiameterMm: number;
   /** Via drill in mm (strictly smaller than the diameter). */
   viaDrillMm: number;
-  /** 45° routing on by default. */
-  route45: boolean;
 }
 
 export const COPPER_DEFAULTS_STORAGE_KEY = "pcb-re-studio.copper-defaults";
@@ -24,7 +22,6 @@ export const DEFAULT_COPPER_DEFAULTS: CopperDefaults = {
   traceWidthMm: 0.5,
   viaDiameterMm: 1,
   viaDrillMm: 0.5,
-  route45: false,
 };
 
 function dimension(value: unknown, fallback: number): number {
@@ -36,7 +33,8 @@ function dimension(value: unknown, fallback: number): number {
     : fallback;
 }
 
-/** Reads the stored defaults. Missing, corrupt, or wrongly shaped data falls
+/** Reads the stored defaults. The retired route45 preference is ignored.
+ * Missing, corrupt, or wrongly shaped data falls
  * back field-by-field; a drill that no longer fits inside the diameter
  * reverts both via fields. */
 export function loadCopperDefaults(): CopperDefaults {
@@ -60,7 +58,6 @@ export function loadCopperDefaults(): CopperDefaults {
     traceWidthMm?: unknown;
     viaDiameterMm?: unknown;
     viaDrillMm?: unknown;
-    route45?: unknown;
   };
   let viaDiameterMm = dimension(record.viaDiameterMm, DEFAULT_COPPER_DEFAULTS.viaDiameterMm);
   let viaDrillMm = dimension(record.viaDrillMm, DEFAULT_COPPER_DEFAULTS.viaDrillMm);
@@ -72,8 +69,6 @@ export function loadCopperDefaults(): CopperDefaults {
     traceWidthMm: dimension(record.traceWidthMm, DEFAULT_COPPER_DEFAULTS.traceWidthMm),
     viaDiameterMm,
     viaDrillMm,
-    route45:
-      typeof record.route45 === "boolean" ? record.route45 : DEFAULT_COPPER_DEFAULTS.route45,
   };
 }
 

@@ -18,7 +18,7 @@ Several photos may share a layer; selecting an image card whose layer differs fr
 
 Right of the layer selector: **Select**, **Place trace**, **Place zone**, **Place via**, and **Place component**.
 
-- **Place trace** — click to start, click corner points, and finish back at the start point (or with **Escape** to cancel). While drawing, a translucent dot showing the trace width follows the cursor.
+- **Place trace** — click to start and add corner points at any angle; segments are not restricted to horizontal, vertical or 45°. Nearby pads, vias and traces still snap for connections; hold **Shift** to place a point freely. Double-click or press **Enter** to finish, or **Escape** to cancel. While drawing, a translucent dot showing the trace width follows the cursor.
 - **Place via** — click to drop a through-via. A translucent ring preview follows the cursor until the click.
 - **Place zone** — click the outline points; the polygon fills while you draw. Finish to commit.
 - **Place component** — opens the component library; see [Components and KiCad libraries](components-and-libraries.md).

@@ -58,7 +58,7 @@ it("creates isolated copper with persisted net/color and undo", () => {
 });
 it("seeds the placement parameters from the stored defaults", () => {
   cleanup(); // drop the beforeEach editor so a fresh one reads storage
-  saveCopperDefaults({ traceWidthMm: 0.25, viaDiameterMm: 1.2, viaDrillMm: 0.4, route45: true });
+  saveCopperDefaults({ traceWidthMm: 0.25, viaDiameterMm: 1.2, viaDrillMm: 0.4 });
   render(() => {
     editor = createCopperEditor(
       store,
@@ -79,7 +79,7 @@ it("seeds the placement parameters from the stored defaults", () => {
   expect((screen.getByRole("spinbutton", { name: "Width (mm)" }) as HTMLInputElement).value).toBe("0.25");
 });
 it("applies new defaults mid-session to subsequent placements", () => {
-  editor.applyDefaults({ traceWidthMm: 0.2, viaDiameterMm: 1.5, viaDrillMm: 0.7, route45: false });
+  editor.applyDefaults({ traceWidthMm: 0.2, viaDiameterMm: 1.5, viaDrillMm: 0.7 });
   trace({ x: 0, y: 0 }, { x: 100, y: 0 });
   expect(store.visual.activePcb()!.traces![0].width).toBe(2);
 });

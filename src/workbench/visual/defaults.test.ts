@@ -13,12 +13,11 @@ it("returns the built-in defaults when nothing is stored", () => {
 });
 
 it("round-trips saved defaults", () => {
-  saveCopperDefaults({ traceWidthMm: 0.8, viaDiameterMm: 1.6, viaDrillMm: 0.6, route45: true });
+  saveCopperDefaults({ traceWidthMm: 0.8, viaDiameterMm: 1.6, viaDrillMm: 0.6 });
   expect(loadCopperDefaults()).toEqual({
     traceWidthMm: 0.8,
     viaDiameterMm: 1.6,
     viaDrillMm: 0.6,
-    route45: true,
   });
 });
 
@@ -44,7 +43,6 @@ it("rejects out-of-range dimensions", () => {
     ...DEFAULT_COPPER_DEFAULTS,
     viaDiameterMm: 2,
     viaDrillMm: 0.4,
-    route45: true,
   });
 });
 
@@ -54,4 +52,8 @@ it("reverts the via pair when the drill no longer fits the diameter", () => {
     JSON.stringify({ traceWidthMm: 0.3, viaDiameterMm: 0.5, viaDrillMm: 0.8, route45: false }),
   );
   expect(loadCopperDefaults()).toEqual({ ...DEFAULT_COPPER_DEFAULTS, traceWidthMm: 0.3 });
+});
+it("ignores the retired angle constraint in existing local preferences", () => {
+  localStorage.setItem(COPPER_DEFAULTS_STORAGE_KEY, JSON.stringify({ traceWidthMm: 0.8, viaDiameterMm: 1.6, viaDrillMm: 0.6, route45: true }));
+  expect(loadCopperDefaults()).toEqual({ traceWidthMm: 0.8, viaDiameterMm: 1.6, viaDrillMm: 0.6 });
 });
