@@ -132,6 +132,32 @@ it("renders footprint and symbol library browser with col-name, centered col-sou
   expect(cells[3].classList.contains("col-actions")).toBe(true);
 });
 
+it("previews and selects a footprint or symbol when clicking its table row directly", async () => {
+  setup(undefined, null);
+  vi.spyOn(kicad, "footprint").mockResolvedValue({ ...definition.footprint, id: "footprint" });
+  vi.spyOn(kicad, "symbol").mockResolvedValue({ id: "symbol", name: "Library symbol", source: "", raw: "", reference: "J", diagnostics: [], units: [{ unit: 1, bodyStyle: 1, graphics: [], pins: [] }] });
+  fireEvent.click(screen.getByRole("button", { name: "Create new component" }));
+  const next = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
+  expect(next.disabled).toBe(true);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Use footprint" })).toBeTruthy());
+  const row = screen.getByRole("button", { name: "Use footprint" }).closest("tr")!;
+  expect(row.classList.contains("selected")).toBe(false);
+  const nameCell = within(row).getByText("footprint");
+  fireEvent.click(nameCell);
+  await waitFor(() => expect(next.disabled).toBe(false));
+  expect(row.classList.contains("selected")).toBe(true);
+  expect(kicad.footprint).toHaveBeenCalledWith("footprint");
+
+  fireEvent.click(next);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Use symbol" })).toBeTruthy());
+  const symbolRow = screen.getByRole("button", { name: "Use symbol" }).closest("tr")!;
+  expect(symbolRow.classList.contains("selected")).toBe(false);
+  const symbolNameCell = within(symbolRow).getByText("symbol");
+  fireEvent.click(symbolNameCell);
+  await waitFor(() => expect(symbolRow.classList.contains("selected")).toBe(true));
+  expect(kicad.symbol).toHaveBeenCalledWith("symbol");
+});
+
 it("renders saved components with Name, Footprint, Symbol, Actions and prevents deleting in-use components",async()=>{setup(undefined,null,(d)=>d.id==="d");fireEvent.click(screen.getByRole("button",{name:"Use saved component"}));await waitFor(()=>expect(screen.getByRole("button",{name:"Load"})).toBeTruthy());const table=screen.getByRole("table");expect(within(table).getAllByRole("columnheader").map(h=>h.textContent)).toEqual(["Name","Footprint","Symbol","Actions"]);const headers=within(table).getAllByRole("columnheader");expect(headers[0].classList.contains("col-name")).toBe(true);expect(headers[1].classList.contains("col-footprint")).toBe(true);expect(headers[2].classList.contains("col-symbol")).toBe(true);expect(headers[3].classList.contains("col-actions")).toBe(true);const row=screen.getByRole("button",{name:"Load"}).closest("tr")!;const cells=within(row).getAllByRole("cell");expect(cells[0].textContent).toBe("Connector");expect(cells[0].classList.contains("col-name")).toBe(true);expect(cells[1].textContent).toBe("Connector footprint");expect(cells[1].classList.contains("col-footprint")).toBe(true);expect(cells[2].textContent).toBe("Generic");expect(cells[2].classList.contains("col-symbol")).toBe(true);expect(cells[3].classList.contains("col-actions")).toBe(true);expect(within(cells[3]).getAllByRole("button")).toHaveLength(3);const deleteBtn=screen.getByRole("button",{name:"Delete Connector"}) as HTMLButtonElement;expect(deleteBtn.disabled).toBe(true);expect(deleteBtn.getAttribute("title")).toBe("Cannot delete: component is in use on the board");expect(screen.queryByRole("separator")).toBeNull();});
 it("resizes creation panels by keyboard and captured pointer, restores cancellation and retains ratio",async()=>{
  vi.stubGlobal("PointerEvent",class extends MouseEvent{pointerId:number;constructor(type:string,init:PointerEventInit){super(type,init);this.pointerId=init.pointerId??1;}});

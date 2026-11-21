@@ -782,6 +782,9 @@
 .component-manager th,.library-source-table th{position:sticky;top:0;background:var(--bg);z-index:1}
 .component-manager tbody tr:nth-child(even),.library-source-table tbody tr:nth-child(even){background:var(--surface)}
 .component-manager tr.selected{background:color-mix(in srgb,var(--accent,#ffcd11) 18%,transparent)}
+.component-manager .library-results tbody tr{cursor:pointer}
+.component-manager .library-results tbody tr:hover{background:var(--raised,#2a2a2a)}
+.component-manager .library-results tbody tr.selected:hover{background:color-mix(in srgb,var(--accent,#ffcd11) 26%,transparent)}
 .component-pagination{justify-content:flex-end;margin-top:8px}
 .component-import-status{margin:2px 0 0;font-size:12px;color:var(--accent,#ffcd11)}
 .library-local-note{font-size:12px;color:var(--text);opacity:.8}

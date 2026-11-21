@@ -105,18 +105,20 @@ export function ComponentManager(props: {
     setSuccess("");
     setDefinition((d) => (d ? { ...d, ...values } : d));
   };
+  let chooseId = 0;
   const choose = async (entry: LibraryEntry) => {
-    if (busy()) return;
+    const id = ++chooseId;
     setSuccess("");
     setBusy(true);
     if (entry.kind === "footprint") {
       const fp = await guard(() => kicad.footprint(entry.id));
+      if (id !== chooseId) return;
       if (fp && alive) {
         const d = definition();
         const next: ComponentDefinition = {
           ...d,
           id: d?.id ?? visualId(),
-          name: d?.name ?? fp.name,
+          name: (!d?.name || d.name === d.footprint.name) ? fp.name : d.name,
           partName: d?.partName ?? "",
           value: d?.value ?? "",
           referencePrefix: d?.referencePrefix ?? "U",
@@ -135,6 +137,7 @@ export function ComponentManager(props: {
       }
     } else {
       const symbol = await guard(() => kicad.symbol(entry.id));
+      if (id !== chooseId) return;
       if (symbol && alive)
         patch({
           symbol,
@@ -149,7 +152,9 @@ export function ComponentManager(props: {
               : definition()?.referencePrefix,
         });
     }
-    setBusy(false);
+    if (id === chooseId && alive) {
+      setBusy(false);
+    }
   };
   const importLibraryFiles = async () => {
     if (importing()) return;
@@ -267,7 +272,31 @@ export function ComponentManager(props: {
       </div>
       <div class="library-results" aria-busy={pending()}><Show when={!pending()} fallback={<div class="component-library-loading" role="status"><span class="component-library-spinner" aria-hidden="true" />Loading KiCad library</div>}>
         <table><thead><tr><th>Name</th><th class="col-source">Source</th><th class="col-pin-count">Pins</th><th class="col-actions">Actions</th></tr></thead><tbody>
-          <For each={rows()}>{entry => <tr classList={{selected: definition()?.footprint.id === entry.id || definition()?.symbol?.id === entry.id}}><td>{entry.name}</td><td class="col-source">{sources().find(source => source.id === entry.sourceId)?.name ?? entry.sourceId}</td><td class="col-pin-count">{entry.pinCount ?? "\u2014"}</td><td class="col-actions"><button disabled={busy()} onClick={() => void choose(entry)}>Use {panel.kind}</button></td></tr>}</For>
+          <For each={rows()}>{entry => {
+            const isSelected = () => definition()?.footprint.id === entry.id || definition()?.symbol?.id === entry.id;
+            return (
+              <tr
+                classList={{ selected: isSelected() }}
+                aria-selected={isSelected()}
+                onClick={() => void choose(entry)}
+              >
+                <td>{entry.name}</td>
+                <td class="col-source">{sources().find(source => source.id === entry.sourceId)?.name ?? entry.sourceId}</td>
+                <td class="col-pin-count">{entry.pinCount ?? "\u2014"}</td>
+                <td class="col-actions">
+                  <button
+                    disabled={busy()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void choose(entry);
+                    }}
+                  >
+                    Use {panel.kind}
+                  </button>
+                </td>
+              </tr>
+            );
+          }}</For>
         </tbody></table><Show when={!rows().length && !failure()}><p>No matching library entries.</p></Show>
       </Show></div>
       <Show when={failure()}><p role="alert">{failure()}</p></Show>
@@ -493,7 +522,36 @@ export function ComponentManager(props: {
               </div>
               <Show when={importStatus()}><p role="status" aria-label="Import result" class="component-import-status">{importStatus()}</p></Show>
               <div class="library-results" id="component-library-results" role="tabpanel" aria-label="Library results" aria-busy={loading() && kind() !== "saved"}><Show when={!loading() || kind() === "saved"} fallback={<div class="component-library-loading" role="status" aria-live="polite"><span class="component-library-spinner" aria-hidden="true" /><strong>Loading KiCad library</strong><span>Fetching {kind() === "symbol" ? "symbols" : "footprints"}...</span></div>}><table><thead><tr><th class="col-name">Name</th><Show when={kind() === "saved"} fallback={<><th class="col-source">Source</th><th class="col-pin-count">Pins</th></>}><th class="col-footprint">Footprint</th><th class="col-symbol">Symbol</th></Show><th class="col-actions">Actions</th></tr></thead><tbody>
-                <Show when={kind() === "saved"} fallback={<For each={entries()}>{entry => <tr classList={{ selected: definition()?.footprint.id === entry.id || definition()?.symbol?.id === entry.id }}><td class="col-name">{entry.name}</td><td class="col-source">{sources().find(s => s.id === entry.sourceId)?.name ?? entry.sourceId}</td><td class="col-pin-count" title={entry.pinCount === undefined ? "Rescan this library source to index pin counts." : "Distinct numbered electrical terminals"}>{entry.pinCount ?? "\u2014"}</td><td class="col-actions"><div class="component-row-actions"><button disabled={busy() || loading() || (entry.kind === "symbol" && !definition())} onClick={() => void choose(entry)}>Use {entry.kind}</button></div></td></tr>}</For>}>
+                <Show when={kind() === "saved"} fallback={<For each={entries()}>{entry => {
+                  const isSelected = () => definition()?.footprint.id === entry.id || definition()?.symbol?.id === entry.id;
+                  return (
+                    <tr
+                      classList={{ selected: isSelected() }}
+                      aria-selected={isSelected()}
+                      onClick={() => {
+                        if (loading() || (entry.kind === "symbol" && !definition())) return;
+                        void choose(entry);
+                      }}
+                    >
+                      <td class="col-name">{entry.name}</td>
+                      <td class="col-source">{sources().find(s => s.id === entry.sourceId)?.name ?? entry.sourceId}</td>
+                      <td class="col-pin-count" title={entry.pinCount === undefined ? "Rescan this library source to index pin counts." : "Distinct numbered electrical terminals"}>{entry.pinCount ?? "\u2014"}</td>
+                      <td class="col-actions">
+                        <div class="component-row-actions">
+                          <button
+                            disabled={busy() || loading() || (entry.kind === "symbol" && !definition())}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void choose(entry);
+                            }}
+                          >
+                            Use {entry.kind}
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                }}</For>}>
                   <For each={saved().filter(d => d.name.toLowerCase().includes(query().toLowerCase())).sort((a,b) => a.name.localeCompare(b.name))}>{d => {
                     const inUse = isComponentInUse(d);
                     return (
