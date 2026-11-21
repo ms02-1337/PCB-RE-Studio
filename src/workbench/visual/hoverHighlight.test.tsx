@@ -166,6 +166,52 @@ describe("copper element hover", () => {
     editor.draw(ctx, 1);
     expect(strokedWhite(calls)).toBe(false);
   });
+
+  it("paints a white circle with a center point over a via when in trace mode and suppresses grey placement circle", () => {
+    fireEvent.click(screen.getByRole("button", { name: "Place trace" }));
+    const via = store.visual.activePcb()!.vias![0]!;
+    editor.move({ x: 50, y: 50 }, 1, true);
+    const { ctx, calls } = recordingContext();
+    editor.draw(ctx, 1);
+    expect(strokedWhite(calls)).toBe(true);
+    expect(called(calls, "arc", via.x, via.y, via.diameter / 2, 0, Math.PI * 2)).toBe(true);
+    const pointRadius = Math.max(0.5, Math.min(2, (via.diameter / 2) * 0.3));
+    expect(called(calls, "arc", via.x, via.y, pointRadius, 0, Math.PI * 2)).toBe(true);
+    // Suppresses grey placement preview circle:
+    const greyPlacement = calls.some(
+      (call) =>
+        (call.method === "fillStyle" || call.method === "strokeStyle") &&
+        call.args[0] === "#a0a0a0" &&
+        calls.some((c) => c.method === "globalAlpha" && c.args[0] === 0.5),
+    );
+    expect(greyPlacement).toBe(false);
+  });
+
+  it("paints a white circle with a center point over a trace when in trace mode", () => {
+    fireEvent.click(screen.getByRole("button", { name: "Place trace" }));
+    const trace = store.visual.activePcb()!.traces![0]!;
+    editor.move({ x: 50, y: 0 }, 1, true);
+    const { ctx, calls } = recordingContext();
+    editor.draw(ctx, 1);
+    expect(strokedWhite(calls)).toBe(true);
+    const radius = Math.max(trace.width / 2 + 3, 6);
+    expect(called(calls, "arc", 50, 0, radius, 0, Math.PI * 2)).toBe(true);
+    const pointRadius = Math.max(0.5, Math.min(2, radius * 0.3));
+    expect(called(calls, "arc", 50, 0, pointRadius, 0, Math.PI * 2)).toBe(true);
+  });
+
+  it("paints the white reticle on top of an active draft trace when hovering a via", () => {
+    fireEvent.click(screen.getByRole("button", { name: "Place trace" }));
+    // Start drafting a trace from (200, 200)
+    editor.down({ x: 200, y: 200 }, 1, true, 0);
+    // Move to via at (50, 50)
+    const via = store.visual.activePcb()!.vias![0]!;
+    editor.move({ x: 50, y: 50 }, 1, true);
+    const { ctx, calls } = recordingContext();
+    editor.draw(ctx, 1);
+    expect(strokedWhite(calls)).toBe(true);
+    expect(called(calls, "arc", via.x, via.y, via.diameter / 2, 0, Math.PI * 2)).toBe(true);
+  });
 });
 
 describe("component pad hover", () => {
@@ -229,6 +275,17 @@ describe("component pad hover", () => {
     const { ctx, calls } = recordingContext();
     copper.draw(ctx, 1);
     // 2×2 pad → circumscribed circle radius √2 around the pad center.
+    expect(called(calls, "arc", 0, 0, Math.SQRT2, 0, Math.PI * 2)).toBe(true);
+    const pointRadius = Math.max(0.5, Math.min(2, Math.SQRT2 * 0.3));
+    expect(called(calls, "arc", 0, 0, pointRadius, 0, Math.PI * 2)).toBe(true);
+    expect(strokedWhite(calls)).toBe(true);
+  });
+
+  it("paints the white hover circle with center point over the hovered pad when in trace mode", () => {
+    fireEvent.click(screen.getByRole("button", { name: "Place trace" }));
+    copper.move({ x: 0, y: 0 }, 1, true);
+    const { ctx, calls } = recordingContext();
+    copper.draw(ctx, 1);
     expect(called(calls, "arc", 0, 0, Math.SQRT2, 0, Math.PI * 2)).toBe(true);
     const pointRadius = Math.max(0.5, Math.min(2, Math.SQRT2 * 0.3));
     expect(called(calls, "arc", 0, 0, pointRadius, 0, Math.PI * 2)).toBe(true);

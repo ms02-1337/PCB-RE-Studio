@@ -589,16 +589,52 @@ export function createCopperEditor(
       changed();
       return;
     }
-    if (mode() === "select") {
-      const net = hitNet(p, scale) ?? "";
-      if (net !== hoverNet()) {
-        setHoverNet(net);
+    if (mode() === "select" || mode() === "trace" || mode() === "via") {
+      if (mode() === "select") {
+        const net = hitNet(p, scale) ?? "";
+        if (net !== hoverNet()) {
+          setHoverNet(net);
+        }
+      } else if (hoverNet()) {
+        setHoverNet("");
       }
-      const hovered = hit(p, scale);
-      setHover(hovered ? { id: hovered.id, point: p } : null);
       const pad = hitPad(p, scale);
+      let hovered = hit(p, scale);
+      if (pad && hovered) {
+        const dPad = distance(p, pad.padCenter);
+        const target = hovered;
+        let dHover = Infinity;
+        if (!("points" in target)) {
+          dHover = distance(p, target);
+        } else if ("width" in target) {
+          dHover = Math.min(
+            ...target.points
+              .slice(1)
+              .map((q, i) => distance(p, project(p, target.points[i], q))),
+          );
+        } else {
+          dHover = inside(p, target.points)
+            ? 0
+            : Math.min(
+                ...target.points.map((q, i) =>
+                  distance(
+                    p,
+                    project(
+                      p,
+                      q,
+                      target.points[(i + 1) % target.points.length],
+                    ),
+                  ),
+                ),
+              );
+        }
+        if (dPad <= dHover) {
+          hovered = undefined;
+        }
+      }
+      setHover(hovered ? { id: hovered.id, point: p } : null);
       setHoverPad(
-        pad
+        pad && !hovered
           ? {
               componentId: pad.attachment.componentId,
               terminal: pad.attachment.terminal,
@@ -747,7 +783,9 @@ export function createCopperEditor(
           ctx.translate(cursor.x - drag.start.x, cursor.y - drag.start.y);
       }
       if (hl && e.netId !== hl && hover()?.id !== e.id) ctx.globalAlpha = 0.2;
-      const isSel = selected() === e.id || Boolean(selectedIds?.has(e.id));
+      const isSel =
+        mode() === "select" &&
+        (selected() === e.id || Boolean(selectedIds?.has(e.id)));
       const isHl = Boolean(hl && e.netId === hl);
       if (isHl && !isSel) {
         ctx.save();
@@ -818,47 +856,6 @@ export function createCopperEditor(
           ctx.stroke();
         }
       }
-      // Bright hover cue: a white circle with a point in the center —
-      // centered on a via, at the cursor's crossing point on a trace (never
-      // the whole track), and a white wash over a zone.
-      if (hover()?.id === e.id && !isSel) {
-        const at = hover()!.point;
-        if ("points" in e && "width" in e) {
-          // Circle with center point: project the cursor onto the nearest trace segment
-          // so the target sits on the track under the pointer.
-          const pts = previewPoints(e);
-          let best = { d: Infinity, x: at.x, y: at.y };
-          for (let i = 0; i < pts.length - 1; i++) {
-            const q = project(at, pts[i], pts[i + 1]);
-            const d = distance(at, q);
-            if (d < best.d) best = { d, x: q.x, y: q.y };
-          }
-          drawHoverReticle(
-            ctx,
-            best,
-            Math.max(Number(e.width) / 2 + 3 / scale, 6 / scale),
-            scale,
-          );
-        } else if ("points" in e) {
-          ctx.save();
-          ctx.beginPath();
-          previewPoints(e).forEach((moved, i) => {
-            if (i) ctx.lineTo(moved.x, moved.y);
-            else ctx.moveTo(moved.x, moved.y);
-          });
-          ctx.closePath();
-          ctx.fillStyle = "#ffffff";
-          ctx.globalAlpha = 0.4;
-          ctx.fill();
-          ctx.strokeStyle = "#ffffff";
-          ctx.globalAlpha = 0.9;
-          ctx.lineWidth = 1.5 / scale;
-          ctx.stroke();
-          ctx.restore();
-        } else {
-          drawHoverReticle(ctx, { x: e.x, y: e.y }, e.diameter / 2, scale);
-        }
-      }
       ctx.restore();
       const box = elementBox(e);
       if (isMoved && (offset?.dx || offset?.dy)) {
@@ -866,13 +863,6 @@ export function createCopperEditor(
         box.y += offset.dy;
       }
       if (e.locked) drawLock(ctx, scale, box);
-    }
-    // The hovered component pad gets the same white circle with a center point,
-    // drawn in world space from the spatial index's pad polygon. This pass runs
-    // after the footprint pass, so the circle sits on top of the pad.
-    const hovered = hoverPad();
-    if (hovered && kindVisible("components")) {
-      drawHoverReticle(ctx, hovered.center, hovered.radius, scale);
     }
     // Screen-sized rings stay readable at every zoom. Suppress stale draft positions.
     // The rings diagnose trace endpoints, so they vanish with hidden traces.
@@ -940,7 +930,9 @@ export function createCopperEditor(
       (mode() === "via" || mode() === "trace") &&
       cursor &&
       !drag &&
-      !modal()
+      !modal() &&
+      !hover() &&
+      !hoverPad()
     ) {
       // Transparent placement preview riding the cursor until the next click;
       // committed elements keep their real (net) colors.
@@ -966,6 +958,70 @@ export function createCopperEditor(
         }
         ctx.restore();
       }
+    }
+    // Bright hover cue: a white circle with a point in the center —
+    // centered on a via, at the cursor's crossing point on a trace (never
+    // the whole track), and a white wash over a zone.
+    // Drawn as a top-level overlay so it stays visible over committed elements and draft routing.
+    const h = hover();
+    if (h) {
+      const e = elements().find((item) => item.id === h.id);
+      const isSelected =
+        mode() === "select" &&
+        (selected() === e?.id || Boolean(selectedIds?.has(e?.id ?? "")));
+      if (e && !isSelected) {
+        ctx.save();
+        const isMoved = Boolean(offset?.ids.has(e.id));
+        if (isMoved && (offset?.dx || offset?.dy)) {
+          ctx.translate(offset.dx, offset.dy);
+        } else if (drag?.element.id === e.id && cursor) {
+          if (!("points" in e) || drag.vertex < 0)
+            ctx.translate(cursor.x - drag.start.x, cursor.y - drag.start.y);
+        }
+        const at = h.point;
+        if ("points" in e && "width" in e) {
+          // Circle with center point: project the cursor onto the nearest trace segment
+          // so the target sits on the track under the pointer.
+          const pts = previewPoints(e);
+          let best = { d: Infinity, x: at.x, y: at.y };
+          for (let i = 0; i < pts.length - 1; i++) {
+            const q = project(at, pts[i], pts[i + 1]);
+            const d = distance(at, q);
+            if (d < best.d) best = { d, x: q.x, y: q.y };
+          }
+          drawHoverReticle(
+            ctx,
+            best,
+            Math.max(Number(e.width) / 2 + 3 / scale, 6 / scale),
+            scale,
+          );
+        } else if ("points" in e) {
+          ctx.save();
+          ctx.beginPath();
+          previewPoints(e).forEach((moved, i) => {
+            if (i) ctx.lineTo(moved.x, moved.y);
+            else ctx.moveTo(moved.x, moved.y);
+          });
+          ctx.closePath();
+          ctx.fillStyle = "#ffffff";
+          ctx.globalAlpha = 0.4;
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.globalAlpha = 0.9;
+          ctx.lineWidth = 1.5 / scale;
+          ctx.stroke();
+          ctx.restore();
+        } else {
+          drawHoverReticle(ctx, { x: e.x, y: e.y }, e.diameter / 2, scale);
+        }
+        ctx.restore();
+      }
+    }
+    // The hovered component pad gets the same white circle with a center point,
+    // drawn in world space from the spatial index's pad polygon.
+    const hovered = hoverPad();
+    if (hovered && kindVisible("components")) {
+      drawHoverReticle(ctx, hovered.center, hovered.radius, scale);
     }
   }
   const Toolbar = () => (
