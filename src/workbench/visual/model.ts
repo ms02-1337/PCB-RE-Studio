@@ -3,6 +3,7 @@ import type {
   SchematicDocument,
 } from "../electrical/model";
 import type { AssetInfo, CropRect, Point } from "../placement/projectDoc";
+import { insideCropQuad } from "./cropBoundary";
 
 /** 2x2 linear part in canvas transform order: for ctx.transform(a, b, c, d, …)
  * a point maps x' = a·x + c·y (+ e), y' = b·x + d·y (+ f). */
@@ -46,6 +47,9 @@ export interface VisualImage {
    * parts are not rendered or hit-testable but stay in the document and
    * are recoverable by re-cropping wider (non-destructive, like Board.crop). */
   crop?: CropRect;
+  /** Optional exact crop boundary in original source pixels, four convex
+   * perimeter points. The crop rect encloses it and still defines the anchor. */
+  cropQuad?: Point[];
   /** Degrees clockwise about the crop-rect center; finite [0, 360); absent = 0. */
   rotation?: number;
   /** Per-axis display scale about the crop-rect center; invariant (0, 100]; absent = 1. */
@@ -211,6 +215,7 @@ export function hitVisualImage(
       );
     const p = toSource(image, x, y);
     const r = image.crop ?? { x: 0, y: 0, w: image.width, h: image.height };
-    return p.x >= r.x && p.y >= r.y && p.x <= r.x + r.w && p.y <= r.y + r.h;
+    return p.x >= r.x && p.y >= r.y && p.x <= r.x + r.w && p.y <= r.y + r.h &&
+      (!image.cropQuad || insideCropQuad(image.cropQuad, p));
   });
 }

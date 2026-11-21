@@ -375,6 +375,10 @@ pub struct VisualImage {
     /// Board.crop).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<CropRect>,
+    /// Exact convex crop boundary in original source pixels. The optional
+    /// source crop rectangle encloses it; absent preserves legacy rendering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop_quad: Option<[Point; 4]>,
     /// Degrees clockwise about the crop-rect center; finite `[0, 360)`;
     /// absent = 0.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -785,6 +789,36 @@ pub fn validate(doc: &ProjectDoc) -> ProjectResult<()> {
                     if !right_in_bounds || !bottom_in_bounds {
                         errors.push(format!(
                             "visual image {} crop extends beyond the image bounds",
+                            image.id
+                        ));
+                    }
+                }
+                if let Some(quad) = image.crop_quad {
+                    let crop = image.crop.unwrap_or(CropRect {
+                        x: 0,
+                        y: 0,
+                        w: image.width,
+                        h: image.height,
+                    });
+                    let within = quad.iter().all(|p| {
+                        p.x.is_finite()
+                            && p.y.is_finite()
+                            && p.x >= f64::from(crop.x)
+                            && p.y >= f64::from(crop.y)
+                            && p.x <= f64::from(crop.x) + f64::from(crop.w)
+                            && p.y <= f64::from(crop.y) + f64::from(crop.h)
+                    });
+                    let turns = std::array::from_fn::<_, 4, _>(|i| {
+                        let a = quad[i];
+                        let b = quad[(i + 1) % 4];
+                        let c = quad[(i + 2) % 4];
+                        (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+                    });
+                    if !within
+                        || !(turns.iter().all(|n| *n > 1e-9) || turns.iter().all(|n| *n < -1e-9))
+                    {
+                        errors.push(format!(
+                            "visual image {} cropQuad must be convex and inside its source crop",
                             image.id
                         ));
                     }
@@ -1202,6 +1236,7 @@ mod tests {
                         w: 80,
                         h: 160,
                     }),
+                    crop_quad: None,
                     rotation: Some(45.5),
                     scale_x: Some(1.25),
                     scale_y: Some(0.75),
@@ -1313,6 +1348,54 @@ mod tests {
         let restored: ProjectDoc = serde_json::from_str(&json).unwrap();
         assert_eq!(restored, doc);
         assert!(validate(&restored).is_ok());
+    }
+
+    #[test]
+    fn visual_crop_quad_round_trip_and_validation() {
+        let mut doc = visual_doc();
+        let quad = [
+            Point { x: 30.0, y: 25.0 },
+            Point { x: 85.0, y: 45.0 },
+            Point { x: 70.0, y: 170.0 },
+            Point { x: 15.0, y: 150.0 },
+        ];
+        doc.visual_editor.as_mut().unwrap().pcbs[0].images[0].crop_quad = Some(quad);
+        assert!(validate(&doc).is_ok());
+        let json = serde_json::to_string(&doc).unwrap();
+        assert!(json.contains("\"cropQuad\""));
+        let restored: ProjectDoc = serde_json::from_str(&json).unwrap();
+        assert_eq!(doc, restored);
+        for bad in [
+            [quad[0], quad[2], quad[1], quad[3]],
+            [Point { x: -1.0, y: 25.0 }, quad[1], quad[2], quad[3]],
+            [
+                Point {
+                    x: f64::NAN,
+                    y: 25.0,
+                },
+                quad[1],
+                quad[2],
+                quad[3],
+            ],
+            [quad[0], quad[0], quad[2], quad[3]],
+            [Point { x: 5.0, y: 25.0 }, quad[1], quad[2], quad[3]],
+        ] {
+            doc.visual_editor.as_mut().unwrap().pcbs[0].images[0].crop_quad = Some(bad);
+            assert!(validate(&doc)
+                .unwrap_err()
+                .detail
+                .unwrap()
+                .contains("cropQuad"));
+        }
+        doc.visual_editor.as_mut().unwrap().pcbs[0].images[0].crop_quad =
+            Some([quad[3], quad[2], quad[1], quad[0]]);
+        assert!(validate(&doc).is_ok());
+        let mut value = serde_json::to_value(&doc).unwrap();
+        value["visualEditor"]["pcbs"][0]["images"][0]["cropQuad"] =
+            serde_json::json!([{ "x": 20, "y": 20 }]);
+        assert!(serde_json::from_value::<ProjectDoc>(value).is_err());
+        doc.visual_editor.as_mut().unwrap().pcbs[0].images[0].crop_quad = None;
+        assert!(!serde_json::to_string(&doc).unwrap().contains("cropQuad"));
     }
 
     #[test]

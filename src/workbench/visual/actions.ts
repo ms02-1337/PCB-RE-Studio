@@ -1,11 +1,12 @@
 import { isInvertiblePerspective, mirrorVisualImages } from "./transform";
+import { validCropQuad } from "./cropBoundary";
 import type { Perspective3, VisualEditor, VisualImage, VisualPcb, Warp2 } from "./model";
 import {
   initialVisualEditor,
   makeVisualImage,
   newVisualPcb,
 } from "./model";
-import type { AssetInfo, CropRect, ProjectDoc } from "../placement/projectDoc";
+import type { AssetInfo, CropRect, Point, ProjectDoc } from "../placement/projectDoc";
 import { layerResizePlan, mergeNets } from "./copper";
 
 /** Transform-field patch: `null` deletes the field (reset to identity),
@@ -13,6 +14,7 @@ import { layerResizePlan, mergeNets } from "./copper";
  * before mutating. x/y are plain finite-position updates. */
 export interface VisualTransformPatch {
   crop?: CropRect | null;
+  cropQuad?: Point[] | null;
   rotation?: number | null;
   scaleX?: number | null;
   scaleY?: number | null;
@@ -298,6 +300,7 @@ export function createVisualActions(
           flipH,
           flipV,
           crop,
+          cropQuad,
           rotation,
           scaleX,
           scaleY,
@@ -306,6 +309,7 @@ export function createVisualActions(
           ...view
         } = patch;
         void crop;
+        void cropQuad;
         void rotation;
         void scaleX;
         void scaleY;
@@ -342,8 +346,16 @@ export function createVisualActions(
       editPcb((pcb) => {
         const image = pcb.images.find((entry) => entry.id === id);
         if (!image || image.locked) return;
+        // A crop boundary and its center compensation are one transaction.
+        if (patch.cropQuad && !validCropQuad(patch.cropQuad, image)) return;
         const crop =
           patch.crop !== undefined ? cleanCrop(image, patch.crop) : undefined;
+        const boundary = patch.cropQuad === undefined ? image.cropQuad : patch.cropQuad;
+        const rect = crop === undefined ? image.crop : crop;
+        if (boundary) {
+          if (crop === undefined && patch.crop !== undefined) return;
+          if (rect && boundary.some(p => p.x < rect.x || p.y < rect.y || p.x > rect.x + rect.w || p.y > rect.y + rect.h)) return;
+        }
         const rotation =
           patch.rotation !== undefined
             ? cleanRotation(patch.rotation)
@@ -360,6 +372,7 @@ export function createVisualActions(
             : undefined;
         if (
           crop === undefined &&
+          patch.cropQuad === undefined &&
           rotation === undefined &&
           scaleX === undefined &&
           scaleY === undefined &&
@@ -372,6 +385,10 @@ export function createVisualActions(
         if (crop !== undefined) {
           if (crop === null) delete image.crop;
           else image.crop = crop;
+        }
+        if (patch.cropQuad !== undefined) {
+          if (patch.cropQuad === null) delete image.cropQuad;
+          else image.cropQuad = patch.cropQuad.map(p => ({ ...p }));
         }
         if (rotation !== undefined) {
           if (rotation === null) delete image.rotation;

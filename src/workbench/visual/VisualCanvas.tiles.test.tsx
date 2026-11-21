@@ -4,6 +4,8 @@ import { createSignal } from "solid-js";
 import { createPlacementStore } from "../placement/store";
 import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
 import { VisualCanvas } from "./VisualCanvas";
+import { editorCropPatch, initialEditorFrame } from "./editorCrop";
+import { worldFootprint } from "./transform";
 const bridge = vi.hoisted(() => ({ prepare: vi.fn(), tile: vi.fn(), original: vi.fn() }));
 vi.mock("../../bridge/imageTiles", () => ({ prepareImage: bridge.prepare, readImageTile: bridge.tile, assetImageInfo: vi.fn(), assetExists: vi.fn(async () => true) }));
 vi.mock("../../bridge/project", async original => ({ ...await original<object>(), assetRead: bridge.original }));
@@ -12,7 +14,8 @@ const metadata = { width: 27168, height: 37408, tileSize: 512, levels: 8 };
 async function fixture() {
   bridge.prepare.mockReset().mockResolvedValue(metadata); bridge.tile.mockReset().mockResolvedValue(new ArrayBuffer(4)); bridge.original.mockReset();
   const draws = vi.fn(); const made: ImageBitmap[] = [];
-  const ctx = new Proxy({}, { get: (_, key) => key === "drawImage" ? draws : key === "measureText" ? () => ({ width: 20 }) : () => {}, set: () => true });
+  const ops: Array<{ key: PropertyKey; args: unknown[] }> = [];
+  const ctx = new Proxy({}, { get: (_, key) => key === "drawImage" ? draws : key === "measureText" ? () => ({ width: 20 }) : (...args: unknown[]) => { ops.push({ key, args }); }, set: () => true });
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as CanvasRenderingContext2D);
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ x: 0, y: 0, left: 0, top: 0, width: 800, height: 600, right: 800, bottom: 600, toJSON: () => ({}) });
   vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => window.setTimeout(() => cb(performance.now()), 0));
@@ -22,7 +25,7 @@ async function fixture() {
   const store = createPlacementStore({ openProject: async () => ({ doc, assets: {}, path: "C:\\tiles.pcbre" }) });
   store.configureAutosave({ enabled: false }); await store.openProject("C:\\tiles.pcbre");
   store.visual.addImage(store.visual.activePcb()!.id, { hash: "a".repeat(64), size: 485938630, name: "high.jpg" }, "High", metadata.width, metadata.height);
-  return { store, draws, made };
+  return { store, draws, made, ops };
 }
 it("paints bounded tiles in original source coordinates and releases them on teardown", async () => {
   const { store, draws, made } = await fixture();
@@ -43,5 +46,21 @@ it("cancels preparation when the visual workspace becomes inactive", async () =>
     render(() => <VisualCanvas store={store} selected={null} select={() => {}} active={active()} tool={null} opacityDraft={null} flipX={false} flipY={false} onToolEnd={() => {}} onPrompt={() => {}} />);
     expect(bridge.prepare).toHaveBeenCalledOnce(); const signal = bridge.prepare.mock.calls[0][2] as AbortSignal;
     expect(signal.aborted).toBe(false); setActive(false); expect(signal.aborted).toBe(true);
+  } finally { store.dispose(); }
+});
+it.each([false, true])("clips a gigapixel photograph without decoding its original (perspective=%s)", async perspective => {
+  const { store, draws, ops } = await fixture();
+  try {
+    const id = store.visual.activePcb()!.images[0].id;
+    store.visual.updateImageTransform(id, { rotation: 27, ...(perspective ? { perspective: { a: 1, b: 0, c: 0, d: 0, e: 1, f: 0, g: 0.000001, h: 0.000001 } } : {}) });
+    const image = store.visual.activePcb()!.images[0];
+    store.visual.updateImageTransform(id, editorCropPatch(image, initialEditorFrame(image))!);
+    const boundary = worldFootprint(store.visual.activePcb()!.images[0]);
+    render(() => <VisualCanvas store={store} selected={null} select={() => {}} active tool={null} opacityDraft={null} flipX={false} flipY={false} onToolEnd={() => {}} onPrompt={() => {}} />);
+    await waitFor(() => expect(draws).toHaveBeenCalled());
+    const at = ops.findIndex(op => op.key === "moveTo" && op.args[0] === boundary[0].x && op.args[1] === boundary[0].y);
+    expect(at).toBeGreaterThanOrEqual(0); expect(ops[at + 5].key).toBe("clip");
+    expect(bridge.original).not.toHaveBeenCalled(); expect(bridge.prepare).toHaveBeenCalledOnce();
+    expect(draws.mock.calls.every(args => args.length === 9 && args[3] <= 512 && args[4] <= 512)).toBe(true);
   } finally { store.dispose(); }
 });

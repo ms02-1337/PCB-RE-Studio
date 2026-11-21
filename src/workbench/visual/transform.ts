@@ -164,6 +164,7 @@ export function cropPatch(image: VisualImage, crop: CropRect): { crop: CropRect;
 
 /** The 4 crop-rect corners mapped to world space (render/hit footprint). */
 export function worldFootprint(image: VisualImage): Point[] {
+  if (image.cropQuad) return image.cropQuad.map(p => sourceToWorld(image, p));
   const r = visualCropRect(image);
   return [
     sourceToWorld(image, { x: r.x, y: r.y }),

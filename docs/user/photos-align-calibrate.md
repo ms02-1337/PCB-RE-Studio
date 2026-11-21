@@ -103,10 +103,13 @@ Things to know:
 ## Cropping a photo
 
 1. Select the photo and click **Crop**.
-2. Drag a rectangle **in the photograph's own axes** — it follows the photo's rotation, not the screen. The kept region is previewed glued to the photo; the outside dims.
-3. Confirm the crop. **Escape** cancels.
+2. Choose **Crop alignment** in the toolbar: **Image axes** follows the photograph's rotation; **Editor axes** keeps the cut horizontal and vertical in the editor, including after Rotate's two-point straightening. Changing axes resets the draft frame without changing the photograph.
+3. Drag the corner/edge handles to resize, drag inside to move the frame, or drag outside to replace it. The kept region is previewed and the outside dims. Editor axes starts with a rectangle fitted inside the current boundary and limits adjustments to original pixels, so its corners stay filled. To draw a new editor-axis rectangle, start inside the original photograph.
+4. Focus the canvas and press **Enter** to apply one undoable crop. **Escape** cancels.
 
 Cropping is non-destructive: the discarded pixels are remembered, and you can re-crop a wider region later to bring features back. Component markings that fall inside the kept area keep their positions exactly.
+
+An editor-axis crop reopens in Editor axes. Select Image axes to return to an image-aligned rectangular boundary. Both choices preserve the photograph's position, alignment, scale and original image data; widening the frame can recover pixels outside the previous crop.
 
 <!-- TODO(capture): the crop rectangle being dragged in the photo's rotated axes — outside dimmed, kept region glued. -->
 

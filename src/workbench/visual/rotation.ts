@@ -38,5 +38,5 @@ export function applyRotationPatch(image: VisualImage, patch: RotationPatch): Vi
 export function rotationPose(image: VisualImage): string {
   return JSON.stringify([image.id, image.assetHash, image.width, image.height, image.x, image.y,
     image.crop ?? null, image.rotation ?? 0, image.flipH, image.flipV, image.scaleX ?? 1,
-    image.scaleY ?? 1, image.warp ?? null, image.perspective ?? null]);
+    image.scaleY ?? 1, image.warp ?? null, image.perspective ?? null, image.cropQuad ?? null]);
 }

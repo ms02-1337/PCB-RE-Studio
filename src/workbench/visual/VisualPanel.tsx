@@ -16,6 +16,7 @@ import { TabScroller } from "../TabScroller";
 import { ContextMenu } from "../placement/ContextMenu";
 import { layerLabel } from "./model";
 import type { VisualToolId } from "./toolController";
+import type { CropAlignment } from "./editorCrop";
 import { VisualSettingsModal } from "./VisualSettingsModal";
 import { ValuePromptModal } from "./ValuePromptModal";
 import { StraightenModal } from "./StraightenModal";
@@ -75,6 +76,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
   const [readyImages, setReadyImages] = createSignal<ReadonlySet<string>>(new Set());
   const [selectionGeneration, setSelectionGeneration] = createSignal(0);
   const [activeTool, setActiveTool] = createSignal<VisualToolId | null>(null);
+  const [cropAlignment, setCropAlignment] = createSignal<CropAlignment>("image");
   /** Align/Rotate progress reported by the canvas controller: {placed, total}
    * while placing reference points, null otherwise. Gates the discard confirmation
    * so reflexive clicks cannot silently erase placed points. */
@@ -222,6 +224,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           return;
       }
     }
+    if (id === "crop" && image.cropQuad) setCropAlignment("editor");
     setActiveTool(id);
   };
   const [cancelGeneration, setCancelGeneration] = createSignal(0);
@@ -518,6 +521,15 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
             </button>
           )}
         </For>
+        <Show when={activeTool() === "crop"}>
+          <label>
+            Crop alignment
+            <select aria-label="Crop alignment" title="Editor axes keeps crop edges horizontal and vertical. Changing axes resets the draft frame." value={cropAlignment()} onChange={event => setCropAlignment(event.currentTarget.value as CropAlignment)}>
+              <option value="image">Image axes</option>
+              <option value="editor">Editor axes</option>
+            </select>
+          </label>
+        </Show>
         <span class="ve-tool-separator" aria-hidden="true" />
         <button
           aria-label="Flip view horizontally"
@@ -920,6 +932,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           active={props.active}
           opacityDraft={opacityDraft()}
           tool={activeTool()}
+          cropAlignment={cropAlignment()}
           flipX={flipX()}
           flipY={flipY()}
           focusBox={focusBox}

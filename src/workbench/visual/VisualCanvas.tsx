@@ -1,6 +1,7 @@
 import type { createComponentEditor } from "../electrical/ComponentEditor";
 import type { IssueReveal } from "../issues";
 import { applyRotationPatch, rotationPose, type StraightenChoice, type VisualToolResult } from "./rotation";
+import { applyCropPatch, type CropAlignment } from "./editorCrop";
 import { Show, on, createSignal, createEffect, onCleanup, onMount } from "solid-js";
 import { assetRead } from "../../bridge/project";
 import { prepareImage, type ImagePyramid } from "../../bridge/imageTiles";
@@ -8,7 +9,7 @@ import { createImageTileCache, needsImageTiles, planImageTiles, type SourceTile,
 import { hitVisualImage, type VisualImage, type VisualPcb } from "./model";
 import { padPoint, footprintBounds } from "../electrical/domain";
 import type { PlacementStore } from "../placement/store";
-import type { CropRect, Point } from "../placement/projectDoc";
+import type { Point } from "../placement/projectDoc";
 import {
   createVisualToolController,
   type OverlayView,
@@ -21,7 +22,6 @@ import {
   imageAnchor,
   imageLinear,
   perspectiveMesh,
-  visualCropRect,
   worldAabb,
   worldFootprint,
   worldToSource,
@@ -88,6 +88,7 @@ export function VisualCanvas(props: {
   opacityDraft: { id: string; value: number } | null;
   /** Active visual tool owned by the panel; null = idle. */
   tool: VisualToolId | null;
+  cropAlignment?: CropAlignment;
   /** View-only whole-canvas mirrors (never written to the document). */
   cancelGeneration?: number;
   /** Repeated explicit card selections also advance Align's image-selection step. */
@@ -213,8 +214,6 @@ export function VisualCanvas(props: {
       : image.opacity;
   /** Drag-draft positions ride along through the transform seam so previews,
    * outlines and hit tests track the gesture, not the committed record. */
-  const sameRect = (a: CropRect, b: CropRect): boolean =>
-    a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
   const displayed = (image: VisualImage): VisualImage => {
     const rotation = controller.previewRotation();
     if (rotation?.imageId === image.id && !image.locked && rotationPose(image) === rotation.expectedPose)
@@ -223,8 +222,8 @@ export function VisualCanvas(props: {
     // nothing shifts) — widening the frame reveals recoverable pixels and the
     // committed-crop guard drops the draft if the record changed mid-tool.
     const cropDraft = controller.previewCrop();
-    if (cropDraft?.imageId === image.id && !image.locked && sameRect(visualCropRect(image), cropDraft.expected))
-      return { ...image, ...cropDraft.patch };
+    if (cropDraft?.imageId === image.id && !image.locked && rotationPose(image) === cropDraft.expectedPose)
+      return applyCropPatch(image, cropDraft.patch);
     if (multiDrag && selectedImages.has(image.id) && !image.locked) {
       const dx = multiDrag.currentWorld.x - multiDrag.startWorld.x;
       const dy = multiDrag.currentWorld.y - multiDrag.startWorld.y;
@@ -332,10 +331,10 @@ export function VisualCanvas(props: {
           break;
         case "commitCrop": {
           // Same staleness contract as commitRotation: the crop tool holds a
-          // long-lived snapshot, so the live record must still carry the crop
-          // the frame was opened on (undo/external edits otherwise misapply).
+          // long-lived snapshot, so the complete live pose must match the
+          // one it opened on (undo/external edits otherwise misapply).
           const live = props.store.visual.activePcb()?.images.find((image) => image.id === intent.imageId);
-          if (!live || live.locked || !sameRect(visualCropRect(live), intent.expected)) {
+          if (!live || live.locked || rotationPose(live) !== intent.expectedPose) {
             showToast("The photograph changed. Start the crop again.");
             execute(controller.cancel());
             return;
@@ -621,6 +620,14 @@ export function VisualCanvas(props: {
       };
       ctx.save();
       ctx.globalAlpha = opacity(image);
+      // Clip in world space before either affine bitmap or perspective/tile
+      // rendering. The mask adds no offscreen bitmap or decoding work.
+      if (shown.cropQuad) {
+        const boundary = worldFootprint(shown);
+        ctx.beginPath(); ctx.moveTo(boundary[0].x, boundary[0].y);
+        for (const p of boundary.slice(1)) ctx.lineTo(p.x, p.y);
+        ctx.closePath(); ctx.clip();
+      }
       if (shown.perspective) {
         // Deskewed: per-triangle affine mesh over the crop rect.
         drawPerspectiveImage(ctx, bitmap ? target => { target.drawImage(bitmap, 0, 0); painted = true; } : paintTiles, shown);
@@ -933,6 +940,13 @@ export function VisualCanvas(props: {
       execute(controller.cancel());
     }
   }));
+  createEffect(() => {
+    const alignment = props.cropAlignment ?? "image";
+    if (props.tool === "crop") {
+      controller.setCropAlignment(alignment);
+      redraw();
+    }
+  });
   // The captured target image disappeared (deleted/undone): cancel the tool.
   // Drawing-layer switches leave the photograph stack and its tool targets intact.
   createEffect(() => {

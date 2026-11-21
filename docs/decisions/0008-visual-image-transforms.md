@@ -108,6 +108,21 @@ mapping (0003) and a strict asset boundary where image bytes never cross JS.
 
 ## Consequences
 
+- Crop offers Image axes (the original source rectangle) and Editor axes
+  (a horizontal/vertical world rectangle). Editor axes inscribes its initial
+  frame in the current footprint and constrains adjustments to full source
+  coverage. The inverse-mapped four corners persist in optional `cropQuad`
+  (original source pixels, either winding, strictly convex, finite, inside
+  the source crop). Its outward-rounded `crop` bounds drive the existing
+  anchor compensation, mesh and tile planning. One world-space clip before
+  bitmap/mesh/tile drawing retains the exact boundary without resampling.
+  Footprints and hit tests use the quad. Image axes clears it on Apply.
+  Original assets remain recoverable; legacy records omit the field and
+  schemaVersion stays 1. Both previews and commits require the complete
+  captured image pose to match, including cropQuad, and an unlocked target.
+  Changing axes resets only the draft. Reopening a level quad and applying
+  it unchanged produces no history entry.
+
 - Rotate now exposes a controller-owned `previewRotation()` draft. Rendering,
   footprints and tile selection consume the preview; pointer movements never
   mutate document/history. Release commits one edit using the final pointer
@@ -123,7 +138,7 @@ mapping (0003) and a strict asset boundary where image bytes never cross JS.
   adjustments. Pose/session guards reject stale confirmations and changed or
   locked targets. No schema, asset or IPC changes are required.
 
-- Crop is non-destructive and cheap to undo (one rect per gesture); it
+- Crop is non-destructive and cheap to undo (one geometry edit per gesture); it
   deviates from the reference app's pixel baking by design — pixels never
   cross IPC, no new assets are created, and crop never invalidates other
   images' alignments. A crop commit also compensates x/y for the moved crop

@@ -1,5 +1,7 @@
 # Workbench design contract
 
+While Crop is active, a keyboard-accessible Crop alignment select in the Visual Editor toolbar offers Image axes and Editor axes. Image axes follows the photograph; Editor axes keeps the frame and rule-of-thirds grid horizontal/vertical after image transforms, fitted inside source coverage. Changing axes resets the draft; no document edit happens until Enter on the canvas. Existing editor-axis crops reopen in that mode. Both modes retain handle/inside/outside drags, widening recovery, Escape cancellation and one-edit undo.
+
 Visual Editor traces use free angles in both the live preview and placed segments. Angle-restriction controls and their saved local preference are retired; older route45 settings are ignored. Pad/via/trace snapping and its Shift bypass remain available. Copper settings retain trace width and via diameter/drill defaults.
 
 Visual Editor image-card Horizontal/Vertical flips wait until the photograph has rendered and its current decoding/tile work has settled. A rendered JPEG preview can be flipped while full detail prepares in the background; replacement detail temporarily revokes readiness until its new pixels have rendered. Controls update automatically without zooming, explain loading through their tooltip, and restore their checked state when an early change or warning is rejected. Hidden/transparent photos can be flipped without rendering. Source assets and undo semantics remain unchanged.

@@ -2,6 +2,8 @@
 import { describe, expect, it } from "vitest";
 import type { Point } from "../placement/projectDoc";
 import type { VisualImage, Warp2 } from "./model";
+import { applyCropPatch } from "./editorCrop";
+import { rotationPose } from "./rotation";
 import { applyPerspective, composeWarpLeft, imageAnchor, normalizeRotation, rotationMatrix, sortQuadCorners, sourceToWorld, worldToSource } from "./transform";
 import {
   createVisualToolController,
@@ -564,7 +566,8 @@ describe("crop (adjustable frame)", () => {
     expect(c.previewCrop()).toEqual({
       imageId: "img-1",
       expected: { x: 40, y: 30, w: 120, h: 40 },
-      patch: { crop: { x: 40, y: 30, w: 120, h: 40 }, x: 10, y: 20 },
+      expectedPose: rotationPose(image),
+      patch: { crop: { x: 40, y: 30, w: 120, h: 40 }, x: 10, y: 20, cropQuad: null },
     });
     expect(c.overlay().some((o) => o.kind === "banner")).toBe(true);
   });
@@ -646,7 +649,7 @@ describe("crop (adjustable frame)", () => {
     expect(commit.patch.y).toBe(20);
     expect(c.tool()).toBeNull();
     expect(c.previewCrop()).toBeNull();
-    const pinned = { ...image, ...commit.patch };
+    const pinned = applyCropPatch(image, commit.patch);
     for (const p of [{ x: 40, y: 40 }, { x: 100, y: 50 }, { x: 199, y: 99 }]) {
       expect(sourceToWorld(pinned, p)).toEqual(sourceToWorld(image, p));
     }
@@ -663,7 +666,7 @@ describe("crop (adjustable frame)", () => {
     const commit = c.key("Enter")[0] as Extract<ToolIntent, { kind: "commitCrop" }>;
     expect(commit.patch.crop).toEqual({ x: 0, y: 0, w: 200, h: 100 });
     expect(commit.expected).toEqual({ x: 40, y: 30, w: 120, h: 40 });
-    const pinned = { ...image, ...commit.patch };
+    const pinned = applyCropPatch(image, commit.patch);
     for (const p of [{ x: 40, y: 30 }, { x: 160, y: 70 }, { x: 100, y: 50 }]) {
       expect(sourceToWorld(pinned, p)).toEqual(sourceToWorld(image, p));
     }
@@ -708,7 +711,7 @@ describe("crop (adjustable frame)", () => {
     // Pinning invariant: the compensated x/y keep every kept source pixel at
     // its current world position (the raw crop would shift content by
     // (I − L)·Δc under rotation).
-    const pinned = { ...image, ...commit.patch };
+    const pinned = applyCropPatch(image, commit.patch);
     for (const p of [{ x: 40, y: 40 }, { x: 50, y: 45 }, { x: 199, y: 99 }]) {
       const before = sourceToWorld(image, p);
       const after = sourceToWorld(pinned, p);
