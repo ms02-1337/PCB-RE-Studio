@@ -28,6 +28,7 @@ import {
   validPolygon,
   zoneCensus,
   ncContacts,
+  type PadConductor,
 } from "./copper";
 import { NetSelector } from "./NetSelector";
 import { loadCopperDefaults, type CopperDefaults } from "./defaults";
@@ -51,6 +52,16 @@ export function createCopperEditor(
   const [selected, setSelected] = createSignal<string | null>(null);
   const [highlight, setHighlight] = createSignal("");
   const [hoverNet, setHoverNet] = createSignal("");
+  // Element hover (PCBRevEng-style): the trace/via/zone under the cursor and
+  // the component pad under the cursor each get a gentle emphasis in select
+  // mode. View-only, like the net hover — never touches the document.
+  const [hoverId, setHoverId] = createSignal<string | null>(null);
+  const [hoverPad, setHoverPad] = createSignal<
+    { componentId: string; terminal: string } | null
+  >(null, {
+    equals: (a, b) =>
+      a?.componentId === b?.componentId && a?.terminal === b?.terminal,
+  });
   const activeHighlight = () => hoverNet() || highlight();
   // Placement parameters start from the persisted user defaults; the
   // settings modal can push new defaults mid-session (in-progress drafts
@@ -101,6 +112,8 @@ export function createCopperEditor(
     drag = null;
     origin = undefined;
     setHoverNet("");
+    setHoverId(null);
+    setHoverPad(null);
     changed();
   };
   const setActiveLayer = (id: string) => {
@@ -108,6 +121,8 @@ export function createCopperEditor(
     setLayer(id);
     setSelected(null);
     setHoverNet("");
+    setHoverId(null);
+    setHoverPad(null);
   };
   /** Select an element, switch to its layer and light its whole net — the
    * shared landing behavior for net-navigation requests from the Nets tab,
@@ -418,6 +433,26 @@ export function createCopperEditor(
     }
     return undefined;
   }
+  /** The component pad under the cursor (same tolerance and layer/visibility
+   * rules as the pad branch of hitNet) — drives the per-pad hover emphasis. */
+  function hitPad(p: Point, scale: number): PadConductor | undefined {
+    for (const c of spatial()?.query({
+      left: p.x - 6 / scale,
+      right: p.x + 6 / scale,
+      top: p.y - 6 / scale,
+      bottom: p.y + 6 / scale,
+    }) ?? []) {
+      if (
+        "padTerminal" in c &&
+        kindVisible("components") &&
+        c.layerId === layer() &&
+        (inside(p, c.points) || distance(p, c.padCenter) <= 6 / scale)
+      ) {
+        return c;
+      }
+    }
+    return undefined;
+  }
   function down(p: Point, scale: number, shift: boolean, button: number) {
     if (!enabled() || modal()) return false;
     if (button === 2 && points.length) {
@@ -426,6 +461,8 @@ export function createCopperEditor(
     }
     if (button !== 0) return false;
     setHoverNet("");
+    setHoverId(null);
+    setHoverPad(null);
     if (mode() === "select") {
       setHighlight("");
       const e = hit(p, scale);
@@ -508,8 +545,20 @@ export function createCopperEditor(
       if (net !== hoverNet()) {
         setHoverNet(net);
       }
-    } else if (hoverNet()) {
+      setHoverId(hit(p, scale)?.id ?? null);
+      const pad = hitPad(p, scale);
+      setHoverPad(
+        pad
+          ? {
+              componentId: pad.attachment.componentId,
+              terminal: pad.attachment.terminal,
+            }
+          : null,
+      );
+    } else if (hoverNet() || hoverId() || hoverPad()) {
       setHoverNet("");
+      setHoverId(null);
+      setHoverPad(null);
     }
     cursor = snap(p, scale, shift).point;
     if (mode() === "zone") cursor = p;
@@ -623,9 +672,12 @@ export function createCopperEditor(
         if (!("points" in e) || drag.vertex < 0)
           ctx.translate(cursor.x - drag.start.x, cursor.y - drag.start.y);
       }
-      if (hl && e.netId !== hl) ctx.globalAlpha = 0.2;
+      if (hl && e.netId !== hl && hoverId() !== e.id) ctx.globalAlpha = 0.2;
       const isSel = selected() === e.id || Boolean(selectedIds?.has(e.id));
-      const isHl = Boolean(hl && e.netId === hl);
+      // The hovered element shares the net-highlight halo on its own — the
+      // PCBRevEng-style "a bit highlighted" cue — and never dims for a
+      // concurrently highlighted net.
+      const isHl = Boolean(hl && e.netId === hl) || (hoverId() === e.id && !isSel);
       if (isHl && !isSel) {
         ctx.save();
         if ("points" in e) {
@@ -1359,10 +1411,13 @@ export function createCopperEditor(
     },
     drawing: () => mode() !== "select",
     highlightedNet: () => activeHighlight(),
+    hoveredPad: () => hoverPad(),
     locate,
     clearHover: () => {
-      if (hoverNet()) {
+      if (hoverNet() || hoverId() || hoverPad()) {
         setHoverNet("");
+        setHoverId(null);
+        setHoverPad(null);
         changed();
       }
     },

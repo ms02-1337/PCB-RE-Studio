@@ -702,7 +702,8 @@ export function VisualCanvas(props: {
         }
       : undefined;
     const hlNet = props.copper?.highlightedNet?.() ?? "";
-    props.components?.draw(ctx, scale, multiOffset, selectedComponents, hlNet);
+    const hoverPad = props.copper?.hoveredPad?.() ?? null;
+    props.components?.draw(ctx, scale, multiOffset, selectedComponents, hlNet, hoverPad);
     props.copper?.draw(ctx, scale, multiOffset, selectedCopper);
     const issue = props.issueHighlight;
     const target = issue?.issue.target;

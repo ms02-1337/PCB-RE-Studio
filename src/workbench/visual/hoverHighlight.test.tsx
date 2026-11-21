@@ -1,0 +1,209 @@
+import { afterEach, beforeEach, expect, it, vi, describe } from "vitest";
+import { cleanup, fireEvent, render, screen } from "@solidjs/testing-library";
+import { createPlacementStore } from "../placement/store";
+import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
+import { createCopperEditor, type CopperEditor } from "./CopperEditor";
+import { createComponentEditor } from "../electrical/ComponentEditor";
+import type { ComponentDefinition } from "../../bridge/kicad";
+import type { OverlayVisibility } from "./model";
+
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false }));
+vi.mock("../../bridge/project", async (original) => ({ ...await original<object>(), assetRead: vi.fn(async () => new ArrayBuffer(0)) }));
+
+/** Recording 2D context: method calls AND property assignments land in
+ * `calls` so tests can assert stroke/fill colors, not just geometry. */
+function recordingContext() {
+  const calls: Array<{ method: string; args: unknown[] }> = [];
+  const ctx = new Proxy(
+    {},
+    {
+      get: (_, key) =>
+        key === "measureText"
+          ? () => ({ width: 100 })
+          : (...args: unknown[]) => {
+              calls.push({ method: String(key), args });
+            },
+      set: (_, key, value) => {
+        calls.push({ method: String(key), args: [value] });
+        return true;
+      },
+    },
+  ) as unknown as CanvasRenderingContext2D;
+  return { ctx, calls };
+}
+/** True when a white stroke ran inside a save/restore block — the halo and
+ * pad-highlight cue. `restore` closes the block like the real context. */
+const strokedWhite = (calls: Array<{ method: string; args: unknown[] }>) => {
+  let armed = false;
+  for (const call of calls) {
+    if (call.method === "strokeStyle" && call.args[0] === "#ffffff") armed = true;
+    else if (call.method === "restore") armed = false;
+    else if (call.method === "stroke" && armed) return true;
+  }
+  return false;
+};
+const called = (calls: Array<{ method: string; args: unknown[] }>, method: string, ...args: unknown[]) =>
+  calls.some((call) => call.method === method && args.every((arg, index) => call.args[index] === arg));
+
+let store: ReturnType<typeof createPlacementStore>;
+async function calibratedStore(pxPerMm: number) {
+  const doc: ProjectDoc = {
+    schemaVersion: 1,
+    name: "Hover",
+    createdAt: "t",
+    updatedAt: "t",
+    types: SEED_TYPES,
+    boards: [],
+    components: [],
+    assets: {},
+  };
+  store = createPlacementStore({ openProject: async () => ({ doc, assets: {}, path: "test.pcbre" }), save: vi.fn() });
+  await store.openProject("test.pcbre");
+  store.configureAutosave({ enabled: false, delayMs: 2000 });
+  store.visual.calibratePcb(pxPerMm);
+}
+beforeEach(() => {
+  localStorage.clear(); // isolate the persisted copper placement defaults
+});
+afterEach(() => {
+  cleanup();
+  store.dispose();
+  vi.restoreAllMocks();
+});
+
+describe("copper element hover", () => {
+  let editor: CopperEditor;
+  beforeEach(async () => {
+    await calibratedStore(10);
+    render(() => {
+      editor = createCopperEditor(store, () => true, () => {}, () => {}, () => {});
+      return <editor.Toolbar />;
+    });
+    // A trace (0,0)→(100,0) of width 4 and a via at (50,50), diameter 12.
+    fireEvent.click(screen.getByRole("button", { name: "Place trace" }));
+    editor.down({ x: 0, y: 0 }, 1, true, 0);
+    editor.down({ x: 100, y: 0 }, 1, true, 0);
+    editor.finish();
+    fireEvent.click(screen.getByRole("button", { name: "Place via" }));
+    editor.down({ x: 50, y: 50 }, 1, true, 0);
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    // Placing selects the placed element; click empty space to drop the
+    // selection so the halo (suppressed while selected) can show.
+    editor.down({ x: 400, y: 400 }, 1, true, 0);
+  });
+
+  it("halos the trace under the cursor and drops it when the cursor leaves", () => {
+    const trace = store.visual.activePcb()!.traces![0]!;
+    editor.move({ x: 50, y: 0 }, 1, true);
+    let { ctx, calls } = recordingContext();
+    editor.draw(ctx, 1);
+    expect(strokedWhite(calls)).toBe(true);
+    expect(called(calls, "lineWidth", trace.width + 3)).toBe(true); // halo = width + 3/scale
+
+    editor.move({ x: 400, y: 400 }, 1, true);
+    ({ ctx, calls } = recordingContext());
+    editor.draw(ctx, 1);
+    expect(strokedWhite(calls)).toBe(false);
+  });
+
+  it("halos the via under the cursor", () => {
+    const via = store.visual.activePcb()!.vias![0]!;
+    editor.move({ x: 50, y: 50 }, 1, true);
+    const { ctx, calls } = recordingContext();
+    editor.draw(ctx, 1);
+    expect(strokedWhite(calls)).toBe(true);
+    expect(called(calls, "arc", via.x, via.y, via.diameter / 2 + 2.5, 0, Math.PI * 2)).toBe(true);
+  });
+
+  it("clears the hover cue on Escape like the net hover", () => {
+    editor.move({ x: 50, y: 0 }, 1, true);
+    editor.key("Escape");
+    const { ctx, calls } = recordingContext();
+    editor.draw(ctx, 1);
+    expect(strokedWhite(calls)).toBe(false);
+  });
+
+  it("never halos a hidden overlay family", async () => {
+    let traces = false;
+    const visibility: OverlayVisibility = {
+      isVisible: (kind) => (kind === "traces" ? traces : true),
+      reveal: (kind) => {
+        if (kind === "traces") traces = true;
+      },
+    };
+    cleanup();
+    await calibratedStore(10);
+    render(() => {
+      editor = createCopperEditor(store, () => true, () => {}, () => {}, () => {}, visibility);
+      return <editor.Toolbar />;
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Place trace" }));
+    editor.down({ x: 0, y: 0 }, 1, true, 0);
+    editor.down({ x: 100, y: 0 }, 1, true, 0);
+    editor.finish();
+    fireEvent.click(screen.getByRole("button", { name: "Select" }));
+    editor.down({ x: 400, y: 400 }, 1, true, 0); // deselect the placed trace
+    traces = false;
+    editor.move({ x: 50, y: 0 }, 1, true);
+    const { ctx, calls } = recordingContext();
+    editor.draw(ctx, 1);
+    expect(strokedWhite(calls)).toBe(false);
+  });
+});
+
+describe("component pad hover", () => {
+  const definition: ComponentDefinition = {
+    id: "d", name: "D", partName: "", value: "", referencePrefix: "U", pinMap: { "1": "1", "2": "2" },
+    footprint: {
+      id: "f", name: "F", source: "", raw: "", graphics: [], diagnostics: [],
+      pads: [
+        { number: "1", x: 0, y: 0, width: 2, height: 2, shape: "rect", rotation: 0, plated: false, layers: ["F.Cu"] },
+        { number: "2", x: 10, y: 0, width: 2, height: 2, shape: "rect", rotation: 0, plated: false, layers: ["F.Cu"] },
+      ],
+    },
+  };
+  let copper: CopperEditor;
+  let components: ReturnType<typeof createComponentEditor>;
+  let placedId: string;
+  beforeEach(async () => {
+    await calibratedStore(1);
+    render(() => {
+      copper = createCopperEditor(store, () => true, () => {}, () => {}, () => {});
+      components = createComponentEditor(
+        store,
+        () => store.visual.activePcb()!.layers[0],
+        () => true,
+        () => {},
+        () => {},
+      );
+      return <copper.Toolbar />;
+    });
+    components.arm(definition);
+    components.down({ x: 0, y: 0 });
+    components.key("Escape");
+    placedId = store.visual.activePcb()!.components![0]!.id;
+  });
+
+  it("reports the pad under the cursor and lights it in the component layer", () => {
+    expect(copper.hoveredPad()).toBeNull();
+    copper.move({ x: 0, y: 0 }, 1, true);
+    expect(copper.hoveredPad()).toEqual({ componentId: placedId, terminal: "1" });
+    copper.move({ x: 10, y: 0 }, 1, true);
+    expect(copper.hoveredPad()).toEqual({ componentId: placedId, terminal: "2" });
+    copper.move({ x: 5, y: 5 }, 1, true);
+    expect(copper.hoveredPad()).toBeNull();
+  });
+
+  it("outlines the hovered pad white in the component editor draw pass", () => {
+    const plain = recordingContext();
+    components.draw(plain.ctx, 1);
+    expect(strokedWhite(plain.calls)).toBe(false);
+
+    const hovered = recordingContext();
+    components.draw(hovered.ctx, 1, undefined, undefined, undefined, {
+      componentId: placedId,
+      terminal: "1",
+    });
+    expect(strokedWhite(hovered.calls)).toBe(true);
+  });
+});

@@ -1210,6 +1210,7 @@ export function createComponentEditor(
       offset?: { ids: Set<string>; dx: number; dy: number },
       selectedIds?: Set<string>,
       highlightNet?: string,
+      hoverPad?: { componentId: string; terminal: string } | null,
     ) => {
       const px = pcb()?.pxPerMm ?? 1;
       // Hidden components are fully hidden: no footprints, labels or overlap
@@ -1247,12 +1248,16 @@ export function createComponentEditor(
         const isDimmed = Boolean(
           highlightNet && (!hlPads || hlPads.size === 0),
         );
+        // The pad under the cursor joins the net-highlight set so it lights
+        // up (full alpha + white outline) without dimming anything else.
+        const padSet = new Set(hlPads ?? []);
+        if (hoverPad && hoverPad.componentId === c.id) padSet.add(hoverPad.terminal);
         drawFootprint(
           ctx,
           shown[i],
           px,
           isSel ? "#ffffff" : "#ffcd11",
-          hlPads && hlPads.size > 0 ? hlPads : undefined,
+          padSet.size > 0 ? padSet : undefined,
           isDimmed,
         );
       }

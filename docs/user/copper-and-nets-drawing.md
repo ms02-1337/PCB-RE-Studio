@@ -62,6 +62,8 @@ Traces that end without touching a pad, a via or another trace show a **red ring
 
 With the **Select** tool, click a trace, via, zone or component. Copper takes hit-test priority over component bodies, so a click on overlapping copper selects the copper.
 
+Hovering gently highlights what is under the cursor: the trace, via or zone gets a soft white halo, and a component pin lights up. If the hovered copper belongs to a net, the whole net glows as before. Hidden families never highlight.
+
 The inspector for the selection shows, where applicable:
 
 - **Dimensions in millimetres** — trace width, via diameter and drill, zone area.
