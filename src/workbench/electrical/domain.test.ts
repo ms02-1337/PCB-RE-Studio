@@ -270,13 +270,15 @@ it("never paints KiCad field placeholder text but keeps real annotations", () =>
   expect(texts).toEqual([{ text: "220nF", x: 3, y: 4 }]);
 });
 
-it("draws the reference centered above the top edge of the footprint extents", () => {
+it("draws the reference centered above the top edge of the footprint extents without pad numbers", () => {
   const { ctx, texts } = fakeCtx();
   drawFootprint(ctx, createInstance(board(), definition, { x: 0, y: 0 }, "front"), 1, "yellow");
   const label = texts.find((t) => t.text === "U1");
   expect(label).toBeDefined();
   expect(label!.x).toBeCloseTo(5);
   expect(label!.y).toBeCloseTo(-2.486);
+  expect(texts.map((t) => t.text)).toEqual(["U1"]);
+  expect(texts.some((t) => t.text === "1" || t.text === "2")).toBe(false);
   expect(ctx.textAlign).toBe("center");
   expect(ctx.textBaseline).toBe("bottom");
 });

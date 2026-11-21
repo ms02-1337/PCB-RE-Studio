@@ -231,8 +231,6 @@ export function drawFootprint(
       }
     }
     ctx.restore();
-    ctx.font = ".7px sans-serif";
-    ctx.fillText(p.number, p.x, p.y - p.height / 2 - 0.25);
   }
   const bounds = footprintBounds(c.definition.footprint);
   if (c.reference) {

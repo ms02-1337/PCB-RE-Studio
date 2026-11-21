@@ -28,7 +28,6 @@ export function libraryPreviewBounds(d: ComponentDefinition | undefined, symbol:
       for(const p of d.footprint.pads) {
         for(const contour of padContours(p)) points.push(...contour);
         points.push(...padHole(p));
-        text(p.number,p.x,p.y-p.height/2-0.25);
       }
       const b=footprintBounds(d.footprint);
       if(b) text(d.referencePrefix,(b.minX+b.maxX)/2,b.minY-0.25); else text(d.referencePrefix,0,-2);
