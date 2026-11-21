@@ -1236,6 +1236,9 @@ export function createComponentEditor(
           ? { ...c, x: c.x + offset.dx, y: c.y + offset.dy }
           : c,
       );
+      const netColorMap = new Map<string, string>(
+        pcb()?.nets?.map((n) => [n.id, n.color]) ?? [],
+      );
       for (const [i, c] of visible.entries()) {
         const isSel = c.id === selected() || Boolean(selectedIds?.has(c.id));
         const hlPads = highlightNet
@@ -1259,6 +1262,10 @@ export function createComponentEditor(
           isSel ? "#ffffff" : "#ffcd11",
           padSet.size > 0 ? padSet : undefined,
           isDimmed,
+          (padNumber) => {
+            const term = c.terminals?.find((t) => t.number === padNumber);
+            return term?.netId ? netColorMap.get(term.netId) : undefined;
+          },
         );
       }
       const ghost =

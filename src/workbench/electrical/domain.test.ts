@@ -220,6 +220,18 @@ it("preserves inherited footprint opacity for every pad and restores the context
   expect(ctx.globalAlpha).toBe(0.5);
 });
 
+it("colors pads with their assigned net color while unassigned pads keep default color", () => {
+  const padFills: string[] = [];
+  const state: Record<string, unknown> = { fillStyle: "yellow" };
+  state.save = () => {};
+  state.restore = () => {};
+  state.fill = () => padFills.push(state.fillStyle as string);
+  const ctx = new Proxy(state, { get: (target, key) => target[key as string] ?? (() => {}) }) as unknown as CanvasRenderingContext2D;
+  const comp = createInstance(board(), definition, { x: 0, y: 0 }, "front");
+  drawFootprint(ctx, comp, 1, "#ffcd11", undefined, false, (pad) => pad === "1" ? "#00e5ff" : undefined);
+  expect(padFills).toEqual(["#00e5ff", "#ffcd11"]);
+});
+
 function fakeCtx() {
   const texts: Array<{ text: string; x: number; y: number }> = [];
   const state: Record<string, unknown> = {};

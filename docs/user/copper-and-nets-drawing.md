@@ -32,7 +32,7 @@ Right of the layer selector: **Select**, **Place trace**, **Place zone**, **Plac
 
 ## Nets
 
-Every copper element can belong to a **net** — a named electrical connection. Nets are PCB-local, carry a random persistent color, and are managed in the **Nets** workspace tab (see [Working with nets](nets.md)).
+Every copper element can belong to a **net** — a named electrical connection. Nets are PCB-local, carry a random persistent color, and are managed in the **Nets** workspace tab (see [Working with nets](nets.md)). Vias, traces, zones, and connected component pads display their net's assigned color on the canvas.
 
 Assign nets from the inspector of a selected trace, via or zone, using the filterable net box: it lists matching nets as you type, and **Enter** (or the **+**) creates a net with a new name on the spot. A zone drawn without a net prompts you for one — dismissing that prompt (Cancel, **Escape** or the backdrop) removes the just-drawn zone entirely. Unassigned zones show a dashed border.
 

@@ -422,6 +422,29 @@ it("keeps armed preview transient and supports repeated placement until Escape",
   } finally { draw.mockRestore(); }
 });
 
+it("passes net colors for connected terminals to drawFootprint", () => {
+  const pcb = structuredClone(store.visual.activePcb()!);
+  pcb.nets = [{ id: "net1", name: "GND", color: "#00e5ff" }];
+  store.visual.replacePcb(pcb);
+  editor.arm(definition);
+  editor.down({ x: 0, y: 0 });
+  editor.key("Escape");
+  const comp = store.visual.activePcb()!.components![0];
+  comp.terminals[0].netId = "net1";
+  store.visual.replacePcb(structuredClone(store.visual.activePcb()!));
+  const draw = vi.spyOn(domain, "drawFootprint").mockImplementation(() => {});
+  try {
+    editor.draw({} as CanvasRenderingContext2D);
+    expect(draw).toHaveBeenCalled();
+    const padColorsFn = draw.mock.calls[0][6] as ((padNumber: string) => string | undefined);
+    expect(typeof padColorsFn).toBe("function");
+    expect(padColorsFn("1")).toBe("#00e5ff");
+    expect(padColorsFn("2")).toBeUndefined();
+  } finally {
+    draw.mockRestore();
+  }
+});
+
 it("hands an actual library selection to armed canvas placement", async () => {
   const mocks = [
     vi.spyOn(kicad, "definitions").mockResolvedValue([definition]),

@@ -179,12 +179,15 @@ export function drawFootprint(
   color: string,
   highlightPads?: Set<string>,
   dimmed?: boolean,
+  padColors?: Map<string, string> | Record<string, string> | ((padNumber: string) => string | undefined),
 ) {
   ctx.save();
   if (dimmed) ctx.globalAlpha *= 0.25;
   ctx.translate(c.x, c.y);
   ctx.rotate((c.rotation * Math.PI) / 180);
-  ctx.scale(c.scale * px, c.scale * px);
+  // T·R·F·S — the exact padPoint mapping: flip mirrors local X between
+  // rotation and scale so geometry lands where padPoint says it does.
+  ctx.scale((c.flip ? -c.scale : c.scale) * px, c.scale * px);
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
   drawGraphics(ctx, c.definition.footprint.graphics);
@@ -205,6 +208,13 @@ export function drawFootprint(
     } else {
       ctx.globalAlpha *= 0.7;
     }
+    const padFill =
+      (typeof padColors === "function"
+        ? padColors(p.number)
+        : padColors instanceof Map
+        ? padColors.get(p.number)
+        : padColors?.[p.number]) ?? color;
+    ctx.fillStyle = padFill;
     for (const pts of padContours(p)) {
       if (!pts.length) continue;
       ctx.beginPath();
