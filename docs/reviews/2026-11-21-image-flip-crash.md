@@ -1,0 +1,31 @@
+# Intermittent image-flip crash
+
+## Plan
+
+Investigate the Visual Editor image-card Horizontal checkbox, confirmed by the user. Trace transform updates, rendered geometry, tiled image working sets, decode lifetimes and WebView process failure evidence. Read app-scoped existing crash reports without opening private projects, attaching to the live process, restarting the app or changing global GPU/runtime settings. Distinguish evidence-backed causes from hypotheses.
+
+Reproduce the relevant rendering/resource condition where possible, implement the smallest supported correction, and add regression checks. Preserve source assets, geometry semantics, history, cache bounds and unrelated workspace edits. Record owned files and acceptance criteria once the failure is localized. Review the diff, update relevant architecture/design guidance, run required repository checks and verify a feature-only staged snapshot before a local commit on the current branch.
+
+Acceptance: repeated horizontal/vertical flips remain reversible and do not churn/redecode source assets or produce unsafe render operations; stale loads cannot repopulate disposed caches. A fix must address observed evidence rather than claim that a mocked canvas test proves a native renderer cannot crash. No automatic reload of unsaved work, global hardware-acceleration disablement, or schema/format changes.
+
+## Investigation and implementation
+
+The user narrowed the trigger to flipping before the photograph finishes loading; zooming in/out first appears to avoid it. Two app-scoped Crashpad reports confirm renderer-process breakpoint exceptions in WebView2 157.0.4341.60 at the same module offset and matching stack candidates. Renderer working sets were approximately 134/245 MiB. Exact function symbols were unavailable from Microsoft's public symbol server. This evidence establishes a native renderer failure, not its precise internal cause.
+
+Isolated synthetic probes exercised the actual VisualPanel controls: 1200 flips in Edge, with and without real browser confirmation handling, then 600 flips and 540 tile requests in a separate hidden WebView2 host. These did not reproduce the native failure; they initially waited for image readiness. No production profile, project data or staging was used. The temporary host is diagnostic only and will be removed before validation/commit.
+
+Correction scope: imageTiles.ts adds per-asset pending/failure status and a completion redraw, including stale completion; VisualCanvas reports flip readiness after a rendered frame and disables it synchronously during source/tile loading; VisualPanel gates both image-card axes and restores rejected/cancelled checkbox state. Hidden/transparent photographs may be flipped without rendering. Visible photographs wait for decoded, rendered pixels and settled tile work; an already rendered JPEG preview remains usable while full preparation continues, and readiness is revoked synchronously during the preview/detail replacement. Pending decode/preparation/preview-to-detail, automatic readiness, forced-event, cancellation and cache-generation regression checks cover this. No GPU disablement, automatic reload, image rewriting or format change. This removes the user-reported unsafe timing path; it cannot prove that every internal WebView breakpoint is eliminated.
+
+A concrete cache defect was reproduced: invalidating an overview did not invalidate its in-flight read/decode or clear its failed state. A late preview could therefore replace the final overview, or poison it with an obsolete error. Per-tile revisions now reject those results/errors, close stale bitmaps once, and automatically request the final tile. Completion redraws also notify the UI when the last stale request drains. The decoded-memory and concurrency limits remain unchanged.
+
+An additional loading-aware baseline WebView2 probe made 600 flips before assets had settled without reproducing the native crash. The guarded version made 600 attempts: 293 were blocked during loading and 307 applied, followed by successful settled-image checks in all five phases; there were no JavaScript errors or native crashes. Synthetic native tests exercise real renderer operations, but do not reproduce every property of the user's images/profile. Original native failure remains unproven as a specific engine defect.
+
+## Validation
+
+Passed: npm run check; npm run lint; npm run build; node scripts/check-agents.mjs; the full serial frontend suite (node node_modules/vitest/vitest.mjs run --maxWorkers=1: 1015 tests in 71 files); cargo fmt --manifest-path src-tauri/Cargo.toml --check; cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings; cargo test --manifest-path src-tauri/Cargo.toml (117 passed, one ignored child-process helper). Existing JSDOM canvas warnings are nonfatal. Generated browser-probe sources/output initially entered ESLint discovery; they were archived under src-tauri/target, with lint configuration unchanged, and the complete lint rerun passed.
+
+Before/after cache reproduction using the original and fixed source confirmed the defect: the original cached a stale in-flight preview and issued only its first read; the fix closed that preview, left it out of the cache and issued the replacement read automatically. App-cache header checks found no oversized PNG overviews among 26 checked previews/final overviews.
+
+The feature-only index passed strict TypeScript and 56 focused tests across five readiness/cache/panel/canvas suites. All eight staged files matched the isolated snapshot. The temporary snapshot is removed after verification; unrelated working-tree changes remain unstaged. No private project was opened or modified, no dump was uploaded, and no production native code, dependency, WebView profile or global setting was changed.
+
+Native process-failure interpretation follows [Microsoft's WebView2 process-event documentation](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/process-related-events); app-local minidump metadata was decoded using the [Crashpad extension structures](https://chromium.googlesource.com/crashpad/crashpad/+/refs/heads/main/minidump/minidump_extensions.h). These sources and the dump evidence establish process-failure classification, not a proven internal crash cause.

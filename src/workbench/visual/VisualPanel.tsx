@@ -72,6 +72,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
       ),
   );
   const [selected, setSelected] = createSignal<string | null>(null);
+  const [readyImages, setReadyImages] = createSignal<ReadonlySet<string>>(new Set());
   const [selectionGeneration, setSelectionGeneration] = createSignal(0);
   const [activeTool, setActiveTool] = createSignal<VisualToolId | null>(null);
   /** Align/Rotate progress reported by the canvas controller: {placed, total}
@@ -237,7 +238,9 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
     setMirrorError(visual.mirrorAllImages(axis) ? "" : "Photographs could not be mirrored because a transform is invalid. No photographs were changed.");
   };
   const flipImage = (id: string, patch: { flipH?: boolean; flipV?: boolean }) => {
+    if (!readyImages().has(id) || imagesById().get(id)?.locked) return;
     if (visual.activePcb()?.images.some(image => image.warp) && !window.confirm("Flipping one photograph may break its alignment. Use Mirror all photographs to preserve the stack alignment. Continue?")) return;
+    if (!readyImages().has(id)) return;
     visual.updateImage(id, patch);
   };
   const [renaming, setRenaming] = createSignal<string | null>(null);
@@ -800,12 +803,14 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
                               <input
                                 type="checkbox"
                                 checked={image().flipH}
-                                disabled={image().locked}
-                                onChange={(e) =>
+                                disabled={image().locked || !readyImages().has(image().id)}
+                                title={!readyImages().has(image().id) ? "Wait for the photograph to finish loading before flipping." : undefined}
+                                onChange={(e) => {
                                   flipImage(image().id, {
                                     flipH: e.currentTarget.checked,
-                                  })
-                                }
+                                  });
+                                  e.currentTarget.checked = image().flipH;
+                                }}
                               />
                               Horizontal
                             </label>
@@ -813,12 +818,14 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
                               <input
                                 type="checkbox"
                                 checked={image().flipV}
-                                disabled={image().locked}
-                                onChange={(e) =>
+                                disabled={image().locked || !readyImages().has(image().id)}
+                                title={!readyImages().has(image().id) ? "Wait for the photograph to finish loading before flipping." : undefined}
+                                onChange={(e) => {
                                   flipImage(image().id, {
                                     flipV: e.currentTarget.checked,
-                                  })
-                                }
+                                  });
+                                  e.currentTarget.checked = image().flipV;
+                                }}
                               />
                               Vertical
                             </label>
@@ -908,6 +915,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           store={props.store}
           selected={selected()}
           select={setSelected}
+          onImageReadiness={ids => setReadyImages(new Set(ids))}
           selectionGeneration={selectionGeneration()}
           active={props.active}
           opacityDraft={opacityDraft()}

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { render, screen, fireEvent, within } from "@solidjs/testing-library";
+import { render, screen, fireEvent, within, waitFor } from "@solidjs/testing-library";
 import { createPlacementStore } from "../placement/store";
 import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
 import { VisualPanel } from "./VisualPanel";
@@ -22,14 +22,18 @@ beforeEach(async () => {
   await store.openProject("C:\\test.pcbre");
   store.configureAutosave({ enabled: false, delayMs: 2000 });
 });
-afterEach(() => { store.dispose(); vi.restoreAllMocks(); });
+afterEach(() => { store.dispose(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 it("flips both axes through focused controls and supports undo", async () => {
   const user = userEvent.setup();
+  const ctx = new Proxy({}, { get: (_, key) => () => key === "measureText" ? { width: 100 } : undefined, set: () => true }) as CanvasRenderingContext2D;
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(ctx);
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 100, height: 80, close: vi.fn() })));
   store.visual.addImage(store.visual.activePcb()!.id, asset, "Front", 100, 80);
   render(() => <VisualPanel store={store} active />);
   await user.click(screen.getByText("Flip"));
   const horizontal = screen.getByRole("checkbox", { name: "Horizontal" });
   const vertical = screen.getByRole("checkbox", { name: "Vertical" });
+  await waitFor(() => expect(horizontal.hasAttribute("disabled")).toBe(false));
   await user.click(horizontal);
   expect(store.visual.activePcb()!.images[0].flipH).toBe(true);
   expect(screen.getByRole("checkbox", { name: "Horizontal" })).toBe(horizontal);

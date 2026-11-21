@@ -39,14 +39,15 @@ it("bounds decoded memory and closes evicted resources", async () => {
 it("bounds concurrency, drops stale completions and never repopulates after disposal", async () => {
   const release: ((b: ImageBitmap) => void)[] = [];
   const load = vi.fn(() => new Promise<ImageBitmap>(resolve => release.push(resolve)));
-  const cache = createImageTileCache(vi.fn(), vi.fn(), load);
+  const redraw = vi.fn(), cache = createImageTileCache(redraw, vi.fn(), load);
   cache.request(Array.from({ length: 30 }, (_, i) => tile(i)));
   expect(load).toHaveBeenCalledTimes(TILE_CONCURRENCY);
   cache.request([tile(40)]);
   const stale = bitmap(); release[0](stale); await settle();
   expect(stale.close).toHaveBeenCalledOnce(); expect(load).toHaveBeenCalledTimes(TILE_CONCURRENCY + 1);
-  cache.dispose(); const late = bitmap(); release[4](late); await settle();
+  cache.dispose(); redraw.mockClear(); const late = bitmap(); release[4](late); await settle();
   expect(late.close).toHaveBeenCalledOnce(); expect(cache.stats().bytes).toBe(0);
+  expect(redraw).not.toHaveBeenCalled();
 });
 it("does not churn when the requested working set is larger than the cache", async () => {
   const load = vi.fn(async () => bitmap());
@@ -54,4 +55,41 @@ it("does not churn when the requested working set is larger than the cache", asy
   cache.request(Array.from({ length: 30 }, (_, i) => tile(i))); await settle();
   expect(load).toHaveBeenCalledTimes(2); expect(cache.stats().pending).toBe(0);
   cache.dispose();
+});
+it("reports per-asset loading and redraws when the last stale decode drains", async () => {
+  let release!: (value: ImageBitmap) => void;
+  const redraw = vi.fn(), cache = createImageTileCache(redraw, vi.fn(), () => new Promise(resolve => { release = resolve; }));
+  cache.request([tile(0)]);
+  expect(cache.isLoading(image.assetHash)).toBe(true); expect(cache.isLoading("b".repeat(64))).toBe(false);
+  cache.request([]); // outstanding decoding still owns a resource until it settles
+  expect(cache.isLoading(image.assetHash)).toBe(true);
+  const stale = bitmap(); release(stale); await settle();
+  expect(stale.close).toHaveBeenCalledOnce(); expect(cache.isLoading(image.assetHash)).toBe(false);
+  expect(redraw).toHaveBeenCalledOnce(); expect(cache.stats().size).toBe(0);
+  cache.dispose();
+});
+it("scopes failed tiles to their asset and clears that state on retry", async () => {
+  const load = vi.fn().mockRejectedValueOnce(new Error("decode failed")).mockResolvedValue(bitmap());
+  const cache = createImageTileCache(vi.fn(), vi.fn(), load);
+  cache.request([tile(0)]); await settle();
+  expect(cache.hasFailure(image.assetHash)).toBe(true); expect(cache.hasFailure("b".repeat(64))).toBe(false);
+  cache.retry(); await settle();
+  expect(cache.hasFailure(image.assetHash)).toBe(false); expect(cache.isLoading(image.assetHash)).toBe(false);
+  cache.dispose();
+});
+it.each(["success", "error"])("invalidates an in-flight preview %s when final detail becomes available", async outcome => {
+  const releases: Array<{ resolve: (bitmap: ImageBitmap) => void; reject: (error: Error) => void }> = [];
+  const load = vi.fn(() => new Promise<ImageBitmap>((resolve, reject) => { releases.push({ resolve, reject }); }));
+  const error = vi.fn(), cache = createImageTileCache(vi.fn(), error, load);
+  cache.request([tile(0)]); cache.invalidate(tile(0));
+  const preview = bitmap();
+  if (outcome === "success") releases[0].resolve(preview); else releases[0].reject(new Error("old preview failed"));
+  await settle();
+  expect(cache.get(tile(0))).toBeUndefined(); expect(load).toHaveBeenCalledTimes(2);
+  expect(cache.isLoading(image.assetHash)).toBe(true); expect(cache.hasFailure(image.assetHash)).toBe(false);
+  expect(error).not.toHaveBeenCalled();
+  if (outcome === "success") expect(preview.close).toHaveBeenCalledOnce();
+  const final = bitmap(); releases[1].resolve(final); await settle();
+  expect(cache.get(tile(0))).toBe(final); expect(cache.isLoading(image.assetHash)).toBe(false);
+  cache.dispose(); expect(final.close).toHaveBeenCalledOnce();
 });

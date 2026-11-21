@@ -64,6 +64,7 @@ export function createImageTileCache(redraw: () => void, error: (message: string
   const cache = new Map<string, ImageBitmap>();
   const pending = new Set<string>();
   const failed = new Set<string>();
+  const revisions = new Map<string, number>();
   let wanted = new Map<string, Tile>();
   let bytes = 0, disposed = false, generation = 0;
   const get = (t: Tile) => {
@@ -77,9 +78,10 @@ export function createImageTileCache(redraw: () => void, error: (message: string
       if (pending.size >= TILE_CONCURRENCY) break;
       if (cache.has(key) || pending.has(key) || failed.has(key)) continue;
       const requestGeneration = generation;
+      const revision = revisions.get(key) ?? 0;
       pending.add(key);
       void load(t).then(bitmap => {
-        if (disposed || requestGeneration !== generation || !wanted.has(key)) { bitmap.close(); return; }
+        if (disposed || requestGeneration !== generation || revision !== (revisions.get(key) ?? 0) || !wanted.has(key)) { bitmap.close(); return; }
         const cost = bitmap.width * bitmap.height * 4;
         if (cost > budget) { bitmap.close(); return; }
         while (bytes + cost > budget && cache.size) {
@@ -88,13 +90,27 @@ export function createImageTileCache(redraw: () => void, error: (message: string
         }
         cache.set(key, bitmap); bytes += cost; redraw();
       }).catch(failure => {
-        if (!disposed && requestGeneration === generation && wanted.has(key)) { failed.add(key); error(failure instanceof Error ? failure.message : "A photograph tile could not be loaded."); }
-      }).finally(() => { pending.delete(key); pump(); });
+        if (!disposed && requestGeneration === generation && revision === (revisions.get(key) ?? 0) && wanted.has(key)) { failed.add(key); error(failure instanceof Error ? failure.message : "A photograph tile could not be loaded."); }
+      }).finally(() => {
+        pending.delete(key); pump();
+        // A stale completion may be the last in-flight tile. Notify even
+        // when no bitmap was inserted, so loading controls cannot stay stuck.
+        if (!disposed) redraw();
+      });
     }
   };
   return {
     get,
-    invalidate(t: Tile) { const key = tileKey(t), bitmap = cache.get(key); if (bitmap) { bytes -= bitmap.width * bitmap.height * 4; bitmap.close(); cache.delete(key); } },
+    isLoading(hash: string) { return [...pending].some(key => key.startsWith(`${hash}:`)); },
+    hasFailure(hash: string) { return [...failed].some(key => key.startsWith(`${hash}:`)); },
+    invalidate(t: Tile) {
+      const key = tileKey(t), bitmap = cache.get(key);
+      // A preview read may still be decoding when final tiles are published.
+      // Its late result/error must not replace or poison the final overview.
+      revisions.set(key, (revisions.get(key) ?? 0) + 1);
+      failed.delete(key);
+      if (bitmap) { bytes -= bitmap.width * bitmap.height * 4; bitmap.close(); cache.delete(key); }
+    },
     request(tiles: Tile[]) {
       if (!tiles.length) { this.clear(); return; }
       // The working set must fit the cache, otherwise evicted wanted tiles
@@ -105,7 +121,7 @@ export function createImageTileCache(redraw: () => void, error: (message: string
       wanted = next; pump();
     },
     retry() { failed.clear(); pump(); },
-    clear() { generation++; wanted.clear(); failed.clear(); for (const bitmap of cache.values()) bitmap.close(); cache.clear(); bytes = 0; },
+    clear() { generation++; wanted.clear(); failed.clear(); revisions.clear(); for (const bitmap of cache.values()) bitmap.close(); cache.clear(); bytes = 0; },
     dispose() { disposed = true; this.clear(); },
     stats: () => ({ bytes, pending: pending.size, size: cache.size }),
   };

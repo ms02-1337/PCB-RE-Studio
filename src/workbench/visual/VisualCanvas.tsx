@@ -110,6 +110,8 @@ export function VisualCanvas(props: {
    * null when idle or for the other tools), so the panel can confirm before
    * an action would discard placed points. */
   onToolProgress?: (progress: { placed: number; total: number } | null) => void;
+  /** Image-card flips wait for a rendered source and settled decode/tile work. */
+  onImageReadiness?: (readyImageIds: readonly string[]) => void;
   /** Panel callback: open the value modal for a prompt intent. */
   onPrompt: (
     prompt: VisualToolPrompt,
@@ -177,6 +179,34 @@ export function VisualCanvas(props: {
     if (!frame && !disposed) frame = requestAnimationFrame(draw);
   };
   const tileCache = createImageTileCache(redraw, setLoadError);
+  const presentedAssets = new Set<string>();
+  let readyImageIds = new Set<string>();
+  let readinessPublished = false;
+  let readinessFrame = 0;
+  function imageCanFlip(image: VisualImage) {
+    if (!props.active) return false;
+    if (!image.visible || opacity(image) === 0) return true;
+    if (!presentedAssets.has(image.assetHash)) return false;
+    return needsImageTiles(image.width, image.height)
+      ? pyramids.has(image.assetHash) && !failed.has(image.assetHash) && !tileCache.isLoading(image.assetHash) && !tileCache.hasFailure(image.assetHash)
+      : cache.has(image.assetHash) && !pending.has(image.assetHash) && !failed.has(image.assetHash);
+  }
+  function publishImageReadiness(allowNew = false) {
+    if (!props.onImageReadiness) return;
+    const next = new Set(images().filter(image => imageCanFlip(image) &&
+      (allowNew || readyImageIds.has(image.id) || !image.visible || opacity(image) === 0)).map(image => image.id));
+    if (readinessPublished && next.size === readyImageIds.size && [...next].every(id => readyImageIds.has(id))) return;
+    readinessPublished = true;
+    readyImageIds = next;
+    props.onImageReadiness?.([...next]);
+  }
+  function scheduleImageReadiness() {
+    if (!props.onImageReadiness || !images().some(image => !readyImageIds.has(image.id) && imageCanFlip(image))) return;
+    if (!readinessFrame) readinessFrame = requestAnimationFrame(() => {
+      readinessFrame = 0;
+      if (!disposed) publishImageReadiness(true);
+    });
+  }
   const opacity = (image: VisualImage) =>
     props.opacityDraft?.id === image.id
       ? props.opacityDraft.value
@@ -570,6 +600,7 @@ export function VisualCanvas(props: {
       const pyramid = pyramids.get(image.assetHash);
       if (!bitmap && !pyramid) continue;
       const shown = displayed(image);
+      let painted = false;
       const overview: SourceTile | undefined = pyramid ? { hash: image.assetHash, level: pyramid.levels - 1, x: 0, y: 0, sx: 0, sy: 0, sw: image.width, sh: image.height } : undefined;
       const plan = pyramid ? (preparedPyramids.has(image.assetHash) ? planImageTiles(shown, pyramid, corners, scale, ratio) : overview ? [overview] : []) : [];
       if (overview && plan.length) tileGroups.push([overview, ...plan]);
@@ -580,10 +611,10 @@ export function VisualCanvas(props: {
         for (const tile of plan) {
           if (bounds && (tile.sx > bounds.right || tile.sy > bounds.bottom || tile.sx + tile.sw < bounds.left || tile.sy + tile.sh < bounds.top)) continue;
           const ready = tileCache.get(tile);
-          if (ready) target.drawImage(ready, 0, 0, ready.width, ready.height, tile.sx, tile.sy, tile.sw, tile.sh);
+          if (ready) { target.drawImage(ready, 0, 0, ready.width, ready.height, tile.sx, tile.sy, tile.sw, tile.sh); painted = true; }
           else if (overview) {
             const preview = tileCache.get(overview);
-            if (preview) target.drawImage(preview, tile.sx / shown.width * preview.width, tile.sy / shown.height * preview.height, tile.sw / shown.width * preview.width, tile.sh / shown.height * preview.height, tile.sx, tile.sy, tile.sw, tile.sh);
+            if (preview) { target.drawImage(preview, tile.sx / shown.width * preview.width, tile.sy / shown.height * preview.height, tile.sw / shown.width * preview.width, tile.sh / shown.height * preview.height, tile.sx, tile.sy, tile.sw, tile.sh); painted = true; }
           }
         }
         target.restore();
@@ -592,7 +623,7 @@ export function VisualCanvas(props: {
       ctx.globalAlpha = opacity(image);
       if (shown.perspective) {
         // Deskewed: per-triangle affine mesh over the crop rect.
-        drawPerspectiveImage(ctx, bitmap ? target => target.drawImage(bitmap, 0, 0) : paintTiles, shown);
+        drawPerspectiveImage(ctx, bitmap ? target => { target.drawImage(bitmap, 0, 0); painted = true; } : paintTiles, shown);
       } else {
         const anchor = imageAnchor(shown);
         const linear = imageLinear(shown);
@@ -602,7 +633,7 @@ export function VisualCanvas(props: {
         if (pyramid) {
           ctx.translate(-crop.x - crop.w / 2, -crop.y - crop.h / 2);
           paintTiles(ctx);
-        } else if (bitmap) ctx.drawImage(
+        } else if (bitmap) { ctx.drawImage(
           bitmap,
           crop.x,
           crop.y,
@@ -612,9 +643,10 @@ export function VisualCanvas(props: {
           -crop.h / 2,
           crop.w,
           crop.h,
-        );
+        ); painted = true; }
       }
       ctx.restore();
+      if (painted || (pyramid && preparedPyramids.has(image.assetHash) && !plan.length)) presentedAssets.add(image.assetHash);
       if (props.selected === image.id || selectedImages.has(image.id) || toolTarget === image.id) {
         const footprint = worldFootprint(shown);
         ctx.save();
@@ -689,6 +721,8 @@ export function VisualCanvas(props: {
     for (let index = 0; index < Math.max(0, ...tileGroups.map(group => group.length)); index++)
       for (const group of tileGroups) if (group[index]) requestedTiles.push(group[index]);
     tileCache.request(props.active ? requestedTiles : []);
+    publishImageReadiness(); // Remove busy assets before the next input event.
+    scheduleImageReadiness(); // Enable only after the frame has been presented.
     drawVisualOverlays(ctx, controller.overlay(), view());
   }
   function fit() {
@@ -757,6 +791,7 @@ export function VisualCanvas(props: {
     const nextIdentity = `${props.store.projectSession()}:${props.store.visual.activePcb()?.id}`;
     if (identity !== nextIdentity) {
       loadGeneration++;
+      presentedAssets.clear();
       // An uninitialized/hidden PCB must not cache its default camera.
       if (identity && !initialFitPending) pcbViews.set(identity, { scale, offsetX, offsetY });
       handledIssueToken = 0;
@@ -802,6 +837,7 @@ export function VisualCanvas(props: {
     }
     if (!preparing.size) setPreparationMessage("");
     for (const hash of pyramids.keys()) if (!hashes.has(hash)) { pyramids.delete(hash); preparedPyramids.delete(hash); }
+    for (const hash of presentedAssets) if (!hashes.has(hash)) presentedAssets.delete(hash);
     for (const [hash, bitmap] of cache)
       if (!hashes.has(hash)) {
         bitmap.close();
@@ -828,10 +864,12 @@ export function VisualCanvas(props: {
             if (!disposed && !job.signal.aborted && session === props.store.projectSession()) {
               pyramids.set(hash, meta); preparedPyramids.add(hash);
               tileCache.invalidate({ hash, level: meta.levels - 1, x: 0, y: 0 });
+              presentedAssets.delete(hash);
+              publishImageReadiness();
               redraw();
             }
           }).catch(error => {
-            if (!disposed && !job.signal.aborted) { failed.add(hash); const detail = (error as { detail?: string } | null)?.detail; setLoadError(error instanceof Error ? `${error.message}${detail ? ` ${detail}` : ""}` : "The photograph could not be prepared."); }
+            if (!disposed && !job.signal.aborted) { failed.add(hash); publishImageReadiness(); const detail = (error as { detail?: string } | null)?.detail; setLoadError(error instanceof Error ? `${error.message}${detail ? ` ${detail}` : ""}` : "The photograph could not be prepared."); }
           }).finally(() => {
             if (preparing.get(hash) === job) preparing.delete(hash);
             if (!disposed && !preparing.size) setPreparationMessage("");
@@ -868,6 +906,7 @@ export function VisualCanvas(props: {
           });
       }
     fitInitialView();
+    publishImageReadiness();
     redraw();
   });
   // Tool activation captures the reference for Align and the moving target
@@ -989,6 +1028,7 @@ export function VisualCanvas(props: {
   });
   onCleanup(() => {
     disposed = true;
+    if (readinessFrame) cancelAnimationFrame(readinessFrame);
     cancelAnimationFrame(frame);
     if (toastTimer !== undefined) clearTimeout(toastTimer);
     for (const bitmap of cache.values()) bitmap.close();
