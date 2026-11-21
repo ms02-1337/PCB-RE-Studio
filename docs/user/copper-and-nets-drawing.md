@@ -22,7 +22,7 @@ Right of the layer selector: **Select**, **Place trace**, **Place zone**, **Plac
 
 - **Place trace** — click to start and add corner points at any angle; segments are not restricted to horizontal, vertical or 45°. Nearby pads, vias and traces still snap for connections; hold **Shift** to place a point freely. Double-click or press **Enter** to finish, or **Escape** to cancel. Before the first click a width dot follows the cursor; while drawing, a white dashed centerline with a thin black outline stays visible against light metal finishes and dark or colored solder masks. A transparent yellow band shows its actual width without hiding the photograph.
 - **Place via** — click to drop a through-via. A translucent ring preview follows the cursor until the click.
-- **Place zone** — click the outline points; the polygon fills while you draw. Finish to commit.
+- **Place zone** — click the outline points; the polygon fills while you draw with a contrasting white dashed border with black outline matching the trace draft style. Click the start point (with at least 3 points), double-click, or press **Enter** to finish and commit.
 - **Place component** — opens the component library; see [Components and KiCad libraries](components-and-libraries.md).
 - **Escape** at any time returns the editor to the **Select** mode.
 

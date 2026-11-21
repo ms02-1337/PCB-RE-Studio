@@ -1,0 +1,117 @@
+import type { Point } from "../placement/projectDoc";
+import type { CopperTrace, CopperZone } from "./model";
+
+export type CopperPath = CopperTrace | CopperZone;
+export interface CopperHandle {
+  kind: "vertex" | "midpoint";
+  /** Vertex index, or the segment's first vertex (including a zone's closing edge). */
+  index: number;
+  point: Point;
+}
+export const COPPER_HANDLE_GRAB_PX = 8;
+
+export function copperHandles(path: CopperPath, scale: number): CopperHandle[] {
+  const handles: CopperHandle[] = path.points.map((point, index) => ({ kind: "vertex", index, point }));
+  const segments = path.points.length - ("width" in path ? 1 : 0);
+  for (let i = 0; i < segments; i++) {
+    const a = path.points[i], b = path.points[(i + 1) % path.points.length];
+    // Keep handles distinct when zoomed out; all existing vertices remain visible.
+    if (Math.hypot(b.x - a.x, b.y - a.y) * scale < 28) continue;
+    handles.push({ kind: "midpoint", index: i, point: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } });
+  }
+  return handles;
+}
+
+export function hitCopperHandle(paths: CopperPath[], point: Point, scale: number): (CopperHandle & { element: CopperPath }) | undefined {
+  // Existing vertices outrank segment insertions, even when several paths overlap.
+  for (const kind of ["vertex", "midpoint"] as const) {
+    let best: (CopperHandle & { element: CopperPath }) | undefined;
+    let distance = COPPER_HANDLE_GRAB_PX / scale;
+    for (const element of paths) for (const handle of copperHandles(element, scale)) {
+      if (handle.kind !== kind) continue;
+      const d = Math.hypot(point.x - handle.point.x, point.y - handle.point.y);
+      if (d < distance) { distance = d; best = { ...handle, element }; }
+    }
+    if (best) return best;
+  }
+  return undefined;
+}
+
+export function drawCopperHandles(ctx: CanvasRenderingContext2D, path: CopperPath, scale: number): void {
+  ctx.save();
+  ctx.globalAlpha = 1;
+  ctx.setLineDash([]);
+  ctx.lineWidth = 1.5 / scale;
+  ctx.strokeStyle = "#ffcd11";
+  ctx.fillStyle = "#141a22";
+  for (const h of copperHandles(path, scale)) {
+    ctx.beginPath();
+    if (h.kind === "vertex") ctx.rect(h.point.x - 4 / scale, h.point.y - 4 / scale, 8 / scale, 8 / scale);
+    else ctx.arc(h.point.x, h.point.y, 3 / scale, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/** A white dashed center with black casing stays distinct on both bright
+ * metal/white masks and dark/colored masks. Only the quiet band uses physical width. */
+export function drawTraceDraft(ctx: CanvasRenderingContext2D, points: Point[], width: number, scale: number): void {
+  ctx.save();
+  ctx.strokeStyle = "#ffcd11";
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.setLineDash([]);
+  ctx.beginPath();
+  points.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+  ctx.globalAlpha = 0.12;
+  ctx.lineWidth = width;
+  ctx.stroke();
+  ctx.globalAlpha = 1;
+  ctx.setLineDash([6 / scale, 6 / scale]);
+  // Identical dash phase and geometry keep a 1 CSS-px black edge around white.
+  // The wider gap keeps the round-ended casing visibly dashed too.
+  ctx.strokeStyle = "#000000";
+  ctx.lineWidth = 3.5 / scale;
+  ctx.stroke();
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 1.5 / scale;
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** A translucent fill preview and a white dashed boundary with black casing
+ * matching the trace draft style. */
+export function drawZoneDraft(
+  ctx: CanvasRenderingContext2D,
+  polygon: Point[],
+  placedVertices: Point[],
+  scale: number,
+): void {
+  ctx.save();
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  ctx.beginPath();
+  polygon.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  ctx.closePath();
+  ctx.fillStyle = "#ffcd11";
+  ctx.globalAlpha = 0.22;
+  ctx.fill();
+  ctx.globalAlpha = 1;
+  ctx.setLineDash([6 / scale, 6 / scale]);
+  // Identical dash phase and geometry keep a 1 CSS-px black edge around white.
+  ctx.strokeStyle = "#000000";
+  ctx.lineWidth = 3.5 / scale;
+  ctx.stroke();
+  ctx.strokeStyle = "#ffffff";
+  ctx.lineWidth = 1.5 / scale;
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = "#ffcd11";
+  for (const q of placedVertices) {
+    ctx.beginPath();
+    ctx.arc(q.x, q.y, 3.5 / scale, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+

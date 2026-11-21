@@ -32,7 +32,13 @@ import {
 } from "./copper";
 import { NetSelector } from "./NetSelector";
 import { loadCopperDefaults, type CopperDefaults } from "./defaults";
-import { drawCopperHandles, drawTraceDraft, hitCopperHandle, type CopperPath } from "./copperHandles";
+import {
+  drawCopperHandles,
+  drawTraceDraft,
+  drawZoneDraft,
+  hitCopperHandle,
+  type CopperPath,
+} from "./copperHandles";
 
 type Element = CopperTrace | CopperZone | CopperVia;
 type Mode = "select" | "trace" | "zone" | "via";
@@ -892,39 +898,8 @@ export function createCopperEditor(
     }
     if (points.length && mode() === "trace") {
       drawTraceDraft(ctx, [...points, ...(cursor ? [cursor] : [])], draftWidth, scale);
-    } else if (points.length) {
-      ctx.save();
-      ctx.strokeStyle = "#ffcd11";
-      ctx.lineWidth = mode() === "trace" ? draftWidth : 1.5 / scale;
-      ctx.lineCap = "round";
-      ctx.lineJoin = "round";
-      if (mode() === "zone") ctx.setLineDash([5 / scale, 4 / scale]);
-      ctx.beginPath();
-      [...points, ...(cursor ? [cursor] : [])].forEach((q, i) =>
-        i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y),
-      );
-      if (mode() === "zone") {
-        // Zones preview their fill while being drawn, like committed zones;
-        // the border stays dashed until the zone is committed.
-        ctx.closePath();
-        ctx.fillStyle = "#ffcd11";
-        ctx.globalAlpha = 0.22;
-        ctx.fill();
-        ctx.globalAlpha = 1;
-      }
-      ctx.stroke();
-      if (mode() === "zone") {
-        // Corner circles appear on every placed vertex while drawing, not
-        // only on the selected committed zone afterwards.
-        ctx.setLineDash([]);
-        ctx.fillStyle = "#ffcd11";
-        for (const q of points) {
-          ctx.beginPath();
-          ctx.arc(q.x, q.y, 3.5 / scale, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-      ctx.restore();
+    } else if (points.length && mode() === "zone") {
+      drawZoneDraft(ctx, [...points, ...(cursor ? [cursor] : [])], points, scale);
     } else if (
       enabled() &&
       (mode() === "via" || mode() === "trace") &&
