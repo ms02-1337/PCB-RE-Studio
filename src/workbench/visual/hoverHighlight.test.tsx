@@ -92,13 +92,19 @@ describe("copper element hover", () => {
     editor.down({ x: 400, y: 400 }, 1, true, 0);
   });
 
-  it("halos the trace under the cursor and drops it when the cursor leaves", () => {
+  it("shows a white circle with a center point on the trace under the cursor", () => {
     const trace = store.visual.activePcb()!.traces![0]!;
     editor.move({ x: 50, y: 0 }, 1, true);
     let { ctx, calls } = recordingContext();
     editor.draw(ctx, 1);
     expect(strokedWhite(calls)).toBe(true);
-    expect(called(calls, "lineWidth", trace.width + 3)).toBe(true); // halo = width + 3/scale
+    // Bead centered where the cursor crosses the track, sized to the trace.
+    const radius = Math.max(trace.width / 2 + 3, 6);
+    expect(called(calls, "arc", 50, 0, radius, 0, Math.PI * 2)).toBe(true);
+    const pointRadius = Math.max(0.5, Math.min(2, radius * 0.3));
+    expect(called(calls, "arc", 50, 0, pointRadius, 0, Math.PI * 2)).toBe(true);
+    // No full-length white band: the only white fill is the center point itself.
+    expect(calls.filter((c) => c.method === "fillStyle" && c.args[0] === "#ffffff")).toHaveLength(1);
 
     editor.move({ x: 400, y: 400 }, 1, true);
     ({ ctx, calls } = recordingContext());
@@ -106,13 +112,24 @@ describe("copper element hover", () => {
     expect(strokedWhite(calls)).toBe(false);
   });
 
-  it("halos the via under the cursor", () => {
+  it("paints a white circle with a center point over the via under the cursor", () => {
     const via = store.visual.activePcb()!.vias![0]!;
     editor.move({ x: 50, y: 50 }, 1, true);
     const { ctx, calls } = recordingContext();
     editor.draw(ctx, 1);
     expect(strokedWhite(calls)).toBe(true);
-    expect(called(calls, "arc", via.x, via.y, via.diameter / 2 + 2.5, 0, Math.PI * 2)).toBe(true);
+    expect(called(calls, "arc", via.x, via.y, via.diameter / 2, 0, Math.PI * 2)).toBe(true);
+    const pointRadius = Math.max(0.5, Math.min(2, (via.diameter / 2) * 0.3));
+    expect(called(calls, "arc", via.x, via.y, pointRadius, 0, Math.PI * 2)).toBe(true);
+    // The center point is a filled white dot, not the whole circle.
+    let armed = false;
+    expect(
+      calls.some((call) => {
+        if (call.method === "fillStyle" && call.args[0] === "#ffffff") armed = true;
+        else if (call.method === "restore") armed = false;
+        return call.method === "fill" && armed;
+      }),
+    ).toBe(true);
   });
 
   it("clears the hover cue on Escape like the net hover", () => {
@@ -187,9 +204,9 @@ describe("component pad hover", () => {
   it("reports the pad under the cursor and lights it in the component layer", () => {
     expect(copper.hoveredPad()).toBeNull();
     copper.move({ x: 0, y: 0 }, 1, true);
-    expect(copper.hoveredPad()).toEqual({ componentId: placedId, terminal: "1" });
+    expect(copper.hoveredPad()).toMatchObject({ componentId: placedId, terminal: "1", center: { x: 0, y: 0 } });
     copper.move({ x: 10, y: 0 }, 1, true);
-    expect(copper.hoveredPad()).toEqual({ componentId: placedId, terminal: "2" });
+    expect(copper.hoveredPad()).toMatchObject({ componentId: placedId, terminal: "2", center: { x: 10, y: 0 } });
     copper.move({ x: 5, y: 5 }, 1, true);
     expect(copper.hoveredPad()).toBeNull();
   });
@@ -205,5 +222,16 @@ describe("component pad hover", () => {
       terminal: "1",
     });
     expect(strokedWhite(hovered.calls)).toBe(true);
+  });
+
+  it("paints the bright white hover circle with center point over the hovered pad", () => {
+    copper.move({ x: 0, y: 0 }, 1, true);
+    const { ctx, calls } = recordingContext();
+    copper.draw(ctx, 1);
+    // 2×2 pad → circumscribed circle radius √2 around the pad center.
+    expect(called(calls, "arc", 0, 0, Math.SQRT2, 0, Math.PI * 2)).toBe(true);
+    const pointRadius = Math.max(0.5, Math.min(2, Math.SQRT2 * 0.3));
+    expect(called(calls, "arc", 0, 0, pointRadius, 0, Math.PI * 2)).toBe(true);
+    expect(strokedWhite(calls)).toBe(true);
   });
 });

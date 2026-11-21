@@ -12,7 +12,7 @@ Copper tools require **calibration** — copper dimensions are real-world, so th
 
 The **Layer** selector at the left end of the toolbar chooses which copper layer you are looking at and drawing on. It filters copper and components to that layer. Photographs follow their eye and opacity controls regardless of layer assignment, so you can compare Front and Back photos together. Through-vias are visible on every layer.
 
-Several photos may share a layer; selecting an image card whose layer differs from the drawing layer also switches the drawing layer.
+Several photos may share a layer. Selecting a photograph on the canvas or its card activates its assigned drawing layer in the toolbar, even if it was already selected. Unassigned photographs leave the drawing layer unchanged. Eye, lock and other card controls do not select the photograph; hiding/showing photos therefore does not switch the drawing layer. Changing a card's Layer assignment still switches to that assigned layer.
 
 Next to the view-flip buttons, four icon-only toggles hide or show overlay families on the canvas: **components**, **traces**, **vias** and **zones**. A hidden family is fully hidden — nothing is drawn, nothing can be clicked, rubber-band selection skips it and new geometry does not snap onto it; an open selection of that family is dropped. The toggles are a view for your eyes only: they never change the saved project, they are not part of undo, and they reset when you switch PCB or project. Arming a placement tool (or revealing an element from the [Issues browser](checking-your-work.md) or a nets list) automatically re-shows the family it lands in, so nothing you place or navigate to ends up invisible.
 
@@ -20,7 +20,7 @@ Next to the view-flip buttons, four icon-only toggles hide or show overlay famil
 
 Right of the layer selector: **Select**, **Place trace**, **Place zone**, **Place via**, and **Place component**.
 
-- **Place trace** — click to start and add corner points at any angle; segments are not restricted to horizontal, vertical or 45°. Nearby pads, vias and traces still snap for connections; hold **Shift** to place a point freely. Double-click or press **Enter** to finish, or **Escape** to cancel. While drawing, a translucent dot showing the trace width follows the cursor.
+- **Place trace** — click to start and add corner points at any angle; segments are not restricted to horizontal, vertical or 45°. Nearby pads, vias and traces still snap for connections; hold **Shift** to place a point freely. Double-click or press **Enter** to finish, or **Escape** to cancel. Before the first click a width dot follows the cursor; while drawing, a white dashed centerline with a thin black outline stays visible against light metal finishes and dark or colored solder masks. A transparent yellow band shows its actual width without hiding the photograph.
 - **Place via** — click to drop a through-via. A translucent ring preview follows the cursor until the click.
 - **Place zone** — click the outline points; the polygon fills while you draw. Finish to commit.
 - **Place component** — opens the component library; see [Components and KiCad libraries](components-and-libraries.md).
@@ -62,7 +62,7 @@ Traces that end without touching a pad, a via or another trace show a **red ring
 
 With the **Select** tool, click a trace, via, zone or component. Copper takes hit-test priority over component bodies, so a click on overlapping copper selects the copper.
 
-Hovering gently highlights what is under the cursor: the trace, via or zone gets a soft white halo, and a component pin lights up. If the hovered copper belongs to a net, the whole net glows as before. Hidden families never highlight.
+Hovering highlights what is under the cursor: a trace, via or component pin is marked with a crisp white circle with a point in its center (zones wear a white outline and fill wash). If the hovered copper belongs to a net, the whole net glows as before. Hidden families never highlight.
 
 The inspector for the selection shows, where applicable:
 
@@ -71,6 +71,10 @@ The inspector for the selection shows, where applicable:
 - **Layer** membership for layer-bound elements.
 
 Editing a trace's vertices reuses the same snap targets as drawing: endpoints of same-layer traces, pads and through-vias snap; hold **Shift** to place freely. A locked element ignores edits until unlocked.
+
+Selected traces and polygon zones show contrasting square handles at every corner and trace endpoint. Drag a square to reshape the object; the other corners stay put. Round handles at segment midpoints let you drag out a new bend or polygon corner, including a zone's closing edge. Midpoints disappear when zoomed out too far to keep the controls distinct; zoom in to add a corner. Simply clicking a midpoint does not insert anything.
+
+The handles follow your live preview. Release applies one undoable edit; **Escape**, pointer cancellation or lost capture discards the drag. Dragging the body away from its handles still moves the whole selection. Zone corners cannot create crossing edges. Shared trace joints move together while locked neighboring traces stay fixed; any new conflicting electrical connection still requires the normal net-join confirmation.
 
 ## Component placement and overlap warnings
 

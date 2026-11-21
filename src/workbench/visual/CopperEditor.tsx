@@ -32,9 +32,38 @@ import {
 } from "./copper";
 import { NetSelector } from "./NetSelector";
 import { loadCopperDefaults, type CopperDefaults } from "./defaults";
+import { drawCopperHandles, drawTraceDraft, hitCopperHandle, type CopperPath } from "./copperHandles";
 
 type Element = CopperTrace | CopperZone | CopperVia;
 type Mode = "select" | "trace" | "zone" | "via";
+
+/** Draws a white circle with a solid center point for hovering a via, trace
+ * or component pad. */
+function drawHoverReticle(
+  ctx: CanvasRenderingContext2D,
+  center: Point,
+  radius: number,
+  scale: number,
+) {
+  ctx.save();
+  // White circle outline (unfilled)
+  ctx.beginPath();
+  ctx.arc(center.x, center.y, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = "#ffffff";
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = 1.5 / scale;
+  ctx.stroke();
+
+  // Solid white point in the center
+  ctx.beginPath();
+  const pointRadius = Math.max(0.5 / scale, Math.min(2 / scale, radius * 0.3));
+  ctx.arc(center.x, center.y, pointRadius, 0, Math.PI * 2);
+  ctx.fillStyle = "#ffffff";
+  ctx.globalAlpha = 1;
+  ctx.fill();
+  ctx.restore();
+}
+
 export function createCopperEditor(
   store: PlacementStore,
   enabled: () => boolean,
@@ -53,11 +82,13 @@ export function createCopperEditor(
   const [highlight, setHighlight] = createSignal("");
   const [hoverNet, setHoverNet] = createSignal("");
   // Element hover (PCBRevEng-style): the trace/via/zone under the cursor and
-  // the component pad under the cursor each get a gentle emphasis in select
-  // mode. View-only, like the net hover — never touches the document.
-  const [hoverId, setHoverId] = createSignal<string | null>(null);
+  // the component pad under the cursor each get a bright white circle in
+  // select mode. View-only, like the net hover — never touches the document.
+  const [hover, setHover] = createSignal<
+    { id: string; point: Point } | null
+  >(null, { equals: (a, b) => a?.id === b?.id });
   const [hoverPad, setHoverPad] = createSignal<
-    { componentId: string; terminal: string } | null
+    { componentId: string; terminal: string; center: Point; radius: number } | null
   >(null, {
     equals: (a, b) =>
       a?.componentId === b?.componentId && a?.terminal === b?.terminal,
@@ -96,6 +127,7 @@ export function createCopperEditor(
     start: Point;
     element: Element;
     vertex: number;
+    inserted: boolean;
     pcb: VisualPcb | undefined;
   } | null = null;
   let revision: VisualPcb | undefined;
@@ -112,7 +144,7 @@ export function createCopperEditor(
     drag = null;
     origin = undefined;
     setHoverNet("");
-    setHoverId(null);
+    setHover(null);
     setHoverPad(null);
     changed();
   };
@@ -121,12 +153,13 @@ export function createCopperEditor(
     setLayer(id);
     setSelected(null);
     setHoverNet("");
-    setHoverId(null);
+    setHover(null);
     setHoverPad(null);
   };
   /** Select an element, switch to its layer and light its whole net — the
    * shared landing behavior for net-navigation requests from the Nets tab,
-   * the sidebar nets browser and stale sessionStorage handoffs. */
+   * the sidebar nets browser and stale sessionStorage handoffs. Revealing a
+   * hidden family first keeps the landing visible. */
   const locate = (elementId: string, netId: string, layerId?: string) => {
     cancel();
     setMode("select");
@@ -156,6 +189,7 @@ export function createCopperEditor(
       setPlacementNet("");
     if (p !== revision) {
       if (modal()) setModal(null);
+      if (drag && p !== drag.pcb) { drag = null; cursor = null; changed(); }
       revision = p;
     }
     if (!enabled()) {
@@ -281,9 +315,12 @@ export function createCopperEditor(
       (netId, name) => {
         if (pcb() !== current) return;
         const next = copy();
+        // Case-insensitive reuse like NetSelector: "gnd" must not fork a
+        // duplicate "GND" net.
         const net = name.trim()
-          ? (next.nets?.find((n) => n.name === name.trim()) ??
-            newNet(next, name))
+          ? (next.nets?.find(
+              (n) => n.name.toLowerCase() === name.trim().toLowerCase(),
+            ) ?? newNet(next, name))
           : next.nets?.find((n) => n.id === netId);
         next.zones!.find((z) => z.id === id)!.netId = net?.id;
         store.visual.replaceCopper(next.id, next);
@@ -385,8 +422,14 @@ export function createCopperEditor(
     }
     return { point: nearest, hit, anchor };
   }
+  function hitHandle(p: Point, scale: number, ids?: ReadonlySet<string>) {
+    if (mode() !== "select") return undefined;
+    return hitCopperHandle(elements().filter((e): e is CopperPath =>
+      "points" in e && !e.locked && e.layerId === layer() && (e.id === selected() || Boolean(ids?.has(e.id)))), p, scale);
+  }
   function hit(p: Point, scale: number) {
     return (
+      hitHandle(p, scale)?.element ??
       elements().find(
         (e) => !("points" in e) && distance(p, e) <= e.diameter / 2 + 5 / scale,
       ) ??
@@ -407,7 +450,7 @@ export function createCopperEditor(
           "points" in e &&
           !("width" in e) &&
           e.layerId === layer() &&
-          inside(p, e.points),
+          (inside(p, e.points) || e.points.some((q, i) => distance(p, project(p, q, e.points[(i + 1) % e.points.length])) <= 5 / scale)),
       )
     );
   }
@@ -461,25 +504,31 @@ export function createCopperEditor(
     }
     if (button !== 0) return false;
     setHoverNet("");
-    setHoverId(null);
+    setHover(null);
     setHoverPad(null);
     if (mode() === "select") {
       setHighlight("");
-      const e = hit(p, scale);
+      const handle = hitHandle(p, scale);
+      const e = handle?.element ?? hit(p, scale);
       setSelected(e?.id ?? null);
       if (!e) return false;
       // Locked elements stay selectable (the inspector still offers net
       // changes and unlocking) but never drag - body or vertex.
       if (e.locked) return true;
-      const vertex =
+      setMessage("");
+      const vertex = handle ? handle.index + (handle.kind === "midpoint" ? 1 : 0) :
         "points" in e
           ? e.points.findIndex((q) => distance(p, q) < 8 / scale)
           : -1;
+      const draft = JSON.parse(JSON.stringify(e)) as Element;
+      if (handle?.kind === "midpoint" && "points" in draft) draft.points.splice(vertex, 0, { ...handle.point });
+      cursor = p;
       drag = {
         pcb: pcb(),
         start: p,
-        element: JSON.parse(JSON.stringify(e)) as Element,
+        element: draft,
         vertex,
+        inserted: handle?.kind === "midpoint",
       };
       return true;
     }
@@ -545,19 +594,24 @@ export function createCopperEditor(
       if (net !== hoverNet()) {
         setHoverNet(net);
       }
-      setHoverId(hit(p, scale)?.id ?? null);
+      const hovered = hit(p, scale);
+      setHover(hovered ? { id: hovered.id, point: p } : null);
       const pad = hitPad(p, scale);
       setHoverPad(
         pad
           ? {
               componentId: pad.attachment.componentId,
               terminal: pad.attachment.terminal,
+              center: pad.padCenter,
+              radius: Math.max(
+                ...pad.points.map((q) => distance(pad.padCenter, q)),
+              ),
             }
           : null,
       );
-    } else if (hoverNet() || hoverId() || hoverPad()) {
+    } else if (hoverNet() || hover() || hoverPad()) {
       setHoverNet("");
-      setHoverId(null);
+      setHover(null);
       setHoverPad(null);
     }
     cursor = snap(p, scale, shift).point;
@@ -566,6 +620,9 @@ export function createCopperEditor(
   }
   function up(p: Point, scale = 1, shift = false) {
     if (!drag) return;
+    if (drag.inserted && distance(p, drag.start) * scale < 3) {
+      drag = null; changed(); return; // a click (including nearby snap targets) never inserts a bend
+    }
     const snapped = snappedDrag(p, scale, shift);
     p = snapped.point;
     const d = drag;
@@ -581,18 +638,22 @@ export function createCopperEditor(
     const dx = p.x - d.start.x,
       dy = p.y - d.start.y;
     if (Math.hypot(dx, dy) < 1e-8) return;
+    const movedIds = [e.id];
     if ("points" in e) {
       if (d.vertex >= 0) {
+        if (d.inserted && "points" in d.element) e.points = d.element.points.map(q => ({ ...q }));
         const before = { ...e.points[d.vertex] };
-        for (const other of all)
+        if (!d.inserted) for (const other of all)
           if (
             "points" in other &&
             "width" in other &&
             "width" in e &&
+            !other.locked &&
             other.layerId === e.layerId
           )
             for (const q of other.points)
               if (distance(q, before) < 1e-8) {
+                movedIds.push(other.id);
                 q.x += dx;
                 q.y += dy;
                 const anchorKey = q === other.points[0] ? "startPad" : q === other.points[other.points.length-1] ? "endPad" : undefined;
@@ -601,7 +662,7 @@ export function createCopperEditor(
                   else delete (other as CopperTrace)[anchorKey];
                 }
               }
-        if (!("width" in e))
+        if (!("width" in e) || d.inserted)
           e.points[d.vertex] = { x: before.x + dx, y: before.y + dy };
       } else e.points = e.points.map((q) => ({ x: q.x + dx, y: q.y + dy }));
       if (!("width" in e) && !validPolygon(e.points)) {
@@ -618,8 +679,21 @@ export function createCopperEditor(
       e.x += dx;
       e.y += dy;
     }
-    commit(next, [e.id]);
+    commit(next, movedIds);
     changed();
+  }
+  /** The same joint motion that release commits, kept entirely outside history. */
+  function previewPoints(e: CopperPath): Point[] {
+    const gesture = drag;
+    if (!gesture || !cursor || gesture.vertex < 0 || !("points" in gesture.element)) return e.points;
+    const dx = cursor.x - gesture.start.x, dy = cursor.y - gesture.start.y;
+    const before = gesture.element.points[gesture.vertex];
+    if (e.id === gesture.element.id) return gesture.element.points.map((q, i) =>
+      (i === gesture.vertex || (!gesture.inserted && "width" in e && distance(q, before) < 1e-8)) ? { x: q.x + dx, y: q.y + dy } : q);
+    if (!gesture.inserted && "width" in e && "width" in gesture.element && !e.locked && e.layerId === gesture.element.layerId) {
+      return e.points.map(q => distance(q, before) < 1e-8 ? { x: q.x + dx, y: q.y + dy } : q);
+    }
+    return e.points;
   }
   const remove = () => {
     const e = element();
@@ -672,12 +746,9 @@ export function createCopperEditor(
         if (!("points" in e) || drag.vertex < 0)
           ctx.translate(cursor.x - drag.start.x, cursor.y - drag.start.y);
       }
-      if (hl && e.netId !== hl && hoverId() !== e.id) ctx.globalAlpha = 0.2;
+      if (hl && e.netId !== hl && hover()?.id !== e.id) ctx.globalAlpha = 0.2;
       const isSel = selected() === e.id || Boolean(selectedIds?.has(e.id));
-      // The hovered element shares the net-highlight halo on its own — the
-      // PCBRevEng-style "a bit highlighted" cue — and never dims for a
-      // concurrently highlighted net.
-      const isHl = Boolean(hl && e.netId === hl) || (hoverId() === e.id && !isSel);
+      const isHl = Boolean(hl && e.netId === hl);
       if (isHl && !isSel) {
         ctx.save();
         if ("points" in e) {
@@ -719,14 +790,7 @@ export function createCopperEditor(
       ctx.lineCap = "round";
       ctx.beginPath();
       if ("points" in e) {
-        e.points.forEach((q, i) => {
-          const moved =
-            drag?.element.id === e.id && drag.vertex === i && cursor
-              ? {
-                  x: q.x + cursor.x - drag.start.x,
-                  y: q.y + cursor.y - drag.start.y,
-                }
-              : q;
+        previewPoints(e).forEach((moved, i) => {
           if (i) ctx.lineTo(moved.x, moved.y);
           else ctx.moveTo(moved.x, moved.y);
         });
@@ -742,17 +806,6 @@ export function createCopperEditor(
           if (!e.netId) ctx.setLineDash([5 / scale, 4 / scale]);
           ctx.stroke();
         }
-        if (isSel) {
-          ctx.setLineDash([]);
-          ctx.fillStyle = "#ffcd11";
-          for (const q of e.points)
-            ctx.fillRect(
-              q.x - 3 / scale,
-              q.y - 3 / scale,
-              6 / scale,
-              6 / scale,
-            );
-        }
       } else {
         ctx.arc(e.x, e.y, (e.diameter + e.drill) / 4, 0, Math.PI * 2);
         ctx.lineWidth = (e.diameter - e.drill) / 2;
@@ -765,6 +818,47 @@ export function createCopperEditor(
           ctx.stroke();
         }
       }
+      // Bright hover cue: a white circle with a point in the center —
+      // centered on a via, at the cursor's crossing point on a trace (never
+      // the whole track), and a white wash over a zone.
+      if (hover()?.id === e.id && !isSel) {
+        const at = hover()!.point;
+        if ("points" in e && "width" in e) {
+          // Circle with center point: project the cursor onto the nearest trace segment
+          // so the target sits on the track under the pointer.
+          const pts = previewPoints(e);
+          let best = { d: Infinity, x: at.x, y: at.y };
+          for (let i = 0; i < pts.length - 1; i++) {
+            const q = project(at, pts[i], pts[i + 1]);
+            const d = distance(at, q);
+            if (d < best.d) best = { d, x: q.x, y: q.y };
+          }
+          drawHoverReticle(
+            ctx,
+            best,
+            Math.max(Number(e.width) / 2 + 3 / scale, 6 / scale),
+            scale,
+          );
+        } else if ("points" in e) {
+          ctx.save();
+          ctx.beginPath();
+          previewPoints(e).forEach((moved, i) => {
+            if (i) ctx.lineTo(moved.x, moved.y);
+            else ctx.moveTo(moved.x, moved.y);
+          });
+          ctx.closePath();
+          ctx.fillStyle = "#ffffff";
+          ctx.globalAlpha = 0.4;
+          ctx.fill();
+          ctx.strokeStyle = "#ffffff";
+          ctx.globalAlpha = 0.9;
+          ctx.lineWidth = 1.5 / scale;
+          ctx.stroke();
+          ctx.restore();
+        } else {
+          drawHoverReticle(ctx, { x: e.x, y: e.y }, e.diameter / 2, scale);
+        }
+      }
       ctx.restore();
       const box = elementBox(e);
       if (isMoved && (offset?.dx || offset?.dy)) {
@@ -772,6 +866,13 @@ export function createCopperEditor(
         box.y += offset.dy;
       }
       if (e.locked) drawLock(ctx, scale, box);
+    }
+    // The hovered component pad gets the same white circle with a center point,
+    // drawn in world space from the spatial index's pad polygon. This pass runs
+    // after the footprint pass, so the circle sits on top of the pad.
+    const hovered = hoverPad();
+    if (hovered && kindVisible("components")) {
+      drawHoverReticle(ctx, hovered.center, hovered.radius, scale);
     }
     // Screen-sized rings stay readable at every zoom. Suppress stale draft positions.
     // The rings diagnose trace endpoints, so they vanish with hidden traces.
@@ -789,7 +890,19 @@ export function createCopperEditor(
       }
       ctx.restore();
     }
-    if (points.length) {
+    // Handles are a final overlay so thick traces, vias and net highlights
+    // cannot cover their contrast. They follow both corner and group drafts.
+    if (mode() === "select") for (const e of [...(kindVisible("traces") ? p.traces ?? [] : []), ...(kindVisible("zones") ? p.zones ?? [] : [])]) {
+      if (e.locked || e.layerId !== layer() || (e.id !== selected() && !selectedIds?.has(e.id))) continue;
+      ctx.save();
+      if (offset?.ids.has(e.id)) ctx.translate(offset.dx, offset.dy);
+      else if (drag?.element.id === e.id && drag.vertex < 0 && cursor) ctx.translate(cursor.x - drag.start.x, cursor.y - drag.start.y);
+      drawCopperHandles(ctx, { ...e, points: previewPoints(e) }, scale);
+      ctx.restore();
+    }
+    if (points.length && mode() === "trace") {
+      drawTraceDraft(ctx, [...points, ...(cursor ? [cursor] : [])], draftWidth, scale);
+    } else if (points.length) {
       ctx.save();
       ctx.strokeStyle = "#ffcd11";
       ctx.lineWidth = mode() === "trace" ? draftWidth : 1.5 / scale;
@@ -998,6 +1111,9 @@ export function createCopperEditor(
               {"width" in e ? "Trace" : "points" in e ? "Zone" : "Through via"}
               {e.locked ? " (locked)" : ""}
             </p>
+            <Show when={"points" in e && !e.locked && mode() === "select"}>
+              <p>Drag square handles to move corners. Drag a round midpoint handle to add a corner.</p>
+            </Show>
             <button
               aria-label={e.locked ? "Unlock element" : "Lock element"}
               aria-pressed={e.locked}
@@ -1374,6 +1490,7 @@ export function createCopperEditor(
     selected,
     setSelected: (id: string | null) => setSelected(id),
     hit: (p: Point, scale: number) => hit(p, scale),
+    hitHandle,
     Toolbar,
     Inspector,
     Dialog,
@@ -1414,9 +1531,9 @@ export function createCopperEditor(
     hoveredPad: () => hoverPad(),
     locate,
     clearHover: () => {
-      if (hoverNet() || hoverId() || hoverPad()) {
+      if (hoverNet() || hover() || hoverPad()) {
         setHoverNet("");
-        setHoverId(null);
+        setHover(null);
         setHoverPad(null);
         changed();
       }
