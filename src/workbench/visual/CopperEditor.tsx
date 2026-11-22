@@ -36,6 +36,7 @@ import {
   drawCopperHandles,
   drawTraceDraft,
   drawZoneDraft,
+  drawZoneHatching,
   hitCopperHandle,
   type CopperPath,
 } from "./copperHandles";
@@ -936,8 +937,9 @@ export function createCopperEditor(
           ctx.stroke();
         } else {
           ctx.closePath();
-          ctx.globalAlpha = 0.22;
+          ctx.globalAlpha = 0.18;
           ctx.fill();
+          drawZoneHatching(ctx, previewPoints(e), color(e), scale);
           ctx.globalAlpha = 1;
           ctx.lineWidth = 1.5 / scale;
           if (!e.netId) ctx.setLineDash([5 / scale, 4 / scale]);

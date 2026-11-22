@@ -119,3 +119,56 @@ export function drawZoneDraft(
   ctx.restore();
 }
 
+/** Draws 45-degree diagonal hatching lines across a zone polygon.
+ * Unassigned zones display grey diagonal hatching lines, and net-assigned
+ * zones display coloured diagonal hatching lines in their net color.
+ * The lines are clipped to the polygon boundary and spaced consistently
+ * in screen pixels across zoom levels so the zone is immediately visible
+ * on board photographs. */
+export function drawZoneHatching(
+  ctx: CanvasRenderingContext2D,
+  pts: Point[],
+  color: string,
+  scale: number,
+  alpha = 0.6,
+): void {
+  if (pts.length < 3 || !Number.isFinite(scale) || scale <= 0) return;
+  let minX = pts[0].x, maxX = pts[0].x, minY = pts[0].y, maxY = pts[0].y;
+  for (let i = 1; i < pts.length; i++) {
+    const p = pts[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+  const w = maxX - minX;
+  const h = maxY - minY;
+  if (w <= 0 || h <= 0) return;
+
+  const desiredScreenSpacing = 12;
+  const step = desiredScreenSpacing / scale;
+  if (!Number.isFinite(step) || step <= 0) return;
+  const effectiveStep = Math.max(step, (w + h) / 300);
+
+  ctx.save();
+  ctx.beginPath();
+  pts.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
+  ctx.closePath();
+  ctx.clip();
+
+  ctx.beginPath();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5 / scale;
+  ctx.globalAlpha = alpha;
+  ctx.lineCap = "butt";
+  ctx.setLineDash([]);
+
+  const startX = Math.floor((minX - h) / effectiveStep) * effectiveStep;
+  for (let x = startX; x <= maxX + effectiveStep; x += effectiveStep) {
+    ctx.moveTo(x, maxY);
+    ctx.lineTo(x + h, minY);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+

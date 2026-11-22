@@ -393,3 +393,113 @@ it("locate() selects the element, lights its net and switches layer", () => {
   // The inspector reflects the selection (lock action available).
   expect(screen.getByRole("button", { name: "Lock element" })).toBeTruthy();
 });
+
+it("renders grey diagonal hatching lines for an unassigned zone", () => {
+  const pcb = structuredClone(store.visual.activePcb()!);
+  pcb.zones = [
+    {
+      id: "zone-unassigned",
+      layerId: editor.layer(),
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 100 },
+        { x: 0, y: 100 },
+      ],
+    },
+  ];
+  store.visual.replaceCopper(pcb.id, pcb);
+
+  const strokes: Array<{ strokeStyle: string; lineWidth: number; globalAlpha: number }> = [];
+  let clipCalled = false;
+  const ctx = {
+    save: vi.fn(),
+    restore: vi.fn(),
+    beginPath: vi.fn(),
+    closePath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    arc: vi.fn(),
+    clip: vi.fn(() => {
+      clipCalled = true;
+    }),
+    fill: vi.fn(),
+    stroke: vi.fn(() => {
+      strokes.push({
+        strokeStyle: String(ctx.strokeStyle),
+        lineWidth: ctx.lineWidth,
+        globalAlpha: ctx.globalAlpha,
+      });
+    }),
+    setLineDash: vi.fn(),
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    globalAlpha: 1,
+    lineCap: "",
+    lineJoin: "",
+  } as unknown as CanvasRenderingContext2D;
+
+  editor.draw(ctx, 1);
+  expect(clipCalled).toBe(true);
+  expect(strokes).toContainEqual(
+    expect.objectContaining({ strokeStyle: "#a0a0a0", globalAlpha: 0.6 }),
+  );
+});
+
+it("renders coloured diagonal hatching lines for a net-assigned zone", () => {
+  const pcb = structuredClone(store.visual.activePcb()!);
+  const netColor = "#e6194b";
+  pcb.nets = [{ id: "net1", name: "VCC", color: netColor }];
+  pcb.zones = [
+    {
+      id: "zone-net",
+      layerId: editor.layer(),
+      netId: "net1",
+      points: [
+        { x: 0, y: 0 },
+        { x: 100, y: 0 },
+        { x: 100, y: 100 },
+        { x: 0, y: 100 },
+      ],
+    },
+  ];
+  store.visual.replaceCopper(pcb.id, pcb);
+
+  const strokes: Array<{ strokeStyle: string; lineWidth: number; globalAlpha: number }> = [];
+  let clipCalled = false;
+  const ctx = {
+    save: vi.fn(),
+    restore: vi.fn(),
+    beginPath: vi.fn(),
+    closePath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    arc: vi.fn(),
+    clip: vi.fn(() => {
+      clipCalled = true;
+    }),
+    fill: vi.fn(),
+    stroke: vi.fn(() => {
+      strokes.push({
+        strokeStyle: String(ctx.strokeStyle),
+        lineWidth: ctx.lineWidth,
+        globalAlpha: ctx.globalAlpha,
+      });
+    }),
+    setLineDash: vi.fn(),
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    globalAlpha: 1,
+    lineCap: "",
+    lineJoin: "",
+  } as unknown as CanvasRenderingContext2D;
+
+  editor.draw(ctx, 1);
+  expect(clipCalled).toBe(true);
+  expect(strokes).toContainEqual(
+    expect.objectContaining({ strokeStyle: netColor, globalAlpha: 0.6 }),
+  );
+});
+
