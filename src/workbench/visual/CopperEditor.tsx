@@ -1,5 +1,5 @@
 import { electricalMembers } from "../electrical/actions";
-import { padPoint } from "../electrical/domain";
+import { padPoint, componentContains } from "../electrical/domain";
 import { createEffect, createSignal, createMemo, For, Show } from "solid-js";
 import type { PlacementStore } from "../placement/store";
 import { ActionIcon } from "../ActionIcon";
@@ -442,9 +442,8 @@ export function createCopperEditor(
     return hitCopperHandle(elements().filter((e): e is CopperPath =>
       "points" in e && !e.locked && e.layerId === layer() && (e.id === selected() || Boolean(ids?.has(e.id)))), p, scale);
   }
-  function hit(p: Point, scale: number) {
+  function hitViaOrTrace(p: Point, scale: number) {
     return (
-      hitHandle(p, scale)?.element ??
       elements().find(
         (e) => !("points" in e) && distance(p, e) <= e.diameter / 2 + 5 / scale,
       ) ??
@@ -459,19 +458,34 @@ export function createCopperEditor(
                 distance(p, project(p, e.points[i], q)) <=
                 e.width / 2 + 5 / scale,
             ),
-      ) ??
-      elements().find(
-        (e) =>
-          "points" in e &&
-          !("width" in e) &&
-          e.layerId === layer() &&
-          (inside(p, e.points) || e.points.some((q, i) => distance(p, project(p, q, e.points[(i + 1) % e.points.length])) <= 5 / scale)),
       )
     );
   }
+  function hitZone(p: Point, scale: number) {
+    return elements().find(
+      (e) =>
+        "points" in e &&
+        !("width" in e) &&
+        e.layerId === layer() &&
+        (inside(p, e.points) ||
+          e.points.some(
+            (q, i) =>
+              distance(p, project(p, q, e.points[(i + 1) % e.points.length])) <=
+              5 / scale,
+          )),
+    );
+  }
+  function hit(p: Point, scale: number) {
+    return (
+      hitHandle(p, scale)?.element ??
+      hitViaOrTrace(p, scale) ??
+      hitZone(p, scale)
+    );
+  }
   function hitNet(p: Point, scale: number): string | undefined {
-    const e = hit(p, scale);
-    if (e?.netId) return e.netId;
+    const handle = hitHandle(p, scale)?.element;
+    const topCopper = handle ?? hitViaOrTrace(p, scale);
+    if (topCopper?.netId) return topCopper.netId;
     for (const c of spatial()?.query({
       left: p.x - 6 / scale,
       right: p.x + 6 / scale,
@@ -489,6 +503,8 @@ export function createCopperEditor(
         }
       }
     }
+    const zone = hitZone(p, scale);
+    if (zone?.netId) return zone.netId;
     return undefined;
   }
   /** The component pad under the cursor (same tolerance and layer/visibility
@@ -614,7 +630,14 @@ export function createCopperEditor(
         setHoverNet("");
       }
       const pad = hitPad(p, scale);
-      let hovered = hit(p, scale);
+      const topCopper = hitHandle(p, scale)?.element ?? hitViaOrTrace(p, scale);
+      const hitComp = kindVisible("components")
+        ? pcb()?.components?.find((c) =>
+            componentContains(c, p, pcb()?.pxPerMm ?? 1, layer()),
+          )
+        : undefined;
+      const zone = !topCopper && !hitComp && !pad ? hitZone(p, scale) : undefined;
+      let hovered = topCopper ?? zone;
       if (pad && hovered) {
         const dPad = distance(p, pad.padCenter);
         const target = hovered;
@@ -627,21 +650,6 @@ export function createCopperEditor(
               .slice(1)
               .map((q, i) => distance(p, project(p, target.points[i], q))),
           );
-        } else {
-          dHover = inside(p, target.points)
-            ? 0
-            : Math.min(
-                ...target.points.map((q, i) =>
-                  distance(
-                    p,
-                    project(
-                      p,
-                      q,
-                      target.points[(i + 1) % target.points.length],
-                    ),
-                  ),
-                ),
-              );
         }
         if (dPad <= dHover) {
           hovered = undefined;
@@ -777,16 +785,19 @@ export function createCopperEditor(
     scale: number,
     offset?: { ids: Set<string>; dx: number; dy: number },
     selectedIds?: Set<string>,
+    pass: "all" | "zones" | "foreground" = "all",
   ) {
     const p = pcb();
     if (!p) return;
     const color = (e: Element) =>
       p.nets?.find((n) => n.id === e.netId)?.color ?? "#a0a0a0";
     const hl = activeHighlight();
+    const shouldDrawZones = pass === "all" || pass === "zones";
+    const shouldDrawForeground = pass === "all" || pass === "foreground";
     for (const e of [
-      ...(kindVisible("zones") ? p.zones ?? [] : []),
-      ...(kindVisible("traces") ? p.traces ?? [] : []),
-      ...(kindVisible("vias") ? p.vias ?? [] : []),
+      ...(shouldDrawZones && kindVisible("zones") ? p.zones ?? [] : []),
+      ...(shouldDrawForeground && kindVisible("traces") ? p.traces ?? [] : []),
+      ...(shouldDrawForeground && kindVisible("vias") ? p.vias ?? [] : []),
     ]) {
       if ("points" in e && e.layerId !== layer()) continue;
       ctx.save();
@@ -881,7 +892,7 @@ export function createCopperEditor(
     }
     // Screen-sized rings stay readable at every zoom. Suppress stale draft positions.
     // The rings diagnose trace endpoints, so they vanish with hidden traces.
-    if (!drag && !offset?.dx && !offset?.dy && kindVisible("traces")) {
+    if (shouldDrawForeground && !drag && !offset?.dx && !offset?.dy && kindVisible("traces")) {
       ctx.save();
       ctx.globalAlpha = hl ? 0.2 : 1;
       ctx.strokeStyle = "#ff5555";
@@ -897,7 +908,7 @@ export function createCopperEditor(
     }
     // Handles are a final overlay so thick traces, vias and net highlights
     // cannot cover their contrast. They follow both corner and group drafts.
-    if (mode() === "select") for (const e of [...(kindVisible("traces") ? p.traces ?? [] : []), ...(kindVisible("zones") ? p.zones ?? [] : [])]) {
+    if (shouldDrawForeground && mode() === "select") for (const e of [...(kindVisible("traces") ? p.traces ?? [] : []), ...(kindVisible("zones") ? p.zones ?? [] : [])]) {
       if (e.locked || e.layerId !== layer() || (e.id !== selected() && !selectedIds?.has(e.id))) continue;
       ctx.save();
       if (offset?.ids.has(e.id)) ctx.translate(offset.dx, offset.dy);
@@ -905,11 +916,12 @@ export function createCopperEditor(
       drawCopperHandles(ctx, { ...e, points: previewPoints(e) }, scale);
       ctx.restore();
     }
-    if (points.length && mode() === "trace") {
+    if (shouldDrawForeground && points.length && mode() === "trace") {
       drawTraceDraft(ctx, [...points, ...(cursor ? [cursor] : [])], draftWidth, scale);
-    } else if (points.length && mode() === "zone") {
+    } else if (shouldDrawZones && points.length && mode() === "zone") {
       drawZoneDraft(ctx, [...points, ...(cursor ? [cursor] : [])], points, scale);
     } else if (
+      shouldDrawForeground &&
       enabled() &&
       (mode() === "via" || mode() === "trace") &&
       cursor &&
@@ -954,57 +966,77 @@ export function createCopperEditor(
         mode() === "select" &&
         (selected() === e?.id || Boolean(selectedIds?.has(e?.id ?? "")));
       if (e && !isSelected) {
-        ctx.save();
         const isMoved = Boolean(offset?.ids.has(e.id));
-        if (isMoved && (offset?.dx || offset?.dy)) {
-          ctx.translate(offset.dx, offset.dy);
-        } else if (drag?.element.id === e.id && cursor) {
-          if (!("points" in e) || drag.vertex < 0)
-            ctx.translate(cursor.x - drag.start.x, cursor.y - drag.start.y);
-        }
         const at = h.point;
         if ("points" in e && "width" in e) {
-          // Circle with center point: project the cursor onto the nearest trace segment
-          // so the target sits on the track under the pointer.
-          const pts = previewPoints(e);
-          let best = { d: Infinity, x: at.x, y: at.y };
-          for (let i = 0; i < pts.length - 1; i++) {
-            const q = project(at, pts[i], pts[i + 1]);
-            const d = distance(at, q);
-            if (d < best.d) best = { d, x: q.x, y: q.y };
+          if (shouldDrawForeground) {
+            ctx.save();
+            if (isMoved && (offset?.dx || offset?.dy)) {
+              ctx.translate(offset.dx, offset.dy);
+            } else if (drag?.element.id === e.id && cursor) {
+              if (!("points" in e) || drag.vertex < 0)
+                ctx.translate(cursor.x - drag.start.x, cursor.y - drag.start.y);
+            }
+            // Circle with center point: project the cursor onto the nearest trace segment
+            // so the target sits on the track under the pointer.
+            const pts = previewPoints(e);
+            let best = { d: Infinity, x: at.x, y: at.y };
+            for (let i = 0; i < pts.length - 1; i++) {
+              const q = project(at, pts[i], pts[i + 1]);
+              const d = distance(at, q);
+              if (d < best.d) best = { d, x: q.x, y: q.y };
+            }
+            drawHoverReticle(
+              ctx,
+              best,
+              Math.max(Number(e.width) / 2 + 3 / scale, 6 / scale),
+              scale,
+            );
+            ctx.restore();
           }
-          drawHoverReticle(
-            ctx,
-            best,
-            Math.max(Number(e.width) / 2 + 3 / scale, 6 / scale),
-            scale,
-          );
         } else if ("points" in e) {
-          ctx.save();
-          ctx.beginPath();
-          previewPoints(e).forEach((moved, i) => {
-            if (i) ctx.lineTo(moved.x, moved.y);
-            else ctx.moveTo(moved.x, moved.y);
-          });
-          ctx.closePath();
-          ctx.fillStyle = "#ffffff";
-          ctx.globalAlpha = 0.4;
-          ctx.fill();
-          ctx.strokeStyle = "#ffffff";
-          ctx.globalAlpha = 0.9;
-          ctx.lineWidth = 1.5 / scale;
-          ctx.stroke();
-          ctx.restore();
+          if (shouldDrawZones) {
+            ctx.save();
+            if (isMoved && (offset?.dx || offset?.dy)) {
+              ctx.translate(offset.dx, offset.dy);
+            } else if (drag?.element.id === e.id && cursor) {
+              if (!("points" in e) || drag.vertex < 0)
+                ctx.translate(cursor.x - drag.start.x, cursor.y - drag.start.y);
+            }
+            ctx.beginPath();
+            previewPoints(e).forEach((moved, i) => {
+              if (i) ctx.lineTo(moved.x, moved.y);
+              else ctx.moveTo(moved.x, moved.y);
+            });
+            ctx.closePath();
+            ctx.fillStyle = "#ffffff";
+            ctx.globalAlpha = 0.4;
+            ctx.fill();
+            ctx.strokeStyle = "#ffffff";
+            ctx.globalAlpha = 0.9;
+            ctx.lineWidth = 1.5 / scale;
+            ctx.stroke();
+            ctx.restore();
+          }
         } else {
-          drawHoverReticle(ctx, { x: e.x, y: e.y }, e.diameter / 2, scale);
+          if (shouldDrawForeground) {
+            ctx.save();
+            if (isMoved && (offset?.dx || offset?.dy)) {
+              ctx.translate(offset.dx, offset.dy);
+            } else if (drag?.element.id === e.id && cursor) {
+              if (!("points" in e) || drag.vertex < 0)
+                ctx.translate(cursor.x - drag.start.x, cursor.y - drag.start.y);
+            }
+            drawHoverReticle(ctx, { x: e.x, y: e.y }, e.diameter / 2, scale);
+            ctx.restore();
+          }
         }
-        ctx.restore();
       }
     }
     // The hovered component pad gets the same white circle with a center point,
     // drawn in world space from the spatial index's pad polygon.
     const hovered = hoverPad();
-    if (hovered && kindVisible("components")) {
+    if (shouldDrawForeground && hovered && kindVisible("components")) {
       drawHoverReticle(ctx, hovered.center, hovered.radius, scale);
     }
   }
@@ -1539,6 +1571,8 @@ export function createCopperEditor(
     selected,
     setSelected: (id: string | null) => setSelected(id),
     hit: (p: Point, scale: number) => hit(p, scale),
+    hitViaOrTrace: (p: Point, scale: number) => hitViaOrTrace(p, scale),
+    hitZone: (p: Point, scale: number) => hitZone(p, scale),
     hitHandle,
     Toolbar,
     Inspector,
@@ -1547,6 +1581,12 @@ export function createCopperEditor(
     move,
     up,
     draw,
+    drawZones: (
+      ctx: CanvasRenderingContext2D,
+      scale: number,
+      offset?: { ids: Set<string>; dx: number; dy: number },
+      selectedIds?: Set<string>,
+    ) => draw(ctx, scale, offset, selectedIds, "zones"),
     cancel,
     finish,
     remove,
@@ -1578,6 +1618,7 @@ export function createCopperEditor(
     drawing: () => mode() !== "select",
     highlightedNet: () => activeHighlight(),
     hoveredPad: () => hoverPad(),
+    hoveredElement: () => hover(),
     locate,
     clearHover: () => {
       if (hoverNet() || hover() || hoverPad()) {

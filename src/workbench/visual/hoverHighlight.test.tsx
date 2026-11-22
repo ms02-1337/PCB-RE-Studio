@@ -291,4 +291,61 @@ describe("component pad hover", () => {
     expect(called(calls, "arc", 0, 0, pointRadius, 0, Math.PI * 2)).toBe(true);
     expect(strokedWhite(calls)).toBe(true);
   });
+
+  it("prioritizes component pad hover over an enclosing zone and renders reticle", () => {
+    store.visual.activePcb()!.zones = [
+      {
+        id: "zone1",
+        layerId: copper.layer(),
+        points: [
+          { x: -20, y: -20 },
+          { x: 30, y: -20 },
+          { x: 30, y: 30 },
+          { x: -20, y: 30 },
+        ],
+        netId: "zoneNet",
+      },
+    ];
+
+    // Hover over pad 1 (0, 0), which is inside zone1: pad takes priority over zone
+    copper.move({ x: 0, y: 0 }, 1, true);
+    expect(copper.hoveredPad()).toMatchObject({ componentId: placedId, terminal: "1" });
+    expect(copper.hoveredElement()).toBeNull();
+
+    // Hover over empty zone area (25, 25): zone highlights
+    copper.move({ x: 25, y: 25 }, 1, true);
+    expect(copper.hoveredPad()).toBeNull();
+    expect(copper.hoveredElement()).toMatchObject({ id: "zone1" });
+  });
+
+  it("supports pass-based drawing for zones and foreground elements", () => {
+    store.visual.activePcb()!.zones = [
+      {
+        id: "zone1",
+        layerId: copper.layer(),
+        points: [
+          { x: -20, y: -20 },
+          { x: 30, y: -20 },
+          { x: 30, y: 30 },
+          { x: -20, y: 30 },
+        ],
+        netId: "zoneNet",
+      },
+    ];
+    copper.move({ x: 0, y: 0 }, 1, true);
+
+    const zonesPass = recordingContext();
+    copper.draw(zonesPass.ctx, 1, undefined, undefined, "zones");
+    // Zones pass draws polygon points (-20,-20)
+    expect(called(zonesPass.calls, "moveTo", -20, -20)).toBe(true);
+    // Zones pass does NOT draw the foreground hover reticle
+    expect(called(zonesPass.calls, "arc", 0, 0, Math.SQRT2, 0, Math.PI * 2)).toBe(false);
+
+    const fgPass = recordingContext();
+    copper.draw(fgPass.ctx, 1, undefined, undefined, "foreground");
+    // Foreground pass draws the hover reticle
+    expect(called(fgPass.calls, "arc", 0, 0, Math.SQRT2, 0, Math.PI * 2)).toBe(true);
+    // Foreground pass does NOT draw zone polygon points
+    expect(called(fgPass.calls, "moveTo", -20, -20)).toBe(false);
+  });
 });

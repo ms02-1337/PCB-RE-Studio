@@ -703,8 +703,9 @@ export function VisualCanvas(props: {
       : undefined;
     const hlNet = props.copper?.highlightedNet?.() ?? "";
     const hoverPad = props.copper?.hoveredPad?.() ?? null;
+    props.copper?.drawZones?.(ctx, scale, multiOffset, selectedCopper);
     props.components?.draw(ctx, scale, multiOffset, selectedComponents, hlNet, hoverPad);
-    props.copper?.draw(ctx, scale, multiOffset, selectedCopper);
+    props.copper?.draw(ctx, scale, multiOffset, selectedCopper, Boolean((props.copper as { drawZones?: unknown } | undefined)?.drawZones) ? "foreground" : "all");
     const issue = props.issueHighlight;
     const target = issue?.issue.target;
     if (target && issue?.session === props.store.projectSession() && issue.issue.pcbId === props.store.visual.activePcb()?.id && target.layerId === props.copper?.layer() && (target.traceId ? props.copper?.selected() === target.traceId : props.components?.selected() === target.componentIds?.[0])) {
@@ -1204,8 +1205,26 @@ export function VisualCanvas(props: {
             return;
           }
 
-          const hitCopper = props.copper?.hit(world, scale);
-          const hitComponent = hitCopper ? undefined : props.components?.hit(world);
+          const copperHandle = props.copper?.hitHandle?.(world, scale, selectedCopper);
+          const topCopper = copperHandle?.element ??
+            (props.copper?.hitViaOrTrace
+              ? props.copper.hitViaOrTrace(world, scale)
+              : props.copper?.hit
+              ? (() => {
+                  const h = props.copper.hit(world, scale);
+                  return h && "points" in h && !("width" in h) ? undefined : h;
+                })()
+              : undefined);
+          const hitComponent = topCopper ? undefined : props.components?.hit(world);
+          const hitCopper =
+            topCopper ??
+            (hitComponent
+              ? undefined
+              : props.copper?.hitZone
+              ? props.copper.hitZone(world, scale)
+              : props.copper?.hit
+              ? props.copper.hit(world, scale)
+              : undefined);
           const hitImg = hitVisualImage(
             images(),
             world.x,

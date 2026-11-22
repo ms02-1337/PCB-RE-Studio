@@ -199,3 +199,127 @@ it("selects region with left drag and multi-moves elements together while ignori
     store.dispose();
   }
 });
+
+it("prioritizes vias/traces over components, and components over zones on click", async () => {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+    left: 0,
+    top: 0,
+    right: 800,
+    bottom: 600,
+    width: 800,
+    height: 600,
+    x: 0,
+    y: 0,
+    toJSON: () => {},
+  });
+  const doc: ProjectDoc = {
+    schemaVersion: 1,
+    name: "Priority",
+    createdAt: "t",
+    updatedAt: "t",
+    types: SEED_TYPES,
+    boards: [],
+    components: [],
+    assets: {},
+    visualEditor: {
+      activePcbId: "pcb",
+      pcbs: [
+        {
+          id: "pcb",
+          name: "PCB",
+          layers: ["front", "back"],
+          images: [],
+          zones: [{ id: "zone1", layerId: "front", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }] }],
+        },
+      ],
+    },
+  };
+  const store = createPlacementStore({ openProject: async () => ({ doc, assets: {}, path: "C:\\test.pcbre" }), save: vi.fn() });
+  await store.openProject("C:\\test.pcbre");
+  store.configureAutosave({ enabled: false, delayMs: 2000 });
+
+  const selectedCopperCalls: (string | null)[] = [];
+  const selectedCompCalls: string[] = [];
+
+  const copper = {
+    layer: () => "front",
+    hitHandle: () => undefined,
+    hitViaOrTrace: (p: { x: number; y: number }) => {
+      // Via located at (50, 50) with radius 1
+      if (Math.hypot(p.x - 50, p.y - 50) <= 1) return { id: "via1" };
+      return undefined;
+    },
+    hitZone: (p: { x: number; y: number }) => {
+      // Zone covers (0, 0) to (100, 100)
+      if (p.x >= 0 && p.x <= 100 && p.y >= 0 && p.y <= 100) return { id: "zone1" };
+      return undefined;
+    },
+    setSelected: (id: string | null) => selectedCopperCalls.push(id),
+    draw: vi.fn(),
+    down: vi.fn(),
+    move: vi.fn(),
+    cancelDrag: vi.fn(),
+    drawing: () => false,
+  } as unknown as CopperEditor;
+
+  const components = {
+    hit: (p: { x: number; y: number }) => {
+      // Component covers (40, 40) to (60, 60)
+      if (p.x >= 40 && p.x <= 60 && p.y >= 40 && p.y <= 60) return { id: "comp1", locked: false };
+      return undefined;
+    },
+    setSelected: (id: string) => selectedCompCalls.push(id),
+    placementActive: () => false,
+    placementGeneration: () => 0,
+    draw: vi.fn(),
+    move: vi.fn(),
+    cancelDrag: vi.fn(),
+  } as unknown as NonNullable<Parameters<typeof VisualCanvas>[0]["components"]>;
+
+  try {
+    render(() => (
+      <VisualCanvas
+        store={store}
+        copper={copper}
+        components={components}
+        selected={null}
+        select={() => {}}
+        active
+        opacityDraft={null}
+        tool={null}
+        flipX={false}
+        flipY={false}
+        onToolEnd={() => {}}
+        onPrompt={() => {}}
+      />
+    ));
+    const canvas = screen.getByLabelText("Visual editor photographs");
+
+    // Click 1: At world (50, 50) -> canvas center (400, 300). All three coincide: via1, comp1, zone1.
+    // Via takes top priority!
+    fireEvent.pointerDown(canvas, { clientX: 400, clientY: 300, button: 0, pointerId: 1 });
+    expect(selectedCopperCalls).toContain("via1");
+
+    selectedCopperCalls.length = 0;
+    selectedCompCalls.length = 0;
+
+    // Click 2: At world (52, 50) -> screen (410, 300). Inside comp1 and zone1, but outside via1.
+    // Component takes priority over zone!
+    fireEvent.pointerDown(canvas, { clientX: 410, clientY: 300, button: 0, pointerId: 1 });
+    expect(selectedCompCalls).toContain("comp1");
+    expect(selectedCopperCalls).toContain(null); // clears copper selection
+
+    selectedCopperCalls.length = 0;
+    selectedCompCalls.length = 0;
+
+    // Click 3: At world (10, 10) -> screen (200, 100). Inside zone1, but outside comp1 and via1.
+    // Zone is selected!
+    fireEvent.pointerDown(canvas, { clientX: 200, clientY: 100, button: 0, pointerId: 1 });
+    expect(selectedCopperCalls).toContain("zone1");
+    expect(selectedCompCalls).toContain(""); // clears component selection
+  } finally {
+    cleanup();
+    store.dispose();
+  }
+});

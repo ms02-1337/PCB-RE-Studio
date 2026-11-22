@@ -60,7 +60,7 @@ Traces that end without touching a pad, a via or another trace show a **red ring
 
 ## Selecting and editing copper
 
-With the **Select** tool, click a trace, via, zone or component. Copper takes hit-test priority over component bodies, so a click on overlapping copper selects the copper.
+With the **Select** tool, click a trace, via, zone or component. Selection and display follow a strict layer hierarchy: **vias and traces** sit on top, followed by **components** (footprints and pads), with copper **zones** on the bottom. Clicking or hovering over a component placed inside a zone selects or highlights the component rather than the enclosing zone, while traces and vias routed across a component pad or zone take top priority.
 
 Hovering highlights what is under the cursor: a trace, via or component pin is marked with a crisp white circle with a point in its center (zones wear a white outline and fill wash). If the hovered copper belongs to a net, the whole net glows as before. Hidden families never highlight.
 
