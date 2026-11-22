@@ -304,6 +304,10 @@
 .ve-copper-inspector { display: grid; gap: 12px; padding: 12px; overflow: auto; }
 .ve-copper-inspector label { display: grid; gap: 4px; }
 .ve-copper-inspector input, .ve-copper-inspector select { min-width: 0; width: 100%; }
+.ve-multi-selection-inspector { display: flex; flex-direction: column; gap: 16px; }
+.ve-multi-title { margin: 0 0 6px 0; font-size: 13px; color: var(--text); }
+.ve-selection-breakdown { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); }
+.ve-multi-net-section { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
 .ve-net-selector { position: relative; display: flex; flex-direction: column; gap: 6px; }
 .ve-net-selector-header { display: flex; justify-content: space-between; align-items: center; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); }
 .ve-net-current-badge { font-weight: 600; text-transform: none; letter-spacing: normal; color: var(--text); display: inline-flex; align-items: center; gap: 5px; }

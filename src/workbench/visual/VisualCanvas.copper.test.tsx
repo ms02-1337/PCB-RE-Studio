@@ -323,3 +323,97 @@ it("prioritizes vias/traces over components, and components over zones on click"
     store.dispose();
   }
 });
+
+it("reports multi-selection changes when Shift-clicking copper elements", async () => {
+  const doc: ProjectDoc = {
+    schemaVersion: 1,
+    name: "Test",
+    createdAt: "t",
+    updatedAt: "t",
+    types: SEED_TYPES,
+    boards: [],
+    components: [],
+    assets: {},
+    visualEditor: {
+      activePcbId: "pcb1",
+      pcbs: [
+        {
+          id: "pcb1",
+          name: "PCB",
+          layers: ["front", "back"],
+          images: [],
+          vias: [
+            { id: "via1", x: 50, y: 50, diameter: 2, drill: 1 },
+            { id: "via2", x: 60, y: 60, diameter: 2, drill: 1 },
+          ],
+          zones: [{ id: "zone1", layerId: "front", points: [{ x: 0, y: 0 }, { x: 100, y: 0 }, { x: 100, y: 100 }, { x: 0, y: 100 }] }],
+        },
+      ],
+    },
+  };
+  const store = createPlacementStore({ openProject: async () => ({ doc, assets: {}, path: "C:\\test.pcbre" }), save: vi.fn() });
+  await store.openProject("C:\\test.pcbre");
+  store.configureAutosave({ enabled: false, delayMs: 2000 });
+
+  let latestSelection: { copperIds: string[]; componentIds: string[]; padIds: string[] } | undefined;
+
+  const copper = {
+    layer: () => "front",
+    hitHandle: () => undefined,
+    hitViaOrTrace: (p: { x: number; y: number }) => {
+      if (Math.hypot(p.x - 50, p.y - 50) <= 2) return { id: "via1" };
+      if (Math.hypot(p.x - 60, p.y - 60) <= 2) return { id: "via2" };
+      return undefined;
+    },
+    hitZone: (p: { x: number; y: number }) => {
+      if (p.x >= 0 && p.x <= 100 && p.y >= 0 && p.y <= 100) return { id: "zone1" };
+      return undefined;
+    },
+    setSelected: vi.fn(),
+    draw: vi.fn(),
+    down: vi.fn(),
+    move: vi.fn(),
+    cancelDrag: vi.fn(),
+    drawing: () => false,
+  } as unknown as CopperEditor;
+
+  try {
+    render(() => (
+      <VisualCanvas
+        store={store}
+        copper={copper}
+        selected={null}
+        select={() => {}}
+        onSelectionChange={(sel) => { latestSelection = sel; }}
+        active
+        opacityDraft={null}
+        tool={null}
+        flipX={false}
+        flipY={false}
+        onToolEnd={() => {}}
+        onPrompt={() => {}}
+      />
+    ));
+    const canvas = screen.getByLabelText("Visual editor photographs");
+
+    // Click 1: Click via1 at world (50, 50) -> screen (50 + 30, 50 + 30) = (80, 80)
+    fireEvent.pointerDown(canvas, { clientX: 80, clientY: 80, button: 0, pointerId: 1 });
+    expect(latestSelection?.copperIds).toEqual(["via1"]);
+
+    // Click 2: Shift-click via2 at world (60, 60) -> screen (60 + 30, 60 + 30) = (90, 90)
+    fireEvent.pointerDown(canvas, { clientX: 90, clientY: 90, button: 0, shiftKey: true, pointerId: 1 });
+    expect(latestSelection?.copperIds).toContain("via1");
+    expect(latestSelection?.copperIds).toContain("via2");
+    expect(latestSelection?.copperIds.length).toBe(2);
+
+    // Click 3: Shift-click zone1 at world (10, 10) -> screen (10 + 30, 10 + 30) = (40, 40)
+    fireEvent.pointerDown(canvas, { clientX: 40, clientY: 40, button: 0, shiftKey: true, pointerId: 1 });
+    expect(latestSelection?.copperIds).toContain("via1");
+    expect(latestSelection?.copperIds).toContain("via2");
+    expect(latestSelection?.copperIds).toContain("zone1");
+    expect(latestSelection?.copperIds.length).toBe(3);
+  } finally {
+    cleanup();
+    store.dispose();
+  }
+});

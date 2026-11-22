@@ -64,7 +64,9 @@ With the **Select** tool, click a trace, via, zone or component. Selection and d
 
 Hovering highlights what is under the cursor: a trace, via or component pin is marked with a crisp white circle with a point in its center (zones wear a white outline and fill wash). If the hovered copper belongs to a net, the whole net glows as before. Hidden families never highlight.
 
-The inspector for the selection shows, where applicable:
+When **multiple elements are selected** (for example, by marquee drag selection or by Shift-clicking several vias, traces, zones, and/or component pads), the right sidebar's **Selection details** panel automatically switches to a multi-selection inspector. It displays the total element count and a breakdown by type (vias, traces, zones, pads, components) along with a **Set net on all elements** selector. Selecting an existing net, creating a new net, or choosing *Unassigned* assigns that net to all selected elements in a single undoable step.
+
+The inspector for a single selection shows, where applicable:
 
 - **Dimensions in millimetres** — trace width, via diameter and drill, zone area.
 - **Net** assignment (the filterable box described above).

@@ -1211,6 +1211,7 @@ export function createComponentEditor(
       selectedIds?: Set<string>,
       highlightNet?: string,
       hoverPad?: { componentId: string; terminal: string } | null,
+      selectedPads?: Set<string>,
     ) => {
       const px = pcb()?.pxPerMm ?? 1;
       // Hidden components are fully hidden: no footprints, labels or overlap
@@ -1255,6 +1256,13 @@ export function createComponentEditor(
         // up (full alpha + white outline) without dimming anything else.
         const padSet = new Set(hlPads ?? []);
         if (hoverPad && hoverPad.componentId === c.id) padSet.add(hoverPad.terminal);
+        if (selectedPads) {
+          for (const key of selectedPads) {
+            if (key.startsWith(c.id + ":")) {
+              padSet.add(key.slice(c.id.length + 1));
+            }
+          }
+        }
         drawFootprint(
           ctx,
           shown[i],

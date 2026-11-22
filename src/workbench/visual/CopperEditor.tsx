@@ -768,6 +768,79 @@ export function createCopperEditor(
     store.visual.replaceCopper(next.id, next);
     setSelected(null);
   };
+  function assignNet(
+    targets: { copperIds?: string[]; padIds?: string[]; componentIds?: string[] },
+    netId: string | undefined,
+  ) {
+    const next = copy();
+    const copperSet = new Set(targets.copperIds ?? []);
+    for (const e of [
+      ...(next.traces ?? []),
+      ...(next.vias ?? []),
+      ...(next.zones ?? []),
+    ]) {
+      if (copperSet.has(e.id)) {
+        if (netId) {
+          e.netId = netId;
+        } else {
+          delete e.netId;
+        }
+      }
+    }
+    const padSet = new Set(targets.padIds ?? []);
+    const compSet = new Set(targets.componentIds ?? []);
+    for (const c of next.components ?? []) {
+      for (const t of c.terminals ?? []) {
+        const padKey = `${c.id}:${t.number}`;
+        if (padSet.has(padKey) || compSet.has(c.id)) {
+          if (netId) {
+            t.netId = netId;
+            t.nc = false;
+          } else {
+            delete t.netId;
+          }
+        }
+      }
+    }
+    store.visual.replaceCopper(next.id, next);
+  }
+  function addAndAssignNet(
+    targets: { copperIds?: string[]; padIds?: string[]; componentIds?: string[] },
+    name: string,
+  ) {
+    const next = copy();
+    next.nets ??= [];
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    let net = next.nets.find(
+      (n) => n.name.toLowerCase() === trimmed.toLowerCase(),
+    );
+    if (!net) {
+      net = newNet(next, trimmed);
+    }
+    const copperSet = new Set(targets.copperIds ?? []);
+    for (const e of [
+      ...(next.traces ?? []),
+      ...(next.vias ?? []),
+      ...(next.zones ?? []),
+    ]) {
+      if (copperSet.has(e.id)) {
+        e.netId = net.id;
+      }
+    }
+    const padSet = new Set(targets.padIds ?? []);
+    const compSet = new Set(targets.componentIds ?? []);
+    for (const c of next.components ?? []) {
+      for (const t of c.terminals ?? []) {
+        const padKey = `${c.id}:${t.number}`;
+        if (padSet.has(padKey) || compSet.has(c.id)) {
+          t.netId = net.id;
+          t.nc = false;
+        }
+      }
+    }
+    store.visual.replaceCopper(next.id, next);
+  }
   function patch(change: (e: Element) => void) {
     const e = element();
     if (!e) return;
@@ -1573,7 +1646,10 @@ export function createCopperEditor(
     hit: (p: Point, scale: number) => hit(p, scale),
     hitViaOrTrace: (p: Point, scale: number) => hitViaOrTrace(p, scale),
     hitZone: (p: Point, scale: number) => hitZone(p, scale),
+    hitPad: (p: Point, scale: number) => hitPad(p, scale),
     hitHandle,
+    assignNet,
+    addAndAssignNet,
     Toolbar,
     Inspector,
     Dialog,

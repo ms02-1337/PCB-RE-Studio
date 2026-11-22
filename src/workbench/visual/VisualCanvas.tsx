@@ -84,6 +84,11 @@ export function VisualCanvas(props: {
   store: PlacementStore;
   selected: string | null;
   select: (id: string | null) => void;
+  onSelectionChange?: (selection: {
+    copperIds: string[];
+    componentIds: string[];
+    padIds: string[];
+  }) => void;
   active: boolean;
   opacityDraft: { id: string; value: number } | null;
   /** Active visual tool owned by the panel; null = idle. */
@@ -149,6 +154,15 @@ export function VisualCanvas(props: {
   const selectedImages = new Set<string>();
   const selectedComponents = new Set<string>();
   const selectedCopper = new Set<string>();
+  const selectedPads = new Set<string>();
+
+  function notifySelection() {
+    props.onSelectionChange?.({
+      copperIds: Array.from(selectedCopper),
+      componentIds: Array.from(selectedComponents),
+      padIds: Array.from(selectedPads),
+    });
+  }
   let boxSelect: {
     startWorld: Point;
     currentWorld: Point;
@@ -704,7 +718,7 @@ export function VisualCanvas(props: {
     const hlNet = props.copper?.highlightedNet?.() ?? "";
     const hoverPad = props.copper?.hoveredPad?.() ?? null;
     props.copper?.drawZones?.(ctx, scale, multiOffset, selectedCopper);
-    props.components?.draw(ctx, scale, multiOffset, selectedComponents, hlNet, hoverPad);
+    props.components?.draw(ctx, scale, multiOffset, selectedComponents, hlNet, hoverPad, selectedPads);
     props.copper?.draw(ctx, scale, multiOffset, selectedCopper, Boolean((props.copper as { drawZones?: unknown } | undefined)?.drawZones) ? "foreground" : "all");
     const issue = props.issueHighlight;
     const target = issue?.issue.target;
@@ -819,6 +833,8 @@ export function VisualCanvas(props: {
       selectedImages.clear();
       selectedComponents.clear();
       selectedCopper.clear();
+      selectedPads.clear();
+      notifySelection();
       const restored = pcbViews.get(nextIdentity);
       initialFitPending = !restored;
       scale = restored?.scale ?? 1;
@@ -1216,6 +1232,7 @@ export function VisualCanvas(props: {
                 })()
               : undefined);
           const hitComponent = topCopper ? undefined : props.components?.hit(world);
+          const hitPad = props.copper?.hitPad?.(world, scale);
           const hitCopper =
             topCopper ??
             (hitComponent
@@ -1234,8 +1251,14 @@ export function VisualCanvas(props: {
           );
 
           const totalSelected =
-            selectedComponents.size + selectedCopper.size + selectedImages.size;
-          const isHitSelected = hitCopper ? selectedCopper.has(hitCopper.id)
+            selectedComponents.size +
+            selectedCopper.size +
+            selectedPads.size +
+            selectedImages.size;
+          const isHitSelected = hitCopper
+            ? selectedCopper.has(hitCopper.id)
+            : hitPad && selectedPads.has(`${hitPad.attachment.componentId}:${hitPad.attachment.terminal}`)
+            ? true
             : hitComponent ? selectedComponents.has(hitComponent.id)
             : hitImg && !hitImg.locked && selectedImages.has(hitImg.id);
 
@@ -1248,16 +1271,48 @@ export function VisualCanvas(props: {
             return;
           }
 
+          if (e.shiftKey && hitPad) {
+            const padKey = `${hitPad.attachment.componentId}:${hitPad.attachment.terminal}`;
+            if (selectedPads.has(padKey)) {
+              selectedPads.delete(padKey);
+            } else {
+              selectedPads.add(padKey);
+            }
+            props.copper?.setSelected(null);
+            props.components?.setSelected("");
+            props.select(null);
+            notifySelection();
+            redraw();
+            return;
+          }
+
           if (hitComponent) {
             if (!e.shiftKey) {
               selectedComponents.clear();
               selectedCopper.clear();
+              selectedPads.clear();
               selectedImages.clear();
               props.copper?.setSelected(null);
               props.select(null);
+              selectedComponents.add(hitComponent.id);
+              props.components?.setSelected(hitComponent.id);
+            } else {
+              if (selectedComponents.has(hitComponent.id)) {
+                selectedComponents.delete(hitComponent.id);
+              } else {
+                selectedComponents.add(hitComponent.id);
+              }
+              if (selectedComponents.size === 1) {
+                props.components?.setSelected(
+                  selectedComponents.values().next().value ?? "",
+                );
+              } else {
+                props.components?.setSelected("");
+              }
+              props.copper?.setSelected(null);
+              props.select(null);
             }
-            selectedComponents.add(hitComponent.id);
-            props.components?.setSelected(hitComponent.id);
+            notifySelection();
             if (!hitComponent.locked) {
               multiDrag = {
                 startWorld: world,
@@ -1272,12 +1327,29 @@ export function VisualCanvas(props: {
             if (!e.shiftKey) {
               selectedComponents.clear();
               selectedCopper.clear();
+              selectedPads.clear();
               selectedImages.clear();
               props.components?.setSelected("");
               props.select(null);
+              selectedCopper.add(hitCopper.id);
+              props.copper?.setSelected(hitCopper.id);
+            } else {
+              if (selectedCopper.has(hitCopper.id)) {
+                selectedCopper.delete(hitCopper.id);
+              } else {
+                selectedCopper.add(hitCopper.id);
+              }
+              if (selectedCopper.size === 1) {
+                props.copper?.setSelected(
+                  selectedCopper.values().next().value ?? null,
+                );
+              } else {
+                props.copper?.setSelected(null);
+              }
+              props.components?.setSelected("");
+              props.select(null);
             }
-            selectedCopper.add(hitCopper.id);
-            props.copper?.setSelected(hitCopper.id);
+            notifySelection();
             const vertex =
               "points" in hitCopper
                 ? hitCopper.points.findIndex(
@@ -1300,12 +1372,27 @@ export function VisualCanvas(props: {
             if (!e.shiftKey) {
               selectedComponents.clear();
               selectedCopper.clear();
+              selectedPads.clear();
               selectedImages.clear();
               props.components?.setSelected("");
               props.copper?.setSelected(null);
+              selectedImages.add(hitImg.id);
+              props.select(hitImg.id);
+            } else {
+              if (selectedImages.has(hitImg.id)) {
+                selectedImages.delete(hitImg.id);
+              } else {
+                selectedImages.add(hitImg.id);
+              }
+              if (selectedImages.size === 1) {
+                props.select(selectedImages.values().next().value ?? null);
+              } else {
+                props.select(null);
+              }
+              props.copper?.setSelected(null);
+              props.components?.setSelected("");
             }
-            selectedImages.add(hitImg.id);
-            props.select(hitImg.id);
+            notifySelection();
             multiDrag = {
               startWorld: world,
               currentWorld: world,
@@ -1318,10 +1405,12 @@ export function VisualCanvas(props: {
           if (!e.shiftKey) {
             selectedComponents.clear();
             selectedCopper.clear();
+            selectedPads.clear();
             selectedImages.clear();
             props.components?.setSelected("");
             props.copper?.setSelected(null);
             props.select(hitImg?.locked ? hitImg.id : null);
+            notifySelection();
           }
           boxSelect = {
             startWorld: world,
@@ -1479,6 +1568,18 @@ export function VisualCanvas(props: {
                         }
                       }
                     }
+                    for (const pad of c.definition.footprint.pads) {
+                      if (!pad.number) continue;
+                      const center = padPoint(c, pad, pcb?.pxPerMm ?? 1);
+                      if (
+                        center.x >= minX &&
+                        center.x <= maxX &&
+                        center.y >= minY &&
+                        center.y <= maxY
+                      ) {
+                        selectedPads.add(`${c.id}:${pad.number}`);
+                      }
+                    }
                   }
                 }
               }
@@ -1558,6 +1659,7 @@ export function VisualCanvas(props: {
               } else {
                 props.copper?.setSelected(null);
               }
+              notifySelection();
             }
             boxSelect = null;
             redraw();
@@ -1691,9 +1793,11 @@ export function VisualCanvas(props: {
             selectedImages.clear();
             selectedComponents.clear();
             selectedCopper.clear();
+            selectedPads.clear();
             props.select(null);
             props.components?.setSelected("");
             props.copper?.setSelected(null);
+            notifySelection();
             redraw();
           }
           if (e.key === "Delete") {

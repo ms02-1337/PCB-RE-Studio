@@ -24,6 +24,7 @@ import type { VisualToolResult } from "./rotation";
 import { VisualCanvas, type VisualToolPrompt } from "./VisualCanvas";
 import "./visual.css";
 import { createCopperEditor } from "./CopperEditor";
+import { MultiSelectionInspector, type VisualSelection } from "./MultiSelectionInspector";
 
 const TOOLS: Array<{ id: VisualToolId; label: string; title: string }> = [
   {
@@ -181,6 +182,15 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
     request: VisualToolPrompt;
     reply: (value: VisualToolResult) => void;
   } | null>(null);
+  const [canvasSelection, setCanvasSelection] = createSignal<VisualSelection>({
+    copperIds: [],
+    componentIds: [],
+    padIds: [],
+  });
+  const isMultiSelected = createMemo(() => {
+    const sel = canvasSelection();
+    return sel.copperIds.length + sel.componentIds.length + sel.padIds.length > 1;
+  });
   const toolButtons: Partial<Record<VisualToolId, HTMLButtonElement>> = {};
   const selectedImage = createMemo(() => {
     const id = selected();
@@ -992,6 +1002,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           store={props.store}
           selected={selected()}
           select={setSelected}
+          onSelectionChange={setCanvasSelection}
           onImageReadiness={ids => setReadyImages(new Set(ids))}
           selectionGeneration={selectionGeneration()}
           active={props.active}
@@ -1039,8 +1050,19 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
             </button>
           </div>
           <Show when={rightOpen()}>
-            <Show when={components.current()} fallback={<copper.Inspector />}>
-              <components.Inspector />
+            <Show
+              when={isMultiSelected()}
+              fallback={
+                <Show when={components.current()} fallback={<copper.Inspector />}>
+                  <components.Inspector />
+                </Show>
+              }
+            >
+              <MultiSelectionInspector
+                store={props.store}
+                copper={copper}
+                selection={canvasSelection}
+              />
             </Show>
           </Show>
         </aside>
