@@ -410,15 +410,29 @@ it("renders grey diagonal hatching lines for an unassigned zone", () => {
   ];
   store.visual.replaceCopper(pcb.id, pcb);
 
-  const strokes: Array<{ strokeStyle: string; lineWidth: number; globalAlpha: number }> = [];
+  const strokes: Array<{
+    strokeStyle: string;
+    lineWidth: number;
+    globalAlpha: number;
+    dash: number[];
+    path: Array<{ x: number; y: number }>;
+  }> = [];
   let clipCalled = false;
+  let currentPath: Array<{ x: number; y: number }> = [];
+  let currentDash: number[] = [];
   const ctx = {
     save: vi.fn(),
     restore: vi.fn(),
-    beginPath: vi.fn(),
+    beginPath: vi.fn(() => {
+      currentPath = [];
+    }),
     closePath: vi.fn(),
-    moveTo: vi.fn(),
-    lineTo: vi.fn(),
+    moveTo: vi.fn((x: number, y: number) => {
+      currentPath.push({ x, y });
+    }),
+    lineTo: vi.fn((x: number, y: number) => {
+      currentPath.push({ x, y });
+    }),
     arc: vi.fn(),
     clip: vi.fn(() => {
       clipCalled = true;
@@ -429,9 +443,13 @@ it("renders grey diagonal hatching lines for an unassigned zone", () => {
         strokeStyle: String(ctx.strokeStyle),
         lineWidth: ctx.lineWidth,
         globalAlpha: ctx.globalAlpha,
+        dash: [...currentDash],
+        path: [...currentPath],
       });
     }),
-    setLineDash: vi.fn(),
+    setLineDash: vi.fn((d: number[]) => {
+      currentDash = [...d];
+    }),
     fillStyle: "",
     strokeStyle: "",
     lineWidth: 1,
@@ -442,9 +460,25 @@ it("renders grey diagonal hatching lines for an unassigned zone", () => {
 
   editor.draw(ctx, 1);
   expect(clipCalled).toBe(true);
-  expect(strokes).toContainEqual(
-    expect.objectContaining({ strokeStyle: "#a0a0a0", globalAlpha: 0.6 }),
+  // Hatching stroke is drawn inside the clip with solid dash
+  const hatching = strokes.find(
+    (s) => s.strokeStyle === "#a0a0a0" && s.globalAlpha === 0.6,
   );
+  expect(hatching).toBeTruthy();
+  expect(hatching?.dash).toEqual([]);
+
+  // Boundary stroke is drawn with dashed pattern and contains ONLY the zone vertices
+  const boundary = strokes.find(
+    (s) => s.strokeStyle === "#a0a0a0" && s.globalAlpha === 1,
+  );
+  expect(boundary).toBeTruthy();
+  expect(boundary?.dash).toEqual([5, 4]);
+  expect(boundary?.path).toEqual([
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+    { x: 100, y: 100 },
+    { x: 0, y: 100 },
+  ]);
 });
 
 it("renders coloured diagonal hatching lines for a net-assigned zone", () => {
@@ -466,15 +500,29 @@ it("renders coloured diagonal hatching lines for a net-assigned zone", () => {
   ];
   store.visual.replaceCopper(pcb.id, pcb);
 
-  const strokes: Array<{ strokeStyle: string; lineWidth: number; globalAlpha: number }> = [];
+  const strokes: Array<{
+    strokeStyle: string;
+    lineWidth: number;
+    globalAlpha: number;
+    dash: number[];
+    path: Array<{ x: number; y: number }>;
+  }> = [];
   let clipCalled = false;
+  let currentPath: Array<{ x: number; y: number }> = [];
+  let currentDash: number[] = [];
   const ctx = {
     save: vi.fn(),
     restore: vi.fn(),
-    beginPath: vi.fn(),
+    beginPath: vi.fn(() => {
+      currentPath = [];
+    }),
     closePath: vi.fn(),
-    moveTo: vi.fn(),
-    lineTo: vi.fn(),
+    moveTo: vi.fn((x: number, y: number) => {
+      currentPath.push({ x, y });
+    }),
+    lineTo: vi.fn((x: number, y: number) => {
+      currentPath.push({ x, y });
+    }),
     arc: vi.fn(),
     clip: vi.fn(() => {
       clipCalled = true;
@@ -485,9 +533,13 @@ it("renders coloured diagonal hatching lines for a net-assigned zone", () => {
         strokeStyle: String(ctx.strokeStyle),
         lineWidth: ctx.lineWidth,
         globalAlpha: ctx.globalAlpha,
+        dash: [...currentDash],
+        path: [...currentPath],
       });
     }),
-    setLineDash: vi.fn(),
+    setLineDash: vi.fn((d: number[]) => {
+      currentDash = [...d];
+    }),
     fillStyle: "",
     strokeStyle: "",
     lineWidth: 1,
@@ -498,8 +550,24 @@ it("renders coloured diagonal hatching lines for a net-assigned zone", () => {
 
   editor.draw(ctx, 1);
   expect(clipCalled).toBe(true);
-  expect(strokes).toContainEqual(
-    expect.objectContaining({ strokeStyle: netColor, globalAlpha: 0.6 }),
+  // Hatching stroke is drawn with net color and solid dash
+  const hatching = strokes.find(
+    (s) => s.strokeStyle === netColor && s.globalAlpha === 0.6,
   );
+  expect(hatching).toBeTruthy();
+  expect(hatching?.dash).toEqual([]);
+
+  // Boundary stroke is drawn with solid line (dash empty) and contains ONLY the zone vertices
+  const boundary = strokes.find(
+    (s) => s.strokeStyle === netColor && s.globalAlpha === 1,
+  );
+  expect(boundary).toBeTruthy();
+  expect(boundary?.dash).toEqual([]);
+  expect(boundary?.path).toEqual([
+    { x: 0, y: 0 },
+    { x: 100, y: 0 },
+    { x: 100, y: 100 },
+    { x: 0, y: 100 },
+  ]);
 });
 

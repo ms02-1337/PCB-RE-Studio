@@ -169,6 +169,7 @@ export function drawZoneHatching(
     ctx.lineTo(x + h, minY);
   }
   ctx.stroke();
+  ctx.beginPath();
   ctx.restore();
 }
 

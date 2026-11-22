@@ -79,7 +79,7 @@ describe("drawZoneHatching", () => {
       set lineCap(_: string) {},
     } as unknown as CanvasRenderingContext2D;
 
-    return { ctx, strokes, clipCalls };
+    return { ctx, strokes, clipCalls, getCurrentPath: () => [...currentPath] };
   }
 
   it("draws grey diagonal lines for an unassigned zone", () => {
@@ -183,5 +183,17 @@ describe("drawZoneHatching", () => {
     expect(strokes).toHaveLength(1);
     // Number of line vertices is bounded, not millions
     expect(strokes[0].path.length).toBeLessThanOrEqual(650);
+  });
+
+  it("clears the path upon return so subsequent strokes do not redraw diagonal lines", () => {
+    const { ctx, getCurrentPath } = createMockCtx();
+    const polygon: Point[] = [
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+      { x: 0, y: 100 },
+    ];
+    drawZoneHatching(ctx, polygon, "#a0a0a0", 1);
+    expect(getCurrentPath()).toEqual([]);
   });
 });

@@ -940,10 +940,18 @@ export function createCopperEditor(
           ctx.globalAlpha = 0.18;
           ctx.fill();
           drawZoneHatching(ctx, previewPoints(e), color(e), scale);
+          ctx.beginPath();
+          previewPoints(e).forEach((moved, i) => {
+            if (i) ctx.lineTo(moved.x, moved.y);
+            else ctx.moveTo(moved.x, moved.y);
+          });
+          ctx.closePath();
           ctx.globalAlpha = 1;
           ctx.lineWidth = 1.5 / scale;
           if (!e.netId) ctx.setLineDash([5 / scale, 4 / scale]);
+          else ctx.setLineDash([]);
           ctx.stroke();
+          ctx.setLineDash([]);
         }
       } else {
         ctx.arc(e.x, e.y, (e.diameter + e.drill) / 4, 0, Math.PI * 2);
