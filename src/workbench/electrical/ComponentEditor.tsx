@@ -1,6 +1,9 @@
 import { collectPcbIssues } from "../issues";
-import { electricalMembers } from "./actions";
-import { createSignal, createEffect, createMemo, onCleanup, For, Show } from "solid-js";
+import { sameComponentIssueInputs, sameCopperGeometry } from "../visual/copperGeometry";
+import { prepareNetAssignment, type NetAssignment } from "../visual/netAssignment";
+import { createElectricalConnectivity, pruneComponentReferences } from "./actions";
+import { netEditDraft, geometryEditDraft } from "../visual/netEdits";
+import { batch, createSignal, createEffect, createMemo, onCleanup, For, Index, Show } from "solid-js";
 import type { PlacementStore } from "../placement/store";
 import type { Point } from "../placement/projectDoc";
 import type { ComponentDefinition } from "../../bridge/kicad";
@@ -16,11 +19,20 @@ import {
   padPoint,
   terminalNumbers,
 } from "./domain";
-import { mergeNets, newNet, ncContacts } from "../visual/copper";
+import { mergeNets, ncContacts } from "../visual/copper";
 import { layerLabel, visualId, type OverlayVisibility, type VisualPcb } from "../visual/model";
 import { NetSelector } from "../visual/NetSelector";
 import { ComponentManager } from "./ComponentManager";
 import { ActionIcon } from "../ActionIcon";
+
+/** Symbol pin name mapped to a pad ("GND", "VCC", …): the pin's function. */
+function pinFunctionality(c: ElectricalComponent, pad: string): string | undefined {
+  const mapped = c.definition.pinMap[pad];
+  if (!mapped) return undefined;
+  return (c.definition.symbol?.units ?? [])
+    .flatMap((u) => u.pins)
+    .find((p) => p.number === mapped)?.name || undefined;
+}
 export function createComponentEditor(
   store: PlacementStore,
   layer: () => string,
@@ -29,14 +41,20 @@ export function createComponentEditor(
   selectLayer: (id: string) => void = () => {},
   /** View-only overlay filter for placed components; absent = visible. */
   visibility?: OverlayVisibility,
+  /** View-only gate for footprint annotation: references (U1) and footprint
+   * text. Absent = shown. Never affects bounds, hit testing or nets. */
+  showLabels?: () => boolean,
 ) {
   const pcb = store.visual.activePcb,
     [selected, setSelected] = createSignal(""),
+    // Pad row currently highlighted in the inspector, as "componentId:terminal".
+    [padFocus, setPadFocus] = createSignal(""),
     [manager, setManager] = createSignal(false),
     [replacement, setReplacement] = createSignal<string[]>([]),
     [armed, setArmed] = createSignal<ComponentDefinition>(),
     [placementGeneration, setPlacementGeneration] = createSignal(0),
     [placementRotation, setPlacementRotation] = createSignal(0),
+    [placementFlip, setPlacementFlip] = createSignal(false),
     [error, setError] = createSignal(""),
     [pending, setPending] = createSignal<{
       next: VisualPcb;
@@ -44,11 +62,16 @@ export function createComponentEditor(
       ids: string[];
       seeds: string[];
       resume?: () => void;
+      assignment?: NetAssignment;
+      assignmentSession?: number;
+      returnFocus?: HTMLElement;
     } | null>(null),
     [survivor, setSurvivor] = createSignal("");
   let cursor: Point = { x: 0, y: 0 },
     drag: { id: string; start: Point; origin: VisualPcb } | null = null,
     session = "";
+  let pendingNetSelect: HTMLSelectElement | undefined;
+  createEffect(()=>{const state=pending();if (state?.assignment) queueMicrotask(()=>{if (pending()===state) pendingNetSelect?.focus();});});
   const componentLayers = (currentLayerId?: string) => {
     const layers = pcb()?.layers ?? [];
     if (layers.length === 0) return [];
@@ -80,12 +103,16 @@ export function createComponentEditor(
   const current = () => pcb()?.components?.find((c) => c.id === selected());
   /** Derived overlap notification: recomputed from committed placements, so
    * it never touches the document and vanishes as soon as pairs separate. */
-  const persistentIssues = createMemo(() => pcb() ? collectPcbIssues(pcb()!) : []);
+  const issueInputs = createMemo(pcb,undefined,{equals:sameComponentIssueInputs});
+  const persistentIssues = createMemo(() => store.electrical.enabled
+    ? (store.electrical.diagnostics()[pcb()?.id??""]?.data.issues??[]).filter(i=>i.category==="Component issues")
+    : active() && issueInputs() ? collectPcbIssues(issueInputs()!,["Component issues"]) : []);
   createEffect(() => {
     const key = store.projectSession() + ":" + pcb()?.id;
     if (key !== session) {
       session = key;
       setSelected("");
+      setPadFocus("");
       setArmed(undefined);
       setManager(false);
       drag = null;
@@ -127,7 +154,7 @@ export function createComponentEditor(
     if (pending() && pending()!.old !== pcb()) setPending(null);
     if (selected() && !current()) setSelected("");
   });
-  const copy = () => structuredClone(pcb()!);
+  const copy = () => geometryEditDraft(pcb()!);
   const validBoards = (values: VisualPcb[]) => {
     const all = (store.visual.editor()?.pcbs ?? []).map(
         (p) => values.find((v) => v.id === p.id) ?? p,
@@ -157,10 +184,10 @@ export function createComponentEditor(
           }
           marks.add(c.markingId);
         }
-        if (values.includes(p))
-          c.definition.pinMap = Object.fromEntries(
+        if (values.includes(p) && Object.values(c.definition.pinMap).some(v=>!v))
+          c.definition = {...c.definition, pinMap: Object.fromEntries(
             Object.entries(c.definition.pinMap).filter(([, v]) => Boolean(v)),
-          );
+          )};
         const pins = new Set(
           c.definition.symbol?.units.flatMap((u) =>
             u.pins.map((p) => p.number),
@@ -184,22 +211,13 @@ export function createComponentEditor(
     }
     return true;
   };
-  const confirmNc = (next: VisualPcb, old: VisualPcb) => {
-    const geo = (p: VisualPcb) =>
-      JSON.stringify(
-        p.components?.map((c) => [
-          c.id,
-          c.x,
-          c.y,
-          c.rotation,
-          c.scale,
-          c.layerId,
-          c.definition.footprint,
-        ]),
-      );
-    if (geo(next) === geo(old)) return true;
+  const confirmNc = (next: VisualPcb, old: VisualPcb, addedComponent?: string) => {
+    if (!next.components?.some(c => c.terminals.some(t => t.nc))) return true;
+    if (sameCopperGeometry(next,old)) return true;
+    const contacts=ncContacts(next,addedComponent ? new Set([addedComponent]) : undefined);
+    if (!contacts.length) return true;
     const prior = new Set(ncContacts(old)),
-      conflicts = ncContacts(next).filter((id) => !prior.has(id));
+      conflicts = contacts.filter((id) => !prior.has(id));
     if (!conflicts.length) return true;
     if (
       !confirm(
@@ -212,13 +230,22 @@ export function createComponentEditor(
         if (conflicts.includes(c.id + ":" + t.number)) t.nc = false;
     return true;
   };
-  const commit = (next: VisualPcb, seeds: string[]) => {
+  /** Commits structure/field edits. Ordinary movement/placement does not adopt
+   * netted copper underneath it. Explicit net assignment uses its own staged
+   * substitution plan; geometry conflicts still require confirmation here. */
+  const commit = (next: VisualPcb, seeds: string[], adoptNet = true, addedComponent?: string) => {
     const old = pcb();
     if (!old || old.id !== next.id) return;
+    if (store.electrical.enabled) {
+      store.electrical.edit(old,next,seeds,true,adoptNet,false,addedComponent);
+      changed();
+      return;
+    }
     if (!validBoards([next])) return;
-    if (!confirmNc(next, old)) return;
+    if (!confirmNc(next, old, addedComponent)) return;
+    const members = createElectricalConnectivity(next);
     for (const seed of seeds) {
-      const group = electricalMembers(next, [seed]);
+      const group = members([seed]);
       const ids = [
         ...new Set(
           group.map((c) => c.netId).filter((x): x is string => Boolean(x)),
@@ -229,18 +256,20 @@ export function createComponentEditor(
         setSurvivor(ids[0]);
         return;
       }
-      if (ids[0]) for (const c of group) c.netId = ids[0];
+      if (adoptNet && ids[0]) for (const c of group) c.netId = ids[0];
     }
     if (pcb() === old) store.visual.replacePcb(next);
   };
   const applyBatch = (values: VisualPcb[], origin = store.doc()) => {
+    if(store.electrical.enabled){if(store.doc()===origin)store.visual.replacePcbs(values);return;}
     if (store.doc() !== origin || !validBoards(values)) return;
     for (const next of values) {
       const old = store.visual.editor()?.pcbs.find((p) => p.id === next.id);
       if (old && !confirmNc(next, old)) return;
+      const members = createElectricalConnectivity(next);
       for (const c of next.components ?? [])
         for (const t of c.terminals) {
-          const group = electricalMembers(next, [c.id + ":" + t.number]),
+          const group = members([c.id + ":" + t.number]),
             ids = [
               ...new Set(
                 group
@@ -268,11 +297,90 @@ export function createComponentEditor(
     const next = copy(),
       c = next.components?.find((c) => c.id === selected());
     if (!c) return;
+    // Only edits changing a terminal net may adopt contacted copper. Ordinary
+    // rotation, layer and field edits must not silently join it.
+    const netsBefore = c.terminals.map((t) => t.netId ?? "");
     fn(c, next);
+    const adoptNet = c.terminals.some(
+      (t, i) => (t.netId ?? "") !== netsBefore[i],
+    );
     commit(
       next,
       c.terminals.map((t) => c.id + ":" + t.number),
+      adoptNet,
     );
+  };
+  const advanceAssignment = (
+    assignment: NetAssignment,
+    assignmentSession: number,
+    returnFocus?: HTMLElement,
+  ) => {
+    if (
+      pcb() !== assignment.previous ||
+      store.projectSession() !== assignmentSession
+    )
+      return;
+    const ids = assignment.conflict();
+    if (ids)
+      batch(() => {
+        setSurvivor(ids[0]);
+        setPending({
+          old: assignment.previous,
+          next: assignment.next,
+          ids,
+          seeds: [],
+          assignment,
+          assignmentSession,
+          returnFocus,
+        });
+      });
+    else {
+      store.visual.replacePcb(assignment.next);
+      queueMicrotask(() => {
+        if (returnFocus?.isConnected) returnFocus.focus();
+      });
+    }
+  };
+  const assignComponentNet = (terminal: string, id?: string, name?: string) => {
+    const previous = pcb(),
+      c = current();
+    if (!previous || !c) return;
+    if (store.electrical.enabled) {
+      store.electrical.enqueue(previous.id,{kind:"assign",targets:{padIds:[`${c.id}:${terminal}`]},netId:id,name},"Assign pad net");
+      return;
+    }
+    try {
+      const assignment = prepareNetAssignment(
+        previous,
+        { padIds: [`${c.id}:${terminal}`] },
+        id,
+        name,
+      );
+      if (!assignment) return;
+      const returnFocus =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : undefined;
+      if (
+        assignment.clearedNc &&
+        !confirm(
+          `Clear NC on ${assignment.clearedNc} terminal(s) and assign their connected nets?`,
+        )
+      )
+        return;
+      advanceAssignment(assignment, store.projectSession(), returnFocus);
+    } catch (error) {
+      setError(
+        error instanceof Error ? error.message : "The net could not be assigned.",
+      );
+    }
+  };
+  const cancelPending = () => {
+    const restore = pending()?.returnFocus;
+    setPending(null);
+    queueMicrotask(() => {
+      if (restore?.isConnected) restore.focus();
+    });
   };
   // ---- element clipboard (Ctrl+C / Ctrl+V) --------------------------------
   // App-internal clipboard for ONE placed electrical component. Paste
@@ -321,7 +429,9 @@ export function createComponentEditor(
     };
     (next.components ??= []).push(c);
     ensureSchematic(next);
-    commit(next, c.terminals.map((t) => c.id + ":" + t.number));
+    // Placement only positions a fresh component: pads touching existing
+    // copper do not adopt its net (adoption is a net-edit side effect).
+    commit(next, c.terminals.map((t) => c.id + ":" + t.number), false);
     // commit can bail (declined NC dialog): only select a copy that landed.
     if (pcb()?.components?.some((x) => x.id === c.id)) setSelected(c.id);
     return true;
@@ -336,20 +446,10 @@ export function createComponentEditor(
     if (!c) return;
     const next = copy();
     next.components = next.components?.filter((x) => x.id !== c.id);
-    for (const t of next.traces ?? [])
-      for (const key of ["startPad", "endPad"] as const)
-        if (t[key]?.componentId === c.id) delete t[key];
-    if (next.schematic) {
-      next.schematic.units = next.schematic.units.filter(
-        (u) => u.componentId !== c.id,
-      );
-      next.schematic.labels = next.schematic.labels.filter(
-        (l) => l.anchor?.componentId !== c.id,
-      );
-      next.schematic.wires = next.schematic.wires.filter(
-        (w) => w.start?.componentId !== c.id && w.end?.componentId !== c.id,
-      );
-    }
+    // Prunes trace pad anchors, schematic units, anchored labels and wires —
+    // including mid-wire `connections` anchors, which native save rejects as
+    // dangling exactly like start/end anchors.
+    pruneComponentReferences(next, [c.id]);
     store.visual.replacePcb(next);
     setSelected("");
   };
@@ -382,8 +482,11 @@ export function createComponentEditor(
     // A drop into a hidden family would commit an invisible component; the
     // placement ghost is drawn regardless, and arming re-shows the family.
     visibility?.reveal("components");
-    setArmed(structuredClone(d));
+    const snapshot = structuredClone(d);
+    snapshot.pinMap = Object.fromEntries(Object.entries(snapshot.pinMap).filter(([, value]) => Boolean(value)));
+    setArmed(snapshot);
     setPlacementRotation(0);
+    setPlacementFlip(false);
     setPlacementGeneration(n => n + 1);
     changed();
   };
@@ -393,6 +496,11 @@ export function createComponentEditor(
     placementActive: () => Boolean(armed()),
     selected,
     setSelected: (id: string) => setSelected(id),
+    /** Selects a component and focuses its pad row in the inspector table. */
+    focusPad: (componentId: string, terminal: string) => {
+      setSelected(componentId);
+      setPadFocus(`${componentId}:${terminal}`);
+    },
     hit: (p: Point) =>
       visibility?.isVisible("components") === false
         ? undefined
@@ -651,17 +759,117 @@ export function createComponentEditor(
         }
       });
 
-      const componentIssues = () => {
+      const componentIssues = createMemo(() => {
         const c = current();
         return [
           ...(error() ? [error()] : []),
           ...persistentIssues().filter(i => i.category === "Component issues" && (i.severity === "Warning" || i.target?.componentIds?.includes(c?.id ?? ""))).map(i => i.message),
         ];
+      });
+
+      // One pad row: pad number, the mapped symbol pin's function, its net and
+      // the NC flag. A canvas pad click focuses and highlights the row.
+      const TerminalRow = (p: { c: ElectricalComponent; t: ElectricalComponent["terminals"][number] }) => {
+        let row: HTMLTableRowElement | undefined;
+        const focused = () => padFocus() === `${p.c.id}:${p.t.number}`;
+        createEffect(() => {
+          if (focused() && row) {
+            row.scrollIntoView?.({ block: "nearest" });
+            row.focus();
+          }
+        });
+        const functionality = () => pinFunctionality(p.c, p.t.number);
+        return (
+          <tr ref={row} tabindex={-1} classList={{ "component-pad-focus": focused() }}>
+            <td class="component-pad-number-cell">{p.t.number}</td>
+            <td class="component-pad-functionality-cell">
+              <Show
+                when={functionality()}
+                fallback={
+                  p.c.definition.pinMap[p.t.number] ? "—" : <span class="component-pad-unmapped">Unmapped</span>
+                }
+              >
+                {(name) => (
+                  <span class="component-pad-function" title={`Pin ${p.c.definition.pinMap[p.t.number]}`}>
+                    {name()}
+                  </span>
+                )}
+              </Show>
+            </td>
+            <td>
+              <NetSelector
+                compact
+                nets={() => pcb()?.nets ?? []}
+                value={() => p.t.netId ?? ""}
+                ariaLabel={`Net for ${p.c.reference} pad ${p.t.number}`}
+                onChange={(id) => assignComponentNet(p.t.number,id || undefined)}
+                onAdd={(name) => assignComponentNet(p.t.number,undefined,name)}
+              />
+            </td>
+            <td>
+              <input
+                type="checkbox"
+                aria-label={`NC ${p.c.reference} pad ${p.t.number}`}
+                checked={p.t.nc}
+                onChange={(e) => {
+                  if (
+                    e.currentTarget.checked &&
+                    p.t.netId &&
+                    !confirm("Detach net and mark pin NC?")
+                  )
+                    return;
+                  update((v, next) => {
+                    const term = v.terminals.find(
+                      (x) => x.number === p.t.number,
+                    )!;
+                    term.nc = e.currentTarget.checked;
+                    if (term.nc) {
+                      delete term.netId;
+                      for (const w of next.schematic?.wires ?? []) {
+                        if (
+                          w.start?.componentId === v.id &&
+                          w.start.terminal === term.number
+                        )
+                          delete w.start;
+                        if (
+                          w.end?.componentId === v.id &&
+                          w.end.terminal === term.number
+                        )
+                          delete w.end;
+                        w.connections = w.connections?.filter(
+                          (a) =>
+                            a.componentId !== v.id ||
+                            a.terminal !== term.number,
+                        );
+                      }
+                      for (const l of next.schematic?.labels ?? [])
+                        if (
+                          l.anchor?.componentId === v.id &&
+                          l.anchor.terminal === term.number
+                        )
+                          delete l.anchor;
+                    }
+                  });
+                }}
+              />
+            </td>
+          </tr>
+        );
       };
 
       return (
-        <Show when={current()} keyed>
-          {(c) => (
+        <Show when={current()?.id} keyed>
+          {(id) => {
+            // Retain the controls for this selection while immutable edits replace
+            // its data. Keep its last value until Show disposes a removed selection.
+            const c = createMemo<ElectricalComponent>(previous => {
+              const next = current();
+              return next?.id === id ? next : previous;
+            }, current()!);
+            const layerOptions = createMemo(() => componentLayers(c().layerId),undefined,{
+              equals: (a,b) => a.length === b.length && a.every((item,i) => item.id === b[i].id && item.label === b[i].label),
+            });
+            return (
             <div class="component-inspector">
               <div class="component-inspector-title-row">
                 <h3>Component</h3>
@@ -684,7 +892,7 @@ export function createComponentEditor(
                     {fieldLabels[key]}
                     <input
                       aria-label={`Component ${key}`}
-                      value={c[key]}
+                      value={c()[key]}
                       onChange={(e) =>
                         update((v) => {
                           if (
@@ -710,9 +918,9 @@ export function createComponentEditor(
                   Footprint:{" "}
                   <strong
                     class="component-footprint-name"
-                    title={c.definition.footprint.name}
+                    title={c().definition.footprint.name}
                   >
-                    {c.definition.footprint.name}
+                    {c().definition.footprint.name}
                   </strong>
                 </p>
                 <button
@@ -720,34 +928,60 @@ export function createComponentEditor(
                   class="component-action-icon-btn"
                   aria-label="Change footprint / symbol"
                   title="Change footprint / symbol"
-                  disabled={c.locked}
-                  onClick={() => open([c.id])}
+                  disabled={c().locked}
+                  onClick={() => open([c().id])}
                 >
                   <ActionIcon name="replace" />
                 </button>
               </div>
               <p class="component-symbol-text">
-                Symbol: {c.definition.symbol?.name ?? "Generic - unresolved"}
+                Symbol: {c().definition.symbol?.name ?? "Generic - unresolved"}
               </p>
               <label>
                 Layer
                 <select
-                  disabled={c.locked}
+                  disabled={c().locked}
                   aria-label="Component layer"
-                  value={c.layerId}
+                  value={c().layerId}
                   onChange={(e) => {
                     const newLayerId = e.currentTarget.value;
-                    update((v) => {
+                    update((v, next) => {
+                      // Front↔back moves auto-set mirroring (KiCad convention):
+                      // a part seen through the board has mirrored local X.
+                      // Flip changes pad positions, so anchored trace endpoints
+                      // follow via the same moveAttached contract as rotation.
+                      const back = next.layers[next.layers.length - 1];
+                      const old = structuredClone(v);
                       v.layerId = newLayerId;
+                      v.flip = newLayerId === back ? true : undefined;
+                      moveAttached(old, v, next);
                     });
                     selectLayer(newLayerId);
                   }}
                 >
-                  <For each={componentLayers(c.layerId)}>
+                  <For each={layerOptions()}>
                     {(l) => <option value={l.id}>{l.label}</option>}
                   </For>
                 </select>
               </label>
+              <button
+                type="button"
+                class="component-lock-btn"
+                aria-pressed={c().flip ? "true" : "false"}
+                disabled={c().locked}
+                title={c().flip ? "Unmirror component" : "Mirror component (back-side view)"}
+                onClick={() =>
+                  update((v, next) => {
+                    // Manual mirror, same moveAttached contract as rotation:
+                    // anchored trace endpoints re-pin to the mirrored pads.
+                    const old = structuredClone(v);
+                    v.flip = v.flip ? undefined : true;
+                    moveAttached(old, v, next);
+                  })
+                }
+              >
+                <ActionIcon name="Mirror" />{c().flip ? "Mirrored" : "Mirror"}
+              </button>
               <For each={["rotation", "scale"] as const}>
                 {(key) => (
                   <label class="component-numeric-field">
@@ -757,8 +991,8 @@ export function createComponentEditor(
                         type="number"
                         step="0.1"
                         aria-label={`Component ${key}`}
-                        value={c[key]}
-                        disabled={c.locked}
+                        value={c()[key]}
+                        disabled={c().locked}
                         min={key === "scale" ? 0.001 : undefined}
                         onChange={(e) => {
                           const n = +e.currentTarget.value;
@@ -777,7 +1011,7 @@ export function createComponentEditor(
                         class="component-stepper-btn"
                         aria-label={`Decrease component ${key}`}
                         title={`Decrease ${key}`}
-                        disabled={c.locked}
+                        disabled={c().locked}
                         onClick={(e) => {
                           e.preventDefault();
                           const shift = e.shiftKey;
@@ -805,7 +1039,7 @@ export function createComponentEditor(
                         class="component-stepper-btn"
                         aria-label={`Increase component ${key}`}
                         title={`Increase ${key}`}
-                        disabled={c.locked}
+                        disabled={c().locked}
                         onClick={(e) => {
                           e.preventDefault();
                           const shift = e.shiftKey;
@@ -833,7 +1067,7 @@ export function createComponentEditor(
                 )}
               </For>
               <BoardMappingSelector
-                value={() => c.markingId}
+                value={() => c().markingId}
                 onChange={(markingId) =>
                   update((v) => {
                     const mark = store
@@ -851,108 +1085,16 @@ export function createComponentEditor(
               <table>
                 <thead>
                   <tr>
-                    <th>Pad / Pin</th>
-                    <th>Net</th>
-                    <th>NC</th>
+                    <th class="component-pad-head-pad">Pad</th>
+                    <th class="component-pad-head-func">Func</th>
+                    <th class="component-pad-head-net">Net</th>
+                    <th class="component-pad-head-nc">NC</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <For each={c.terminals}>
-                    {(t) => (
-                      <tr>
-                        <td>
-                          {t.number} /{" "}
-                          {c.definition.pinMap[t.number] ?? "Unmapped"}
-                        </td>
-                        <td>
-                          <NetSelector
-                            compact
-                            nets={() => pcb()?.nets ?? []}
-                            value={() => t.netId ?? ""}
-                            ariaLabel={`Net for ${c.reference} pad ${t.number}`}
-                            onChange={(id) => {
-                              if (t.nc && !confirm("Clear NC and assign net?"))
-                                return;
-                              update((v) => {
-                                const term = v.terminals.find(
-                                  (x) => x.number === t.number,
-                                )!;
-                                term.nc = false;
-                                term.netId = id || undefined;
-                              });
-                            }}
-                            onAdd={(name) => {
-                              const trimmed = name.trim();
-                              if (!trimmed) return;
-                              if (t.nc && !confirm("Clear NC and assign net?"))
-                                return;
-                              update((v, next) => {
-                                next.nets ??= [];
-                                let net = next.nets.find(
-                                  (n) =>
-                                    n.name.toLowerCase() ===
-                                    trimmed.toLowerCase(),
-                                );
-                                if (!net) net = newNet(next, trimmed);
-                                const term = v.terminals.find(
-                                  (x) => x.number === t.number,
-                                )!;
-                                term.nc = false;
-                                term.netId = net.id;
-                              });
-                            }}
-                          />
-                        </td>
-                        <td>
-                          <input
-                            type="checkbox"
-                            aria-label={`NC ${c.reference} pad ${t.number}`}
-                            checked={t.nc}
-                            onChange={(e) => {
-                              if (
-                                e.currentTarget.checked &&
-                                t.netId &&
-                                !confirm("Detach net and mark pin NC?")
-                              )
-                                return;
-                              update((v, next) => {
-                                const term = v.terminals.find(
-                                  (x) => x.number === t.number,
-                                )!;
-                                term.nc = e.currentTarget.checked;
-                                if (term.nc) {
-                                  delete term.netId;
-                                  for (const w of next.schematic?.wires ?? []) {
-                                    if (
-                                      w.start?.componentId === v.id &&
-                                      w.start.terminal === term.number
-                                    )
-                                      delete w.start;
-                                    if (
-                                      w.end?.componentId === v.id &&
-                                      w.end.terminal === term.number
-                                    )
-                                      delete w.end;
-                                    w.connections = w.connections?.filter(
-                                      (a) =>
-                                        a.componentId !== v.id ||
-                                        a.terminal !== term.number,
-                                    );
-                                  }
-                                  for (const l of next.schematic?.labels ?? [])
-                                    if (
-                                      l.anchor?.componentId === v.id &&
-                                      l.anchor.terminal === term.number
-                                    )
-                                      delete l.anchor;
-                                }
-                              });
-                            }}
-                          />
-                        </td>
-                      </tr>
-                    )}
-                  </For>
+                  <Index each={c().terminals}>
+                    {(t) => <TerminalRow c={c()} t={t()} />}
+                  </Index>
                 </tbody>
               </table>
               <div class="component-inspector-actions">
@@ -962,7 +1104,7 @@ export function createComponentEditor(
                   onClick={() => {
                     sessionStorage.setItem(
                       "electrical-schematic-navigation",
-                      JSON.stringify({ componentId: c.id }),
+                      JSON.stringify({ componentId: c().id }),
                     );
                     window.dispatchEvent(
                       new CustomEvent("electrical-navigate", {
@@ -976,22 +1118,22 @@ export function createComponentEditor(
                 <button
                   type="button"
                   class="component-lock-btn"
-                  aria-pressed={c.locked ? "true" : "false"}
-                  title={c.locked ? "Unlock component" : "Lock component"}
+                  aria-pressed={c().locked ? "true" : "false"}
+                  title={c().locked ? "Unlock component" : "Lock component"}
                   onClick={() =>
                     update((v) => {
                       v.locked = !v.locked;
                     })
                   }
                 >
-                  <ActionIcon name="Lock" />{c.locked ? "Locked" : "Lock"}
+                  <ActionIcon name="Lock" />{c().locked ? "Locked" : "Lock"}
                 </button>
                 <button
                   type="button"
                   class="component-action-icon-btn danger"
-                  disabled={c.locked}
+                  disabled={c().locked}
                   aria-label="Delete component"
-                  title={c.locked ? "Component is locked" : "Delete component"}
+                  title={c().locked ? "Component is locked" : "Delete component"}
                   onClick={remove}
                 >
                   <ActionIcon name="Delete" />
@@ -1037,7 +1179,7 @@ export function createComponentEditor(
                 </div>
               </Show>
             </div>
-          )}
+          );}}
         </Show>
       );
     },
@@ -1052,15 +1194,26 @@ export function createComponentEditor(
                 role="dialog"
                 aria-modal="true"
                 aria-label="Join component nets"
+                onKeyDown={event=>{
+                  if (event.key==="Escape") {event.stopPropagation();cancelPending();}
+                  if (event.key==="Tab") {
+                    const items=[...event.currentTarget.querySelectorAll<HTMLElement>("button,select")];
+                    if (event.shiftKey && document.activeElement===items[0]) {event.preventDefault();items.at(-1)?.focus();}
+                    else if (!event.shiftKey && document.activeElement===items.at(-1)) {event.preventDefault();items[0]?.focus();}
+                  }
+                }}
               >
                 <header class="dialog-header">
                   <h2>Join component nets</h2>
                 </header>
                 <div class="dialog-content">
                   <p>
-                    This edit joins assigned nets. Select the net to retain.
+                    {state.assignment
+                      ? `${state.next.nets?.find(n=>n.id===state.ids[1])?.name} → ${state.next.nets?.find(n=>n.id===state.ids[0])?.name}: replace this net throughout the PCB. Cancel discards the entire assignment.`
+                      : "This edit joins assigned nets. Select the net to retain."}
                   </p>
                   <select
+                    ref={pendingNetSelect}
                     aria-label="Surviving net"
                     value={survivor()}
                     onChange={(e) => setSurvivor(e.currentTarget.value)}
@@ -1075,12 +1228,19 @@ export function createComponentEditor(
                   </select>
                 </div>
                 <footer class="dialog-actions">
-                  <button onClick={() => setPending(null)}>
+                  <button onClick={cancelPending}>
                     Cancel
                   </button>
                   <button
                     onClick={() => {
                       if (pcb() === state.old) {
+                        if (state.assignment) {
+                          if (store.projectSession()!==state.assignmentSession) {cancelPending();return;}
+                          const error=state.assignment.validate(survivor());if (error) {setError(error);return;}
+                          state.assignment.accept(survivor());setPending(null);
+                          advanceAssignment(state.assignment,state.assignmentSession!,state.returnFocus);
+                          return;
+                        }
                         mergeNets(state.next, state.ids, survivor());
                         setPending(null);
                         if (state.resume) state.resume();
@@ -1151,14 +1311,24 @@ export function createComponentEditor(
           setError("Calibrate the PCB before placement.");
           return true;
         }
-        const next = copy(),
-          c = createInstance(next, armed()!, p, targetPlacementLayer(next));
+        const previous = pcb()!;
+        const next = store.electrical.enabled ? {
+          ...previous,
+          components: [...(previous.components ?? [])],
+          schematic: previous.schematic ? { ...previous.schematic, units: [...previous.schematic.units] } : undefined,
+        } : netEditDraft(previous),
+          c = createInstance(next, armed()!, p, targetPlacementLayer(next), true);
+        if (!store.electrical.enabled && next.schematic) next.schematic.units = [...next.schematic.units];
         c.rotation = placementRotation();
+        if (placementFlip()) c.flip = true;
         (next.components ??= []).push(c);
         ensureSchematic(next);
+        // Fresh placement: pads do not adopt nets from copper they touch.
         commit(
           next,
           c.terminals.map((t) => c.id + ":" + t.number),
+          false,
+          c.id,
         );
         setSelected(c.id);
         return true;
@@ -1182,7 +1352,7 @@ export function createComponentEditor(
       if (!drag) return;
       const d = drag;
       drag = null;
-      if (pcb() !== d.origin) return;
+      if (pcb() !== d.origin || (p.x === d.start.x && p.y === d.start.y)) return;
       const next = copy(),
         c = next.components?.find((c) => c.id === d.id);
       if (!c) return;
@@ -1190,9 +1360,12 @@ export function createComponentEditor(
       c.x += p.x - d.start.x;
       c.y += p.y - d.start.y;
       moveAttached(before, c, next);
+      // Moving a component over vias/zones/traces must not silently assign
+      // their nets to the pads; only explicit net edits adopt.
       commit(
         next,
         c.terminals.map((t) => c.id + ":" + t.number),
+        false,
       );
     },
     cancelDrag: () => {
@@ -1240,7 +1413,14 @@ export function createComponentEditor(
       const netColorMap = new Map<string, string>(
         pcb()?.nets?.map((n) => [n.id, n.color]) ?? [],
       );
+      const pendingIds=store.electrical.pendingIds(pcb()?.id??"");
+      const transform=typeof ctx.getTransform==="function"?ctx.getTransform():undefined;
       for (const [i, c] of visible.entries()) {
+        const box=componentWorldBounds(shown[i],px);
+        if(transform&&box&&ctx.canvas){
+          const corners=[{x:box.minX,y:box.minY},{x:box.maxX,y:box.minY},{x:box.maxX,y:box.maxY},{x:box.minX,y:box.maxY}].map(p=>({x:transform.a*p.x+transform.c*p.y+transform.e,y:transform.b*p.x+transform.d*p.y+transform.f}));
+          if(corners.every(p=>p.x < -32)||corners.every(p=>p.x > ctx.canvas.width+32)||corners.every(p=>p.y < -32)||corners.every(p=>p.y > ctx.canvas.height+32))continue;
+        }
         const isSel = c.id === selected() || Boolean(selectedIds?.has(c.id));
         const hlPads = highlightNet
           ? new Set(
@@ -1274,16 +1454,21 @@ export function createComponentEditor(
             const term = c.terminals?.find((t) => t.number === padNumber);
             return term?.netId ? netColorMap.get(term.netId) : undefined;
           },
+          showLabels?.() ?? true,
+          true, // unassignedPadStyle: netless pads render black with a white border
+          layer(),
         );
+        if(c.layerId===layer()&&pendingIds.has(c.id)&&box){ctx.save();ctx.strokeStyle="#ffffff";ctx.lineWidth=2/scale;ctx.setLineDash([5/scale,4/scale]);ctx.strokeRect(box.minX,box.minY,box.maxX-box.minX,box.maxY-box.minY);ctx.restore();}
       }
       const ghost =
         armed() && pcb()?.pxPerMm
           ? (() => {
-              const c = createInstance(pcb()!, armed()!, cursor, targetPlacementLayer());
+              const c = createInstance(pcb()!, armed()!, cursor, targetPlacementLayer(), true);
               c.rotation = placementRotation();
+              if (placementFlip()) c.flip = true;
               ctx.save();
               ctx.globalAlpha = 0.5;
-              drawFootprint(ctx, c, px, "#ffcd11");
+              drawFootprint(ctx, c, px, "#ffcd11", undefined, false, undefined, showLabels?.() ?? true, true, layer());
               ctx.restore();
               return c;
             })()
@@ -1291,7 +1476,12 @@ export function createComponentEditor(
       // Overlap notification: dashed danger outlines around components whose
       // footprint extents collide or nearly do — including the placement
       // ghost, so a bad drop is flagged before it happens.
-      const pairs = componentProximities(ghost ? [...shown, ghost] : shown, px);
+      const byId=new Map(shown.map(c=>[c.id,c]));
+      const pairs = store.electrical.enabled
+        ? (store.electrical.diagnostics()[pcb()?.id??""]?.data.overlaps??[]).flatMap(([a,b])=>{
+          const first=byId.get(a),second=byId.get(b);return first&&second?[{a:first,b:second}]:[];
+        })
+        : componentProximities(ghost ? [...shown, ghost] : shown, px);
       if (pairs.length) {
         const offenders = new Set<ElectricalComponent>();
         for (const pair of pairs) {
@@ -1304,6 +1494,7 @@ export function createComponentEditor(
         ctx.lineWidth = lineWidth;
         ctx.setLineDash([lineWidth * 2.5, lineWidth * 2]);
         for (const c of offenders) {
+          if (c.layerId !== layer()) continue;
           // Dimmed (net-highlight) footprints keep their muted look.
           if (
             highlightNet &&
@@ -1326,6 +1517,27 @@ export function createComponentEditor(
       if (key.toLowerCase() === "r" && armed()) {
         setPlacementRotation((n) => (n + 90) % 360);
         changed();
+        return true;
+      }
+      // F mirrors the placement ghost across its local X axis — the only way
+      // to express a back-side part whose pin 1 sits on the mirrored side.
+      if (key.toLowerCase() === "f" && armed()) {
+        setPlacementFlip((f) => !f);
+        changed();
+        return true;
+      }
+      // R with a placed selection rotates it 90° clockwise. Locked parts are
+      // read-only: they leave the key to other handlers (false, not consumed).
+      if (key.toLowerCase() === "r" && current() && !current()!.locked) {
+        update((v, next) => {
+          // Same contract as the numeric rotation field: capture the old pose
+          // so traces anchored to this component's pads follow the rotation
+          // instead of detaching (their endpoints re-pin to the new pad
+          // centers in the same single mutation).
+          const old = structuredClone(v);
+          v.rotation = ((v.rotation + 90) % 360 + 360) % 360;
+          moveAttached(old, v, next);
+        });
         return true;
       }
       if (key === "Escape") {

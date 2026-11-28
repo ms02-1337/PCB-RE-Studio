@@ -2,6 +2,26 @@ import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 export const hasNativeWindow = () => isTauri();
+/** Native titlebar, Alt+F4 and programmatic close share the pending-edit barrier. */
+export async function watchPendingClose(
+  pending: () => boolean,
+  finish: () => Promise<boolean>,
+  release: () => void,
+): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const window = getCurrentWindow();
+  let accepted = false, running = false, active = true;
+  const unlisten = await window.onCloseRequested(event => {
+    if (accepted || (!running && !pending())) return;
+    event.preventDefault();
+    if (running) return;
+    running = true;
+    void finish().then(async ok => {
+      if (ok && active) { accepted = true; await window.close(); }
+    }).catch(() => { accepted = false; }).finally(() => { running = false; release(); });
+  });
+  return () => { active = false; unlisten(); };
+}
 export type WindowAction =
   "minimize" | "toggleMaximize" | "close" | "startDragging";
 export async function runWindowAction(action: WindowAction): Promise<void> {

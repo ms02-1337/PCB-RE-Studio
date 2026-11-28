@@ -1,13 +1,20 @@
-import { padCopperContains, padContours, padHole } from "./padGeometry";
+import { padCopperContains } from "./padGeometry";
+import { padLocalGeometry } from "./padLocalGeometry";
 import type { Point } from "../placement/projectDoc";
 import type { VisualPcb } from "../visual/model";
 import { visualId } from "../visual/model";
-import type { ElectricalComponent } from "./model";
+import type { ElectricalComponent, SchematicDocument, WireAnchor } from "./model";
 import type { ComponentDefinition, KFootprint, KGraphic } from "../../bridge/kicad";
 
-/** KiCad field placeholders (e.g. "${REFERENCE}") are substituted per placement, never painted literally. */
+/** KiCad field placeholders (e.g. "${REFERENCE}") and the fp_text reference
+ * stub convention ("REF**"/"REF*") are substituted per placement: never
+ * painted literally and never part of the footprint extents. */
 export function isPlaceholderText(g: KGraphic): boolean {
-  return g.kind === "text" && (g.text?.includes("${") ?? false);
+  return (
+    g.kind === "text" &&
+    ((g.text?.includes("${") ?? false) ||
+      /^REF\*+$/.test((g.text ?? "").trim()))
+  );
 }
 export interface Bounds {
   minX: number;
@@ -15,11 +22,21 @@ export interface Bounds {
   maxX: number;
   maxY: number;
 }
+const contourPaths=new WeakMap<Point[],Path2D>();
+function contourPath(points:Point[]):Path2D|undefined {
+  if(typeof Path2D==="undefined"||!points.length)return;
+  let path=contourPaths.get(points);
+  if(!path){path=new Path2D();path.moveTo(points[0].x,points[0].y);for(let i=1;i<points.length;i++)path.lineTo(points[i].x,points[i].y);path.closePath();contourPaths.set(points,path);}
+  return path;
+}
 /** Axis-aligned limit of the drawn footprint geometry (graphics anchors plus pad extents), in local units. */
 export function footprintBounds(fp: KFootprint): Bounds | undefined {
   const points: Point[] = [];
   for (const g of fp.graphics) {
-    if (isPlaceholderText(g)) continue;
+    // Text is annotation, not body: reference/value anchors routinely sit
+    // far outside the courtyard (generators offset them), so extents come
+    // from drawn geometry and pads only.
+    if (g.kind === "text") continue;
     points.push(...g.points);
   }
   for (const pad of fp.pads) {
@@ -40,10 +57,14 @@ export function padPoint(
   pxPerMm: number,
 ): Point {
   const a = (c.rotation * Math.PI) / 180,
-    s = c.scale * pxPerMm;
+    s = c.scale * pxPerMm,
+    // Flipped (back-side) components mirror local X before rotation; the
+    // same term appears in localPoint, drawFootprint and
+    // componentWorldBounds so pads, hit tests and copper contact agree.
+    x = c.flip ? -p.x : p.x;
   return {
-    x: c.x + (p.x * Math.cos(a) - p.y * Math.sin(a)) * s,
-    y: c.y + (p.x * Math.sin(a) + p.y * Math.cos(a)) * s,
+    x: c.x + (x * Math.cos(a) - p.y * Math.sin(a)) * s,
+    y: c.y + (x * Math.sin(a) + p.y * Math.cos(a)) * s,
   };
 }
 export function localPoint(
@@ -54,11 +75,10 @@ export function localPoint(
   const a = (-c.rotation * Math.PI) / 180,
     s = c.scale * pxPerMm,
     x = (p.x - c.x) / s,
-    y = (p.y - c.y) / s;
-  return {
-    x: x * Math.cos(a) - y * Math.sin(a),
-    y: x * Math.sin(a) + y * Math.cos(a),
-  };
+    y = (p.y - c.y) / s,
+    rx = x * Math.cos(a) - y * Math.sin(a),
+    ry = x * Math.sin(a) + y * Math.cos(a);
+  return { x: c.flip ? -rx : rx, y: ry };
 }
 export const padContains = padCopperContains;
 export function terminalNumbers(d: ComponentDefinition) {
@@ -76,13 +96,15 @@ export function createInstance(
   d: ComponentDefinition,
   p: Point,
   layerId: string,
+  sharedDefinition = false,
 ): ElectricalComponent {
   let n = 1;
   const prefix = d.referencePrefix || "U";
-  while (pcb.components?.some((c) => c.reference === prefix + n)) n++;
+  const references=new Set(pcb.components?.map(c=>c.reference.toLowerCase()));
+  while (references.has((prefix+n).toLowerCase())) n++;
   return {
     id: visualId(),
-    definition: structuredClone(d),
+    definition: sharedDefinition ? d : structuredClone(d),
     reference: prefix + n,
     value: d.value,
     partName: d.partName,
@@ -99,6 +121,7 @@ export function createInstance(
 }
 export function ensureSchematic(pcb: VisualPcb) {
   pcb.schematic ??= { units: [], wires: [], labels: [] };
+  const placed=new Set(pcb.schematic.units.map(u=>`${u.componentId}:${u.unit}`));
   for (const c of pcb.components ?? []) {
     const units = [
       ...new Set(
@@ -109,9 +132,7 @@ export function ensureSchematic(pcb: VisualPcb) {
     ];
     for (const unit of units)
       if (
-        !pcb.schematic.units.some(
-          (u) => u.componentId === c.id && u.unit === unit,
-        )
+        !placed.has(`${c.id}:${unit}`)
       ) {
         const n = pcb.schematic.units.length;
         pcb.schematic.units.push({
@@ -122,6 +143,7 @@ export function ensureSchematic(pcb: VisualPcb) {
           y: 30 + Math.floor(n / 5) * 50,
           rotation: 0,
         });
+        placed.add(`${c.id}:${unit}`);
       }
   }
 }
@@ -148,9 +170,11 @@ export function mapReplacement(c: ElectricalComponent, d: ComponentDefinition) {
 export function drawGraphics(
   ctx: CanvasRenderingContext2D,
   graphics: KGraphic[],
+  showText = true,
 ) {
   for (const g of graphics) {
     if (isPlaceholderText(g)) continue;
+    if (g.kind === "text" && !showText) continue;
     ctx.lineWidth = g.width || 0.15;
     ctx.beginPath();
     const a = g.points[0],
@@ -180,7 +204,11 @@ export function drawFootprint(
   highlightPads?: Set<string>,
   dimmed?: boolean,
   padColors?: Map<string, string> | Record<string, string> | ((padNumber: string) => string | undefined),
+  showLabels = true,
+  unassignedPadStyle = false,
+  layerId?: string,
 ) {
+  const showBody = layerId === undefined || c.layerId === layerId;
   ctx.save();
   if (dimmed) ctx.globalAlpha *= 0.25;
   ctx.translate(c.x, c.y);
@@ -190,11 +218,12 @@ export function drawFootprint(
   ctx.scale((c.flip ? -c.scale : c.scale) * px, c.scale * px);
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
-  drawGraphics(ctx, c.definition.footprint.graphics);
+  if (showBody) drawGraphics(ctx, c.definition.footprint.graphics, showLabels);
   for (const p of c.definition.footprint.pads) {
+    if (!showBody && !(p.plated && p.drill)) continue;
     ctx.save();
     const isPadHl = highlightPads?.has(p.number);
-    const hole = padHole(p);
+    const {hole,contours} = padLocalGeometry(p);
     if (hole.length) {
       ctx.beginPath();
       ctx.rect(-1e6, -1e6, 2e6, 2e6);
@@ -208,20 +237,37 @@ export function drawFootprint(
     } else {
       ctx.globalAlpha *= 0.7;
     }
-    const padFill =
-      (typeof padColors === "function"
+    const netFill =
+      typeof padColors === "function"
         ? padColors(p.number)
         : padColors instanceof Map
         ? padColors.get(p.number)
-        : padColors?.[p.number]) ?? color;
-    ctx.fillStyle = padFill;
-    for (const pts of padContours(p)) {
+        : padColors?.[p.number];
+    // Pads without a net never borrow a hue that could pass for one: in
+    // editing views they render black with a white border — a pair no net
+    // color imitates, and one half always contrasts the background.
+    const unassigned = netFill === undefined && unassignedPadStyle;
+    ctx.fillStyle = unassigned ? "#000000" : (netFill ?? color);
+    for (const pts of contours) {
       if (!pts.length) continue;
+      const cached=contourPath(pts);
+      if(cached){
+        ctx.fill(cached);
+        if(unassigned||isPadHl){ctx.save();ctx.strokeStyle="#ffffff";ctx.lineWidth=Math.max(isPadHl?0.1:0.05,(isPadHl?2.5:1.5)/Math.max(0.001,c.scale*px));ctx.stroke(cached);ctx.restore();}
+        continue;
+      }
       ctx.beginPath();
       ctx.moveTo(pts[0].x, pts[0].y);
       for (const q of pts.slice(1)) ctx.lineTo(q.x, q.y);
       ctx.closePath();
       ctx.fill();
+      if (unassigned) {
+        ctx.save();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = Math.max(0.05, 1.5 / Math.max(0.001, c.scale * px));
+        ctx.stroke();
+        ctx.restore();
+      }
       if (isPadHl) {
         ctx.save();
         ctx.strokeStyle = "#ffffff";
@@ -233,17 +279,40 @@ export function drawFootprint(
     ctx.restore();
   }
   const bounds = footprintBounds(c.definition.footprint);
-  if (c.reference) {
+  if (showBody && showLabels && c.reference) {
     ctx.font = "1px sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "bottom";
-    ctx.fillText(
-      c.reference,
-      bounds ? (bounds.minX + bounds.maxX) / 2 : 0,
-      bounds ? bounds.minY - 0.25 : -2,
-    );
+    const cx = bounds ? (bounds.minX + bounds.maxX) / 2 : 0,
+      ty = bounds ? bounds.minY - 0.25 : -2;
+    if (c.flip) {
+      ctx.save();
+      ctx.translate(-cx, ty);
+      ctx.scale(-1, 1);
+      ctx.fillText(c.reference, 0, 0);
+      ctx.restore();
+    } else ctx.fillText(c.reference, cx, ty);
   }
   ctx.restore();
+}
+/** Drop every schematic anchor whose component+terminal pair the `alive`
+ * predicate rejects: wires whose start/end anchor dies are removed, mid-wire
+ * `connections` entries are filtered in place, and anchored labels die with
+ * their anchor. Shared by component deletion (component gone) and footprint
+ * replacement (terminal gone) so every anchor kind is pruned consistently —
+ * native save rejects dangling anchors of all three kinds. */
+export function pruneSchematicAnchors(
+  schematic: SchematicDocument,
+  alive: (a: WireAnchor) => boolean,
+): void {
+  schematic.wires = schematic.wires.filter(
+    (w) => (!w.start || alive(w.start)) && (!w.end || alive(w.end)),
+  );
+  for (const w of schematic.wires)
+    if (w.connections) w.connections = w.connections.filter(alive);
+  schematic.labels = schematic.labels.filter(
+    (l) => !l.anchor || alive(l.anchor),
+  );
 }
 export function replacementBoards(
   pcbs: VisualPcb[],
@@ -270,15 +339,9 @@ export function replacementBoards(
       ]),
     );
     if (p.schematic) {
-      p.schematic.wires = p.schematic.wires.filter((w) =>
-        [w.start, w.end].every(
-          (a) => !a || terminals.get(a.componentId)?.has(a.terminal),
-        ),
-      );
-      p.schematic.labels = p.schematic.labels.filter(
-        (l) =>
-          !l.anchor ||
-          terminals.get(l.anchor.componentId)?.has(l.anchor.terminal),
+      pruneSchematicAnchors(
+        p.schematic,
+        (a) => terminals.get(a.componentId)?.has(a.terminal) ?? false,
       );
       p.schematic.units = p.schematic.units.filter((u) => {
         const c = p.components?.find((c) => c.id === u.componentId);
@@ -313,8 +376,8 @@ export interface ComponentProximity {
   gapMm: number;
 }
 /** World-space AABB of a placed component's footprint extents — the same
- * geometry used for body hit-testing, rotated, scaled and offset like
- * padPoint. */
+ * geometry used for body hit-testing, mirrored (flip), rotated, scaled and
+ * offset like padPoint. */
 export function componentWorldBounds(
   c: ElectricalComponent,
   pxPerMm: number,
@@ -330,10 +393,13 @@ export function componentWorldBounds(
       { x: b.maxX, y: b.minY },
       { x: b.minX, y: b.maxY },
       { x: b.maxX, y: b.maxY },
-    ].map((p) => ({
-      x: c.x + p.x * cos - p.y * sin,
-      y: c.y + p.x * sin + p.y * cos,
-    }));
+    ].map((p) => {
+      const x = c.flip ? -p.x : p.x;
+      return {
+        x: c.x + x * cos - p.y * sin,
+        y: c.y + x * sin + p.y * cos,
+      };
+    });
   return {
     minX: Math.min(...corners.map((p) => p.x)),
     minY: Math.min(...corners.map((p) => p.y)),

@@ -73,6 +73,7 @@ import {
   worldToSource,
 } from "./transform";
 import { applyRotationPatch, lineRotation, rotationPatch, rotationPose, type RotationDraft, type StraightenChoice, type VisualToolResult } from "./rotation";
+import { WARP_DET_MIN, composedWarpDet } from "./actions";
 export type { RotationPatch } from "./rotation";
 
 export type VisualToolId = "measure" | "calibrate" | "rotate" | "align" | "crop" | "resize" | "deskew";
@@ -515,6 +516,17 @@ export function createVisualToolController(): VisualToolController {
       return [{ kind: "toast", message: "Reference points are collinear — alignment aborted" }];
     }
     const image = s.moving!;
+    // Even a non-degenerate A collapses a photograph whose existing warp is
+    // squeezed hard enough (det(A·warp) = det(A)·det(warp) ≤ 1e-9). The store
+    // would drop that warp while the patch's x/y still land — abort instead.
+    if (
+      Math.abs(composedWarpDet(image.warp ?? null, { a: T.a, b: T.b, c: T.c, d: T.d })) <=
+      WARP_DET_MIN
+    ) {
+      s.points = [];
+      s.moving = null;
+      return [{ kind: "toast", message: "Alignment would collapse the photograph — aborted" }];
+    }
     const r = visualCropRect(image);
     const t = imageAnchor(image);
     const residualPx = maxResidualPx(T, mov, ref);
@@ -782,6 +794,14 @@ export function createVisualToolController(): VisualToolController {
     clear();
     if (Math.abs(fx - 1) < RESIZE_NOOP_EPS && Math.abs(fy - 1) < RESIZE_NOOP_EPS) {
       return [{ kind: "toast", message: "No resize applied (both axes unchanged)" }];
+    }
+    // A tiny factor (or a squeezed existing warp: det scales multiplicatively)
+    // would make the store drop the warp key while the toast claims success.
+    if (
+      Math.abs(composedWarpDet(image.warp ?? null, { a: fx, b: 0, c: 0, d: fy })) <=
+      WARP_DET_MIN
+    ) {
+      return [{ kind: "toast", message: "Resize would collapse the photograph — aborted" }];
     }
     return [
       { kind: "commitResize", imageId: image.id, warp: composeWarpLeft(image.warp ?? null, { a: fx, b: 0, c: 0, d: fy }) },

@@ -1,4 +1,7 @@
+import { symbolPins, schematicPoint, orthogonal, resolveWireGeometry } from "./schematicGeometry";
+export { symbolPins, schematicPoint, orthogonal, resolveWireGeometry } from "./schematicGeometry";
 import { collectPcbIssues } from "../issues";
+import { SchematicComponentList } from "./SchematicComponentList";
 import {
   createEffect,
   createMemo,
@@ -7,7 +10,7 @@ import {
   For,
   Show,
 } from "solid-js";
-import type { KGraphic, KPin } from "../../bridge/kicad";
+import type { KGraphic } from "../../bridge/kicad";
 import type { PlacementStore } from "../placement/store";
 import type { Point } from "../placement/projectDoc";
 import { visualId, type VisualPcb } from "../visual/model";
@@ -30,61 +33,6 @@ export const emptySchematic = (): SchematicDocument => ({
   labels: [],
 });
 const key = (a: WireAnchor) => `${a.componentId}/${a.terminal}`;
-export function symbolPins(
-  c: ElectricalComponent,
-  unit: number,
-  bodyStyle = 1,
-): (KPin & { terminal: string })[] {
-  if (!c.definition.symbol)
-    return c.terminals.map((t, i) => ({
-      number: t.number,
-      terminal: t.number,
-      name: t.number,
-      x: -10,
-      y: 5 - i * 2.54,
-      rotation: 0,
-      length: 2.54,
-      electricalType: "passive",
-      hidden: false,
-    }));
-  const pins = c.definition.symbol.units
-    .filter(
-      (u) =>
-        (u.unit === unit || u.unit === 0) &&
-        (u.bodyStyle === 0 || u.bodyStyle === bodyStyle),
-    )
-    .flatMap((u) => u.pins);
-  const result = pins.flatMap((pin) => {
-    const mapped = Object.entries(c.definition.pinMap)
-      .filter(([, num]) => num === pin.number)
-      .map(([terminal]) => ({ ...pin, terminal }));
-    return mapped.length ? mapped : [{ ...pin, terminal: "" }];
-  });
-  if (unit === 1)
-    for (const t of c.terminals)
-      if (!c.definition.pinMap[t.number])
-        result.push({
-          number: t.number,
-          terminal: t.number,
-          name: "Unmapped",
-          x: -15,
-          y: -result.length * 2.54,
-          rotation: 0,
-          length: 2.54,
-          electricalType: "passive",
-          hidden: false,
-        });
-  return result;
-}
-export function schematicPoint(unit: SchematicUnit, p: Point): Point {
-  const r = (unit.rotation * Math.PI) / 180,
-    x = unit.flip ? -p.x : p.x,
-    y = -p.y;
-  return {
-    x: unit.x + x * Math.cos(r) - y * Math.sin(r),
-    y: unit.y + x * Math.sin(r) + y * Math.cos(r),
-  };
-}
 export function initialUnits(
   components: ElectricalComponent[],
   existing: SchematicUnit[] = [],
@@ -114,36 +62,6 @@ export function initialUnits(
       }
   }
   return result;
-}
-export function orthogonal(a: Point, b: Point): Point[] {
-  return a.x === b.x || a.y === b.y ? [a, b] : [a, { x: b.x, y: a.y }, b];
-}
-export function resolveWireGeometry(
-  pcb: VisualPcb,
-  wire: SchematicWire,
-): Point[] {
-  const resolve = (anchor?: WireAnchor): Point | undefined => {
-    if (!anchor) return;
-    const c = pcb.components?.find((c) => c.id === anchor.componentId),
-      u = pcb.schematic?.units.find(
-        (u) =>
-          u.componentId === anchor.componentId &&
-          (!anchor.unit || u.unit === anchor.unit),
-      );
-    if (!c || !u) return;
-    const pin = symbolPins(c, u.unit, u.bodyStyle ?? 1).find(
-      (pin) => pin.terminal === anchor.terminal,
-    );
-    return pin ? schematicPoint(u, pin) : undefined;
-  };
-  const points = wire.points.map((p) => ({ ...p })),
-    a = resolve(wire.start),
-    b = resolve(wire.end);
-  if (a) points[0] = a;
-  if (b) points[points.length - 1] = b;
-  return points.flatMap((p, i) =>
-    i ? orthogonal(points[i - 1], p).slice(1) : [p],
-  );
 }
 export function wiresJoined(a: SchematicWire, b: SchematicWire): boolean {
   const on = (p: Point, wire: SchematicWire) =>
@@ -262,7 +180,13 @@ export function SchematicPanel(props: {
   onReplace?: (ids: string[]) => void;
   onExport?: () => void;
 }) {
-  const pcb = props.store.visual.activePcb;
+  // Hidden schematic stays mounted for its view state. Stop updating the SVG,
+  // connectivity guides and diagnostics until this tab is visible again.
+  const pcb = createMemo((previous: ReturnType<PlacementStore["visual"]["activePcb"]>) =>
+    props.active === false ? previous : props.store.visual.activePcb(), undefined);
+  const [componentList,setComponentList] = createSignal(false);
+  let componentListButton: HTMLButtonElement | undefined;
+  const closeComponentList = () => {setComponentList(false);queueMicrotask(() => componentListButton?.focus());};
   const [selected, setSelected] = createSignal<string[]>([]),
     [selectedWire, setSelectedWire] = createSignal("");
   const [tool, setTool] = createSignal<
@@ -341,11 +265,13 @@ export function SchematicPanel(props: {
         setSelected([]);
         setSelectedWire("");
         setPending(null);
+        setComponentList(false);
         setNet("");
       }
       if (net() && !p?.nets?.some((n) => n.id === net())) setNet("");
       if (draft().length && routeOrigin !== p) cancel();
       if (props.active === false) {
+        setComponentList(false);
         cancel();
         setPending(null);
         return;
@@ -537,6 +463,11 @@ export function SchematicPanel(props: {
           ?.find((c) => c.id === a.componentId)
           ?.terminals.filter((t) => t.number === a.terminal) ?? [],
     );
+    if (props.store.electrical.enabled) {
+      props.store.electrical.edit(previous,next,anchors.map(a=>`${a.componentId}:${a.terminal}`),false,true,true,undefined,{wireIds:group.map(w=>w.id),labelIds:[],netId:net()});
+      cancel();
+      return;
+    }
     if (
       terminals.some((t) => t.nc) &&
       !window.confirm(
@@ -634,6 +565,10 @@ export function SchematicPanel(props: {
       if (wire)
         commitWires(previous, next, wireGroup(next.schematic.wires, wire.id));
       else if (hit.anchor) {
+        if (props.store.electrical.enabled) {
+          props.store.electrical.edit(previous,next,[`${hit.anchor.componentId}:${hit.anchor.terminal}`],false,true,false,undefined,{wireIds:[],labelIds:[next.schematic.labels.at(-1)!.id],netId:net()});
+          return;
+        }
         const terminal = next.components
           ?.find((c) => c.id === hit.anchor?.componentId)
           ?.terminals.find((t) => t.number === hit.anchor?.terminal);
@@ -1046,6 +981,7 @@ export function SchematicPanel(props: {
           </select>
         </label>
         <button onClick={fit}>Fit</button>
+        <button ref={componentListButton} disabled={!props.store.doc()} onClick={() => {cancel();setComponentList(true);}}>Components…</button>
         <button disabled={!selected().length} onClick={() => transform(true)}>
           Rotate
         </button>
@@ -1590,6 +1526,17 @@ export function SchematicPanel(props: {
           </p>
         </aside>
       </div>
+      <Show when={componentList()}><SchematicComponentList store={props.store} onClose={closeComponentList} onLocate={(pcbId,id) => {
+        const session = props.store.projectSession();
+        setComponentList(false); props.store.visual.activate(pcbId);
+        queueMicrotask(() => {
+          if (props.store.projectSession() !== session || pcb()?.id !== pcbId || props.active === false) return;
+          const target = units().filter(unit => unit.componentId === id);
+          setSelected(target.map(unit => unit.id));
+          if (target[0]) setView({x:target[0].x-35,y:target[0].y-25,w:100,h:70});
+          svg?.focus();
+        });
+      }} /></Show>
       <Show when={pending()} keyed>
         {(state) => (
           <div class="overlay overlay--center">

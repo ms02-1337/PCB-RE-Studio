@@ -82,7 +82,7 @@ describe("drawZoneHatching", () => {
     return { ctx, strokes, clipCalls, getCurrentPath: () => [...currentPath] };
   }
 
-  it("draws grey diagonal lines for an unassigned zone", () => {
+  it("draws black diagonal lines for an unassigned zone", () => {
     const { ctx, strokes, clipCalls } = createMockCtx();
     const polygon: Point[] = [
       { x: 0, y: 0 },
@@ -90,12 +90,12 @@ describe("drawZoneHatching", () => {
       { x: 100, y: 100 },
       { x: 0, y: 100 },
     ];
-    drawZoneHatching(ctx, polygon, "#a0a0a0", 1);
+    drawZoneHatching(ctx, polygon, "#000000", 1);
 
     expect(clipCalls).toHaveLength(1);
     expect(clipCalls[0]).toEqual(polygon);
     expect(strokes).toHaveLength(1);
-    expect(strokes[0].strokeStyle).toBe("#a0a0a0");
+    expect(strokes[0].strokeStyle).toBe("#000000");
     expect(strokes[0].lineWidth).toBe(1.5);
     expect(strokes[0].globalAlpha).toBe(0.6);
     expect(strokes[0].dash).toEqual([]);

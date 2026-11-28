@@ -106,8 +106,8 @@ export function ComponentPhoto(props: {
 
 /** Full-size centered viewer for one photo: wheel zoom (clamped 0.1-16,
  * anchored to the cursor), drag-pan while zoomed, Escape/backdrop/close
- * button, transform reset on every close. */
-function ImageViewer(props: { url: string; alt: string; onClose: () => void }) {
+ * button, transform reset on every close. Shared by the component list. */
+export function ImageViewer(props: { url: string; alt: string; onClose: () => void }) {
   const [scale, setScale] = createSignal(1);
   const [offset, setOffset] = createSignal({ x: 0, y: 0 });
   const [dragging, setDragging] = createSignal(false);

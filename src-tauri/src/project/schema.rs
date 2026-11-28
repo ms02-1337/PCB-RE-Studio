@@ -164,6 +164,8 @@ pub struct Component {
     pub board_id: String,
     pub refdes: String,
     pub type_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_description: Option<String>,
     pub shape: Shape,
     #[serde(default)]
     pub status: ComponentStatus,
@@ -956,7 +958,10 @@ pub fn validate(doc: &ProjectDoc) -> ProjectResult<()> {
     }
 
     let mut component_ids = HashSet::new();
-    let mut refdes_seen: HashMap<String, usize> = HashMap::new();
+    // Refdes uniqueness is scoped per mapping tab: one part can legitimately
+    // appear on several photo tabs, so only two markings sharing an ID within
+    // the same tab (or both unassigned) collide.
+    let mut refdes_seen: HashMap<(Option<&str>, &str), usize> = HashMap::new();
     for component in &doc.components {
         if component.id.trim().is_empty() {
             errors.push("component id must not be empty".to_string());
@@ -966,7 +971,12 @@ pub fn validate(doc: &ProjectDoc) -> ProjectResult<()> {
         if component.refdes.trim().is_empty() {
             errors.push("refdes must not be empty".to_string());
         } else {
-            *refdes_seen.entry(component.refdes.clone()).or_default() += 1;
+            *refdes_seen
+                .entry((
+                    component.mapping_tab_id.as_deref(),
+                    component.refdes.as_str(),
+                ))
+                .or_default() += 1;
         }
         if let Some(space) = &component.coordinate_space {
             if space != "scene" {
@@ -1059,9 +1069,16 @@ pub fn validate(doc: &ProjectDoc) -> ProjectResult<()> {
             }
         }
     }
-    for (refdes, count) in refdes_seen {
-        if count > 1 {
-            errors.push(format!("refdes {refdes} is used {count} times"));
+    for ((tab, refdes), count) in &refdes_seen {
+        if *count > 1 {
+            match tab {
+                Some(tab) => errors.push(format!(
+                    "refdes {refdes} is used {count} times in mapping tab {tab}"
+                )),
+                None => errors.push(format!(
+                    "refdes {refdes} is used {count} times outside any mapping tab"
+                )),
+            }
         }
     }
 
@@ -1674,6 +1691,7 @@ mod tests {
             board_id: "board-1".to_string(),
             refdes: "R1".to_string(),
             type_id: "resistor".to_string(),
+            type_description: None,
             shape: Shape::Rect {
                 x: 10.0,
                 y: 10.0,
@@ -2036,7 +2054,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_duplicate_refdes() {
+    fn rejects_duplicate_refdes_within_one_tab() {
         let mut doc = sample_doc();
         let mut clone = doc.components[0].clone();
         clone.id = "component-2".to_string();
@@ -2044,6 +2062,16 @@ mod tests {
         let error = validate(&doc).unwrap_err();
         assert_eq!(error.code, "invalid_data");
         assert!(error.detail.unwrap().contains("R1"));
+    }
+
+    #[test]
+    fn allows_the_same_refdes_on_different_mapping_tabs() {
+        let mut doc = sample_doc();
+        let mut other_tab = doc.components[0].clone();
+        other_tab.id = "component-2".to_string();
+        other_tab.mapping_tab_id = Some("tab-2".to_string());
+        doc.components.push(other_tab);
+        assert!(validate(&doc).is_ok());
     }
 
     #[test]

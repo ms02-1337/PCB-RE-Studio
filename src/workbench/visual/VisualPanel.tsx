@@ -72,6 +72,14 @@ const OVERLAY_TOGGLES = [
   { kind: "vias", label: "vias" },
   { kind: "zones", label: "zones" },
 ] as const satisfies Array<{ kind: OverlayKind; label: string }>;
+/** Sidebar resize bounds (px). The right floor matches the width the
+ * selection-details inspector needs: at 260px the narrowed pad table
+ * (Pad/Func/Net/NC with the 110px net input) shows every column without a
+ * horizontal scrollbar, so the panel can never be squeezed below what its
+ * content fits. */
+const LEFT_SIDEBAR_MIN = 220,
+  RIGHT_SIDEBAR_MIN = 260,
+  SIDEBAR_MAX = 600;
 
 export function VisualPanel(props: { store: PlacementStore; active: boolean; issueReveal?: IssueReveal | null }) {
   const visual = props.store.visual;
@@ -94,6 +102,10 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
     [showTraces, setShowTraces] = createSignal(true),
     [showVias, setShowVias] = createSignal(true),
     [showZones, setShowZones] = createSignal(true);
+  /** Reference/footprint-text visibility: view-only session state like the
+   * overlay families, but purely cosmetic — geometry, hit testing, bounds
+   * (overlap outlines) and nets are unaffected. */
+  const [showLabels, setShowLabels] = createSignal(true);
   const overlayVisibility: OverlayVisibility = {
     isVisible: (kind) =>
       kind === "components"
@@ -148,7 +160,13 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
     () => setCopperFrame((n) => n + 1),
     copper.selectLayer,
     overlayVisibility,
+    showLabels,
   );
+  if(import.meta.env.VITE_ELECTRICAL_TEST === "1"){
+    let disposed=false,stop:(()=>void)|undefined;
+    void import("../electrical/background/desktopProbe").then(({installDesktopProbe})=>{if(!disposed)stop=installDesktopProbe(props.store,components,copper);});
+    onCleanup(()=>{disposed=true;stop?.();});
+  }
   createEffect(() => {
     if (!props.active) return;
     const onKey = (e: KeyboardEvent) => {
@@ -196,6 +214,10 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
     const id = selected();
     return id ? (imagesById().get(id) ?? null) : null;
   });
+  const activateImageLayer = (id: string) => {
+    const layerId = imagesById().get(id)?.layerId;
+    if (layerId && visual.activePcb()?.layers.includes(layerId)) copper.selectLayer(layerId);
+  };
   /** True when the canvas selection is a photograph: a sidebar/image
    * selection with no copper element or electrical component holding the
    * selection. Transform tools act on photographs only - components rotate
@@ -496,8 +518,8 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
       aria-label={`Resize ${side === "left" ? "images" : "selection details"}`}
       aria-orientation="vertical"
       tabIndex={0}
-      aria-valuemin={220}
-      aria-valuemax={600}
+      aria-valuemin={side === "left" ? LEFT_SIDEBAR_MIN : RIGHT_SIDEBAR_MIN}
+      aria-valuemax={SIDEBAR_MAX}
       aria-valuenow={side === "left" ? leftWidth() : rightWidth()}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
@@ -512,9 +534,9 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
       onPointerMove={(e) => {
         if (!resize) return;
         const value = Math.max(
-          220,
+          side === "left" ? LEFT_SIDEBAR_MIN : RIGHT_SIDEBAR_MIN,
           Math.min(
-            600,
+            SIDEBAR_MAX,
             resize.width +
               (e.clientX - resize.start) * (side === "left" ? 1 : -1),
           ),
@@ -536,9 +558,9 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
         const current = side === "left" ? leftWidth() : rightWidth();
         (side === "left" ? setLeftWidth : setRightWidth)(
           Math.max(
-            220,
+            side === "left" ? LEFT_SIDEBAR_MIN : RIGHT_SIDEBAR_MIN,
             Math.min(
-              600,
+              SIDEBAR_MAX,
               current +
                 (e.key === "ArrowRight" ? 20 : -20) *
                   (side === "left" ? 1 : -1),
@@ -637,6 +659,16 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           )}
         </For>
         <button
+          aria-label={showLabels() ? "Hide labels" : "Show labels"}
+          title={showLabels() ? "Hide component references and footprint text on the canvas" : "Show component references and footprint text on the canvas"}
+          aria-pressed={!showLabels()}
+          classList={{ "is-active": !showLabels() }}
+          disabled={!visual.activePcb()}
+          onClick={() => setShowLabels((v) => !v)}
+        >
+          <ActionIcon name={showLabels() ? "Show labels" : "Hide labels"} />
+        </button>
+        <button
           ref={settingsButton}
           class="ve-settings-button"
           aria-label="Visual editor settings"
@@ -729,11 +761,14 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
                         "is-dragging": dragSource() === image().id,
                         "is-drop-target": dropTarget() === image().id,
                       }}
-                      onClick={() => {
+                      onClick={(event) => {
+                        const control = event.target instanceof Element ? event.target.closest("button,input,select,textarea,label,summary,a") : null;
+                        // Photograph selection is explicit: comparison/edit
+                        // controls must not activate its drawing layer.
+                        if (control && !control.classList.contains("ve-image-name")) return;
                         setSelected(image().id);
                         setSelectionGeneration(value => value + 1);
-                        if (image().layerId)
-                          copper.selectLayer(image().layerId!);
+                        activateImageLayer(image().id);
                       }}
                     >
                       <div class="ve-card-header">
@@ -1003,6 +1038,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           selected={selected()}
           select={setSelected}
           onSelectionChange={setCanvasSelection}
+          onImageActivate={activateImageLayer}
           onImageReadiness={ids => setReadyImages(new Set(ids))}
           selectionGeneration={selectionGeneration()}
           active={props.active}
@@ -1053,8 +1089,10 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
             <Show
               when={isMultiSelected()}
               fallback={
-                <Show when={components.current()} fallback={<copper.Inspector />}>
-                  <components.Inspector />
+                <Show when={!(props.store.electrical?.enabled && components.placementActive())} fallback={<p class="ve-placement-ready">Click the board to place the component.</p>}>
+                  <Show when={components.current()} fallback={<copper.Inspector />}>
+                    <components.Inspector />
+                  </Show>
                 </Show>
               }
             >
@@ -1176,9 +1214,29 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
               {
                 label: "Delete PCB",
                 run: () => {
-                  if (
-                    window.confirm(`Delete PCB '${menu.name}' and its images?`)
-                  )
+                  const pcb = props.store
+                    .doc()
+                    ?.visualEditor?.pcbs.find((p) => p.id === menu.id);
+                  // Name the full scope: deleting a PCB destroys its copper,
+                  // components and schematic, not just the photographs the
+                  // old message promised.
+                  const copper =
+                    (pcb?.traces?.length ?? 0) +
+                    (pcb?.zones?.length ?? 0) +
+                    (pcb?.vias?.length ?? 0);
+                  const parts = [
+                    pcb?.images.length
+                      ? `${pcb.images.length} photograph${pcb.images.length === 1 ? "" : "s"}`
+                      : "",
+                    copper ? `${copper} copper element${copper === 1 ? "" : "s"}` : "",
+                    pcb?.components?.length
+                      ? `${pcb.components.length} placed component${pcb.components.length === 1 ? "" : "s"}`
+                      : "",
+                  ].filter(Boolean);
+                  const scope = parts.length
+                    ? ` Its ${parts.join(", ")} and schematic will be deleted too.`
+                    : "";
+                  if (window.confirm(`Delete PCB '${menu.name}'?${scope}`))
                     visual.deletePcb(menu.id);
                 },
               },

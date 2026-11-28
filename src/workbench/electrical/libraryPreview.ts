@@ -1,5 +1,6 @@
-import type { ComponentDefinition, KGraphic, KPoint } from "../../bridge/kicad";
-import { footprintBounds, isPlaceholderText, terminalNumbers } from "./domain";
+import type { ComponentDefinition, KGraphic, KPin, KPoint } from "../../bridge/kicad";
+import type { ElectricalComponent } from "./model";
+import { footprintBounds, isPlaceholderText, padPoint, terminalNumbers } from "./domain";
 import { padContours, padHole } from "./padGeometry";
 
 export interface PreviewBounds { left: number; top: number; right: number; bottom: number }
@@ -55,3 +56,53 @@ export function fitLibraryPreview(bounds:PreviewBounds,width:number,height:numbe
 }
 
 export function previewPoint(view:PreviewView,p:KPoint):KPoint {return {x:(p.x-view.x)/view.scale,y:(p.y-view.y)/view.scale};}
+
+/** Pin and pad numbers in the library and import previews: an accent fill
+ * with a thin black casing stays readable over filled (light) symbol bodies
+ * and the dark pane alike — the same two-color technique the canvas
+ * overlays use, so numbers never share a color with the drawing. */
+const NUMBER_FILL = "#ffcd11";
+const NUMBER_CASING = "#000000";
+
+/** Symbol pin labels and lead lines. Pin space is Y-flipped (the body is
+ * drawn under ctx.scale(1, -1)); labels invert Y themselves so they render
+ * upright. Lead lines keep the caller's stroke color. */
+export function drawSymbolPins(ctx: CanvasRenderingContext2D, pins: KPin[]): void {
+  ctx.font = "1px sans-serif";
+  for (const pin of pins) {
+    ctx.beginPath();
+    ctx.moveTo(pin.x, -pin.y);
+    ctx.lineTo(
+      pin.x + Math.cos((pin.rotation * Math.PI) / 180) * pin.length,
+      -pin.y - Math.sin((pin.rotation * Math.PI) / 180) * pin.length,
+    );
+    ctx.stroke();
+    ctx.save();
+    ctx.lineWidth = 0.15;
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = NUMBER_CASING;
+    ctx.strokeText(`${pin.number} ${pin.name}`, pin.x, -pin.y);
+    ctx.fillStyle = NUMBER_FILL;
+    ctx.fillText(`${pin.number} ${pin.name}`, pin.x, -pin.y);
+    ctx.restore();
+  }
+}
+
+/** Pad numbers centered on each pad, so terminal numbers can be matched to
+ * physical pads when assigning. Same accent-with-casing treatment. */
+export function drawPadNumbers(ctx: CanvasRenderingContext2D, c: ElectricalComponent, px: number): void {
+  ctx.save();
+  ctx.font = "1px sans-serif";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const p of c.definition.footprint.pads) {
+    const at = padPoint(c, p, px);
+    ctx.lineWidth = 0.15;
+    ctx.lineJoin = "round";
+    ctx.strokeStyle = NUMBER_CASING;
+    ctx.strokeText(p.number, at.x, at.y);
+    ctx.fillStyle = NUMBER_FILL;
+    ctx.fillText(p.number, at.x, at.y);
+  }
+  ctx.restore();
+}

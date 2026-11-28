@@ -2,12 +2,13 @@ import type { createComponentEditor } from "../electrical/ComponentEditor";
 import type { IssueReveal } from "../issues";
 import { applyRotationPatch, rotationPose, type StraightenChoice, type VisualToolResult } from "./rotation";
 import { applyCropPatch, type CropAlignment } from "./editorCrop";
-import { Show, on, createSignal, createEffect, onCleanup, onMount } from "solid-js";
+import { Show, on, createSignal, createEffect, onCleanup, onMount, untrack } from "solid-js";
 import { assetRead } from "../../bridge/project";
 import { prepareImage, type ImagePyramid } from "../../bridge/imageTiles";
 import { createImageTileCache, needsImageTiles, planImageTiles, type SourceTile, type Tile } from "./imageTiles";
-import { hitVisualImage, type VisualImage, type VisualPcb, type OverlayKind, type OverlayVisibility } from "./model";
-import { padPoint, footprintBounds } from "../electrical/domain";
+import { hitVisualImage, type VisualImage, type VisualPcb, type Warp2, type OverlayKind, type OverlayVisibility } from "./model";
+import { padPoint, footprintBounds, componentWorldBounds, drawFootprint } from "../electrical/domain";
+import { drawTraceDraft, drawZoneDraft } from "./copperHandles";
 import type { PlacementStore } from "../placement/store";
 import type { Point } from "../placement/projectDoc";
 import {
@@ -21,19 +22,40 @@ import {
   effectiveVisualTransform,
   imageAnchor,
   imageLinear,
+  perimeterHandles,
   perspectiveMesh,
+  uniformScaleFromDrag,
+  uniformWorldScale,
   worldAabb,
   worldFootprint,
   worldToSource,
 } from "./transform";
-import { drawVisualOverlays, screenToBase, screenToWorld } from "./overlays";
+import { drawVisualOverlays, screenToBase, screenToWorld, worldToScreen } from "./overlays";
 import type { CopperEditor } from "./CopperEditor";
 import { pruneComponentReferences } from "../electrical/actions";
+import { ContextMenu, type MenuItem } from "../placement/ContextMenu";
 
 /** Seam overdraw: each clipped mesh triangle is inflated this many CSS px
  * beyond its vertices (radially from the centroid) so adjacent triangles
  * overlap instead of showing hairline seams from rasterizer rounding. */
 const SEAM_OVERDRAW_PX = 0.75;
+
+/** Aspect-locked border resize (direct handle manipulation): grab and visual
+ * radii in CSS px — sized between the copper vertex (8) and deskew corner
+ * (14) conventions — plus the per-gesture factor clamp. The floor keeps the
+ * folded warp's |det| = k²·|det L| comfortably above the 1e-9 validation
+ * bound for any sane image, and the cap stops one wild drag. */
+const HANDLE_GRAB_PX = 12;
+const HANDLE_R_PX = 5.5;
+const RESIZE_K_MIN = 0.02;
+const RESIZE_K_MAX = 50;
+/** Commit tolerance: a "drag" this close to k = 1 commits nothing. */
+const RESIZE_K_EPSILON = 1e-3;
+const HANDLE_IDLE = "#7db4ff";
+const HANDLE_ACTIVE = "#ffcd11";
+const HANDLE_BORDER = "#141a22";
+/** Screen-space cursor per 45° sector of the fixed→handle direction. */
+const HANDLE_CURSORS = ["ew-resize", "nwse-resize", "ns-resize", "nesw-resize"];
 
 /** Measure/calibrate never touch the captured image; this placeholder keeps
  * the frozen begin(image) contract satisfied when no photograph exists. Its
@@ -89,6 +111,9 @@ export function VisualCanvas(props: {
     componentIds: string[];
     padIds: string[];
   }) => void;
+  /** Explicit photograph click, including an already-selected member of a
+   * group. Keeps drawing-layer activation independent of selection clearing. */
+  onImageActivate?: (id: string) => void;
   active: boolean;
   opacityDraft: { id: string; value: number } | null;
   /** Active visual tool owned by the panel; null = idle. */
@@ -128,6 +153,7 @@ export function VisualCanvas(props: {
   ) => void;
 }) {
   let canvas!: HTMLCanvasElement;
+  let previewCanvas!: HTMLCanvasElement;
   let host!: HTMLDivElement;
   const controller = createVisualToolController();
   const cache = new Map<string, ImageBitmap>();
@@ -172,8 +198,25 @@ export function VisualCanvas(props: {
     startWorld: Point;
     currentWorld: Point;
   } | null = null;
+  /** Aspect-locked border-resize gesture (single selected photo, idle mode).
+   * `start` is the record snapshot at grab time so the factor math and the
+   * commit read one coherent state; `patch` is the last valid draft. */
+  let resize: {
+    imageId: string;
+    start: VisualImage;
+    /** Grabbed perimeter-handle index (0..7); index+4 is the fixed point. */
+    index: number;
+    /** World point that stays put: the opposite border handle. */
+    fixed: Point;
+    /** Grabbed handle's world position at gesture start (projection axis). */
+    axis: Point;
+    k: number;
+    patch: { x: number; y: number; warp: Warp2 };
+  } | null = null;
   let capturedPointer: number | undefined;
   let identity = "";
+  let appliedImageSelection: string | null | undefined;
+  let appliedSelectionGeneration: number | undefined;
   let loadGeneration = 0;
   let initialFitPending = true;
   // Per-PCB view memory: leaving a PCB snapshots its zoom/pan so switching
@@ -193,10 +236,69 @@ export function VisualCanvas(props: {
     (pendingCount() > 1 ? "Loading images..." : pendingCount() === 1 ? "Loading image..." : null);
   // Copper layers filter electrical elements; photograph eyes control the photo stack.
   const images = () => props.store.visual.activePcb()?.images ?? [];
+  let paintedCamera = "", previewOperation = 0;
+  let previewIds = new Set<string>();
+  let sceneDelay: ReturnType<typeof setTimeout> | undefined;
+  function scheduleSceneAfterPreview() {
+    clearTimeout(sceneDelay);
+    sceneDelay = setTimeout(() => {
+      sceneDelay = undefined;
+      if (!frame && !disposed) frame = requestAnimationFrame(draw);
+    }, 150);
+  }
+  const cameraKey = () => `${props.store.projectSession()}:${props.store.visual.activePcb()?.id}:${width}:${height}:${scale}:${offsetX}:${offsetY}:${props.flipX}:${props.flipY}`;
   const redraw = () => {
+    if (disposed) return;
+    const latest = props.store.electrical?.queue().at(-1)?.id ?? 0;
+    const sameCamera = paintedCamera === cameraKey();
+    if (props.active && !props.tool && latest && latest !== previewOperation && sameCamera && previewCanvas) {
+      previewOperation = latest;
+      previewIds = props.store.electrical.pendingIds(props.store.visual.activePcb()?.id ?? "");
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      untrack(drawPendingPreview);
+      scheduleSceneAfterPreview();
+      return;
+    }
+    if (sceneDelay !== undefined && sameCamera) return;
     if (!frame && !disposed) frame = requestAnimationFrame(draw);
   };
-  const tileCache = createImageTileCache(redraw, setLoadError);
+  function drawPendingPreview() {
+    const pcb = props.store.visual.activePcb();
+    if (!pcb || !previewCanvas) return;
+    if (previewCanvas.width !== canvas.width) previewCanvas.width = canvas.width;
+    if (previewCanvas.height !== canvas.height) previewCanvas.height = canvas.height;
+    const ctx = previewCanvas.getContext("2d");
+    if (!ctx) return;
+    ctx.resetTransform();
+    ctx.clearRect(0, 0, previewCanvas.width, previewCanvas.height);
+    const ratio = window.devicePixelRatio || 1;
+    ctx.scale(ratio, ratio);
+    if (props.flipX) { ctx.translate(width,0);ctx.scale(-1,1); }
+    if (props.flipY) { ctx.translate(0,height);ctx.scale(1,-1); }
+    ctx.translate(offsetX,offsetY);ctx.scale(scale,scale);
+    const ids = previewIds;
+    const layer = props.copper?.layer();
+    const visible = (kind: OverlayKind) => props.overlay?.isVisible(kind) !== false;
+    ctx.strokeStyle="#fff";
+    ctx.lineWidth=1.5/scale;
+    ctx.setLineDash([5/scale,4/scale]);
+    if (visible("components")) for (const c of pcb.components ?? []) {
+      if (!ids.has(c.id) || (c.layerId !== layer && !c.definition.footprint.pads.some(p=>p.plated&&p.drill))) continue;
+      const px=pcb.pxPerMm??1, box=componentWorldBounds(c,px);
+      drawFootprint(ctx,c,px,"#ffcd11",undefined,false,undefined,true,false,layer);
+      if(box&&c.layerId===layer)ctx.strokeRect(box.minX,box.minY,box.maxX-box.minX,box.maxY-box.minY);
+    }
+    if(visible("traces")) for(const trace of pcb.traces??[]) if(ids.has(trace.id)&&trace.layerId===layer) drawTraceDraft(ctx,trace.points,trace.width,scale);
+    if(visible("zones")) for(const zone of pcb.zones??[]) if(ids.has(zone.id)&&zone.layerId===layer) drawZoneDraft(ctx,zone.points,[] ,scale);
+    if(visible("vias")) for(const via of pcb.vias??[]) if(ids.has(via.id)) {
+      ctx.beginPath();ctx.arc(via.x,via.y,via.diameter/2,0,2*Math.PI);ctx.stroke();
+    }
+  }
+  let photoRevision = 0;
+  const tileCache = createImageTileCache(() => { photoRevision++; redraw(); }, setLoadError);
+  let photoSurface: HTMLCanvasElement | undefined;
+  let paintedPhotos: { images: VisualImage[]; key: string; tiles: Tile[][] } | undefined;
   const presentedAssets = new Set<string>();
   let readyImageIds = new Set<string>();
   let readinessPublished = false;
@@ -241,6 +343,10 @@ export function VisualCanvas(props: {
     const cropDraft = controller.previewCrop();
     if (cropDraft?.imageId === image.id && !image.locked && rotationPose(image) === cropDraft.expectedPose)
       return applyCropPatch(image, cropDraft.patch);
+    if (resize?.imageId === image.id) {
+      const draft = uniformWorldScale(resize.start, resize.k, resize.fixed);
+      if (draft) return { ...image, x: draft.x, y: draft.y, warp: draft.warp };
+    }
     if (multiDrag && selectedImages.has(image.id) && !image.locked) {
       const dx = multiDrag.currentWorld.x - multiDrag.startWorld.x;
       const dy = multiDrag.currentWorld.y - multiDrag.startWorld.y;
@@ -268,6 +374,44 @@ export function VisualCanvas(props: {
   // (transform-aware crop containment and the union world AABB).
   const toSource = (image: VisualImage, x: number, y: number): Point =>
     worldToSource(displayed(image), { x, y });
+  // ---- Aspect-locked border resize (idle mode, single selected photo) ----
+  /** The one image the border handles attach to: no tool running, exactly
+   * one image selected (panel selection ∪ canvas multi-selection, counted
+   * over the currently shown list), unlocked and visible. */
+  const resizeTarget = (): VisualImage | null => {
+    if (props.tool || controller.tool()) return null;
+    const chosen = images().filter(
+      (image) => props.selected === image.id || selectedImages.has(image.id),
+    );
+    if (chosen.length !== 1) return null;
+    const image = chosen[0];
+    return image.locked || !image.visible ? null : image;
+  };
+  /** Index of the perimeter handle under the cursor (nearest within the
+   * grab radius), or −1 — computed on the displayed (draft-aware) record. */
+  const handleHit = (image: VisualImage, world: Point): number => {
+    const grab = HANDLE_GRAB_PX / scale;
+    let best = -1;
+    let bestDist = grab;
+    perimeterHandles(image).forEach((p, index) => {
+      const d = Math.hypot(world.x - p.x, world.y - p.y);
+      if (d < bestDist) {
+        bestDist = d;
+        best = index;
+      }
+    });
+    return best;
+  };
+  /** Resize cursor for one handle: the fixed→handle direction in SCREEN
+   * space (view flips included) bucketed into four 45° sectors. */
+  const handleCursor = (image: VisualImage, index: number): string => {
+    const perimeter = perimeterHandles(image);
+    const fixed = worldToScreen(view(), perimeter[(index + 4) % 8]);
+    const at = worldToScreen(view(), perimeter[index]);
+    const sector =
+      ((Math.round(Math.atan2(at.y - fixed.y, at.x - fixed.x) / (Math.PI / 4)) % 4) + 4) % 4;
+    return HANDLE_CURSORS[sector];
+  };
   const kindVisible = (kind: OverlayKind) => props.overlay?.isVisible(kind) ?? true;
   const visibleCopper = () => {
     const pcb = props.store.visual.activePcb();
@@ -539,11 +683,146 @@ export function VisualCanvas(props: {
     selectedImages.clear();
     selectedComponents.clear();
     selectedCopper.clear();
+    selectedPads.clear();
+    notifySelection();
     props.select(null);
     props.components?.setSelected("");
     props.copper?.setSelected(null);
     props.store.visual.replacePcb(next);
     redraw();
+  };
+  /** Select-all families the context menu and Ctrl+A offer. "all" is the
+   * electrical union (components, pads, traces, vias, zones) — photographs
+   * never join, so a mass Delete can never propose deleting board photos. */
+  type SelectionFamily = "all" | "components" | "pads" | "traces" | "vias" | "zones";
+  /** Members a family would select, using the rubber-band rules: overlay
+   * visibility gates every family, the active layer filter applies to
+   * traces/zones and to components (through-hole parts stay in scope on any
+   * layer), while through-vias and the pads of in-scope components are
+   * caught on every layer. */
+  const familyMembers = (family: SelectionFamily) => {
+    const pcb = props.store.visual.activePcb();
+    const layer = props.copper?.layer();
+    const members = {
+      components: [] as string[],
+      pads: [] as string[],
+      traces: [] as string[],
+      vias: [] as string[],
+      zones: [] as string[],
+    };
+    if (pcb && (family === "all" || family === "components" || family === "pads")) {
+      if (kindVisible("components")) {
+        for (const c of pcb.components ?? []) {
+          const inScope =
+            !layer ||
+            c.layerId === layer ||
+            c.definition.footprint.pads.some((p) => p.plated && p.drill);
+          if (!inScope) continue;
+          if (family !== "pads") members.components.push(c.id);
+          for (const pad of c.definition.footprint.pads) {
+            if (!pad.number) continue;
+            members.pads.push(`${c.id}:${pad.number}`);
+          }
+        }
+      }
+    }
+    if (pcb && (family === "all" || family === "traces") && kindVisible("traces"))
+      for (const t of pcb.traces ?? [])
+        if (!layer || t.layerId === layer) members.traces.push(t.id);
+    if (pcb && (family === "all" || family === "vias") && kindVisible("vias"))
+      for (const v of pcb.vias ?? []) members.vias.push(v.id);
+    if (pcb && (family === "all" || family === "zones") && kindVisible("zones"))
+      for (const z of pcb.zones ?? [])
+        if (!layer || z.layerId === layer) members.zones.push(z.id);
+    return members;
+  };
+  /** Applies a family selection with box-select replace semantics: every
+   * previous group clears (photographs included), the single-selection
+   * signals sync like a finished rubber band, and the panel is notified.
+   * An in-flight rubber band or move draft is discarded — the selection it
+   * operated on is gone (same as Escape). */
+  const selectFamily = (family: SelectionFamily) => {
+    boxSelect = null;
+    multiDrag = null;
+    const members = familyMembers(family);
+    selectedImages.clear();
+    selectedComponents.clear();
+    selectedCopper.clear();
+    selectedPads.clear();
+    for (const id of members.components) selectedComponents.add(id);
+    for (const id of members.pads) selectedPads.add(id);
+    for (const id of [...members.traces, ...members.vias, ...members.zones])
+      selectedCopper.add(id);
+    props.select(null);
+    props.components?.setSelected(
+      selectedComponents.size === 1 ? members.components[0] ?? "" : "",
+    );
+    const singleCopper =
+      selectedCopper.size === 1 ? [...selectedCopper][0] : null;
+    props.copper?.setSelected(singleCopper);
+    notifySelection();
+    redraw();
+  };
+  const [contextMenu, setContextMenu] = createSignal<{
+    x: number;
+    y: number;
+  } | null>(null);
+  /** Context-menu items for family select-alls. Each entry is disabled when
+   * its family would select nothing (empty, hidden by an overlay toggle, or
+   * filtered out by the active layer), with the reason in the item title
+   * like the placement canvas menus. */
+  const selectionMenuItems = (): MenuItem[] => {
+    const all = familyMembers("all");
+    const labels: Record<Exclude<SelectionFamily, "all">, string> = {
+      components: "Components",
+      pads: "Pads / pins",
+      traces: "Traces",
+      vias: "Vias",
+      zones: "Zones",
+    };
+    const families = Object.keys(labels) as Exclude<SelectionFamily, "all">[];
+    const items: MenuItem[] = [
+      {
+        label: "Select all",
+        shortcut: "Ctrl+A",
+        disabled:
+          all.components.length +
+            all.pads.length +
+            all.traces.length +
+            all.vias.length +
+            all.zones.length ===
+          0,
+        reason: "Nothing selectable on this layer",
+        run: () => selectFamily("all"),
+      },
+    ];
+    for (const family of families) {
+      const count =
+        family === "components"
+          ? all.components.length
+          : family === "pads"
+            ? all.pads.length
+            : family === "traces"
+              ? all.traces.length
+              : family === "vias"
+                ? all.vias.length
+                : all.zones.length;
+      // Pads share the components overlay family: hidden components hide
+      // their pads from every selection path.
+      const overlayKind =
+        family === "pads" ? "components" : family;
+      items.push({
+        label: labels[family],
+        disabled: count === 0,
+        reason: !kindVisible(overlayKind)
+          ? `${labels[family]} are hidden`
+          : family === "vias"
+            ? "No vias"
+            : `No ${labels[family].toLowerCase()} on this layer`,
+        run: () => selectFamily(family),
+      });
+    }
+    return items;
   };
   /** Perspective render path: the straightened photo is approximated by an
    * affine per mesh triangle. Each triangle clips in WORLD space first (a
@@ -586,117 +865,337 @@ export function VisualCanvas(props: {
     }
   };
   function draw() {
+    const photoStart =
+      import.meta.env.VITE_ELECTRICAL_TEST === "1" ? performance.now() : 0;
     frame = 0;
-    const ctx = canvas?.getContext("2d");
-    if (!ctx) return;
+    paintedCamera = cameraKey();
+    clearTimeout(sceneDelay);
+    sceneDelay = undefined;
+    if (previewCanvas?.width) previewCanvas.width = 0;
+    const scene = canvas?.getContext("2d");
+    if (!scene) return;
+    let ctx = scene;
     const ratio = window.devicePixelRatio || 1;
     // Clear the whole backing store, not the CSS box: once sizes come from
     // devicePixelContentBoxSize the bitmap can exceed css × dpr by a device
     // pixel, and a CSS-sized clear would leave a stale edge.
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.save();
-    // View flips mirror the whole world pass about the canvas center; the
-    // overlay pass below draws in screen space through worldToScreen instead.
-    if (props.flipX) {
-      ctx.translate(width, 0);
-      ctx.scale(-1, 1);
-    }
-    if (props.flipY) {
-      ctx.translate(0, height);
-      ctx.scale(1, -1);
-    }
-    ctx.translate(offsetX, offsetY);
-    ctx.scale(scale, scale);
-    // While a photograph tool runs, its captured target gets a dashed outline
-    // instead of the selection outline: the selection can change mid-procedure
-    // (sidebar card clicks) without touching the tool, and the operator must
-    // always see which photograph the gestures act on.
-    const toolTarget = props.tool ? controller.targetId() : null;
-    const tileGroups: Tile[][] = [];
-    const corners = [{ x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 0, y: height }].map(p => screenToWorld(view(), p));
-    for (const image of images()) {
-      if (!image.visible || opacity(image) === 0) continue;
-      const bitmap = cache.get(image.assetHash);
-      const pyramid = pyramids.get(image.assetHash);
-      if (!bitmap && !pyramid) continue;
-      const shown = displayed(image);
-      let painted = false;
-      const overview: SourceTile | undefined = pyramid ? { hash: image.assetHash, level: pyramid.levels - 1, x: 0, y: 0, sx: 0, sy: 0, sw: image.width, sh: image.height } : undefined;
-      const plan = pyramid ? (preparedPyramids.has(image.assetHash) ? planImageTiles(shown, pyramid, corners, scale, ratio) : overview ? [overview] : []) : [];
-      if (overview && plan.length) tileGroups.push([overview, ...plan]);
-      const paintTiles = (target: CanvasRenderingContext2D, triangle?: Point[]) => {
-        const crop = effectiveVisualTransform(shown).crop;
-        const bounds = triangle ? { left: Math.min(...triangle.map(p => p.x)), top: Math.min(...triangle.map(p => p.y)), right: Math.max(...triangle.map(p => p.x)), bottom: Math.max(...triangle.map(p => p.y)) } : null;
-        target.save(); target.beginPath(); target.rect(crop.x, crop.y, crop.w, crop.h); target.clip();
-        for (const tile of plan) {
-          if (bounds && (tile.sx > bounds.right || tile.sy > bounds.bottom || tile.sx + tile.sw < bounds.left || tile.sy + tile.sh < bounds.top)) continue;
-          const ready = tileCache.get(tile);
-          if (ready) { target.drawImage(ready, 0, 0, ready.width, ready.height, tile.sx, tile.sy, tile.sw, tile.sh); painted = true; }
-          else if (overview) {
-            const preview = tileCache.get(overview);
-            if (preview) { target.drawImage(preview, tile.sx / shown.width * preview.width, tile.sy / shown.height * preview.height, tile.sw / shown.width * preview.width, tile.sh / shown.height * preview.height, tile.sx, tile.sy, tile.sw, tile.sh); painted = true; }
+    const photoImages = images();
+    const cacheablePhotos =
+      props.store.electrical?.enabled &&
+      photoImages.length > 0 &&
+      !props.tool &&
+      !drag &&
+      !resize &&
+      !multiDrag &&
+      !props.opacityDraft;
+    const photoKey = JSON.stringify([
+      canvas.width,
+      canvas.height,
+      ratio,
+      scale,
+      offsetX,
+      offsetY,
+      props.flipX,
+      props.flipY,
+      props.selected,
+      [...selectedImages],
+      photoRevision,
+      completedLoads(),
+      loadGeneration,
+    ]);
+    if (cacheablePhotos && !photoSurface)
+      photoSurface = document.createElement("canvas");
+    const photoContext = cacheablePhotos
+      ? photoSurface?.getContext("2d")
+      : undefined;
+    const reusePhotos = Boolean(
+      photoContext &&
+      paintedPhotos?.images === photoImages &&
+      paintedPhotos.key === photoKey,
+    );
+    const tileGroups: Tile[][] = reusePhotos ? paintedPhotos!.tiles : [];
+    if (!reusePhotos) {
+      if (photoContext && photoSurface) {
+        if (photoSurface.width !== canvas.width)
+          photoSurface.width = canvas.width;
+        if (photoSurface.height !== canvas.height)
+          photoSurface.height = canvas.height;
+        ctx = photoContext;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, photoSurface.width, photoSurface.height);
+        ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      }
+      ctx.save();
+      // View flips mirror the whole world pass about the canvas center; the
+      // overlay pass below draws in screen space through worldToScreen instead.
+      if (props.flipX) {
+        ctx.translate(width, 0);
+        ctx.scale(-1, 1);
+      }
+      if (props.flipY) {
+        ctx.translate(0, height);
+        ctx.scale(1, -1);
+      }
+      ctx.translate(offsetX, offsetY);
+      ctx.scale(scale, scale);
+      // While a photograph tool runs, its captured target gets a dashed outline
+      // instead of the selection outline: the selection can change mid-procedure
+      // (sidebar card clicks) without touching the tool, and the operator must
+      // always see which photograph the gestures act on.
+      const toolTarget = props.tool ? controller.targetId() : null;
+      // Border-resize handles attach to the idle single selection only — never
+      // while a photograph tool runs (its dashed target outline replaces them).
+      const handleTarget = toolTarget ? null : resizeTarget();
+      const corners = [
+        { x: 0, y: 0 },
+        { x: width, y: 0 },
+        { x: width, y: height },
+        { x: 0, y: height },
+      ].map((p) => screenToWorld(view(), p));
+      for (const image of photoImages) {
+        if (!image.visible || opacity(image) === 0) continue;
+        const bitmap = cache.get(image.assetHash);
+        const pyramid = pyramids.get(image.assetHash);
+        if (!bitmap && !pyramid) continue;
+        const shown = displayed(image);
+        let painted = false;
+        const overview: SourceTile | undefined = pyramid
+          ? {
+              hash: image.assetHash,
+              level: pyramid.levels - 1,
+              x: 0,
+              y: 0,
+              sx: 0,
+              sy: 0,
+              sw: image.width,
+              sh: image.height,
+            }
+          : undefined;
+        const plan = pyramid
+          ? preparedPyramids.has(image.assetHash)
+            ? planImageTiles(shown, pyramid, corners, scale, ratio)
+            : overview
+              ? [overview]
+              : []
+          : [];
+        if (overview && plan.length) tileGroups.push([overview, ...plan]);
+        // Fully opaque photographs bleed each tile one bitmap pixel into its
+        // neighbors: exactly-abutting draws under fractional world transforms
+        // antialias their shared edge against the background and show hairline
+        // seams (the grid visible between tiles while zooming). Translucent
+        // photographs keep exact abutment — overlapping would double-paint the
+        // strips at partial alpha and tint them.
+        const opaque = opacity(image) === 1;
+        const paintTiles = (
+          target: CanvasRenderingContext2D,
+          triangle?: Point[],
+        ) => {
+          const crop = effectiveVisualTransform(shown).crop;
+          const bounds = triangle
+            ? {
+                left: Math.min(...triangle.map((p) => p.x)),
+                top: Math.min(...triangle.map((p) => p.y)),
+                right: Math.max(...triangle.map((p) => p.x)),
+                bottom: Math.max(...triangle.map((p) => p.y)),
+              }
+            : null;
+          target.save();
+          target.beginPath();
+          target.rect(crop.x, crop.y, crop.w, crop.h);
+          target.clip();
+          for (const tile of plan) {
+            if (
+              bounds &&
+              (tile.sx > bounds.right ||
+                tile.sy > bounds.bottom ||
+                tile.sx + tile.sw < bounds.left ||
+                tile.sy + tile.sh < bounds.top)
+            )
+              continue;
+            const ready = tileCache.get(tile);
+            if (ready) {
+              if (opaque) {
+                const ex = tile.sw / ready.width,
+                  ey = tile.sh / ready.height;
+                target.drawImage(
+                  ready,
+                  -1,
+                  -1,
+                  ready.width + 2,
+                  ready.height + 2,
+                  tile.sx - ex,
+                  tile.sy - ey,
+                  tile.sw + 2 * ex,
+                  tile.sh + 2 * ey,
+                );
+              } else
+                target.drawImage(
+                  ready,
+                  0,
+                  0,
+                  ready.width,
+                  ready.height,
+                  tile.sx,
+                  tile.sy,
+                  tile.sw,
+                  tile.sh,
+                );
+              painted = true;
+            } else if (overview) {
+              const preview = tileCache.get(overview);
+              if (preview) {
+                if (opaque) {
+                  const ex = 2 ** tile.level,
+                    ey = 2 ** tile.level;
+                  target.drawImage(
+                    preview,
+                    ((tile.sx - ex) / shown.width) * preview.width,
+                    ((tile.sy - ey) / shown.height) * preview.height,
+                    ((tile.sw + 2 * ex) / shown.width) * preview.width,
+                    ((tile.sh + 2 * ey) / shown.height) * preview.height,
+                    tile.sx - ex,
+                    tile.sy - ey,
+                    tile.sw + 2 * ex,
+                    tile.sh + 2 * ey,
+                  );
+                } else
+                  target.drawImage(
+                    preview,
+                    (tile.sx / shown.width) * preview.width,
+                    (tile.sy / shown.height) * preview.height,
+                    (tile.sw / shown.width) * preview.width,
+                    (tile.sh / shown.height) * preview.height,
+                    tile.sx,
+                    tile.sy,
+                    tile.sw,
+                    tile.sh,
+                  );
+                painted = true;
+              }
+            }
+          }
+          target.restore();
+        };
+        ctx.save();
+        ctx.globalAlpha = opacity(image);
+        // Clip in world space before either affine bitmap or perspective/tile
+        // rendering. The mask adds no offscreen bitmap or decoding work.
+        if (shown.cropQuad) {
+          const boundary = worldFootprint(shown);
+          ctx.beginPath();
+          ctx.moveTo(boundary[0].x, boundary[0].y);
+          for (const p of boundary.slice(1)) ctx.lineTo(p.x, p.y);
+          ctx.closePath();
+          ctx.clip();
+        }
+        if (shown.perspective) {
+          // Deskewed: per-triangle affine mesh over the crop rect.
+          drawPerspectiveImage(
+            ctx,
+            bitmap
+              ? (target) => {
+                  target.drawImage(bitmap, 0, 0);
+                  painted = true;
+                }
+              : paintTiles,
+            shown,
+          );
+        } else {
+          const anchor = imageAnchor(shown);
+          const linear = imageLinear(shown);
+          const crop = effectiveVisualTransform(shown).crop;
+          ctx.translate(anchor.x, anchor.y);
+          ctx.transform(linear.a, linear.b, linear.c, linear.d, 0, 0);
+          if (pyramid) {
+            ctx.translate(-crop.x - crop.w / 2, -crop.y - crop.h / 2);
+            paintTiles(ctx);
+          } else if (bitmap) {
+            ctx.drawImage(
+              bitmap,
+              crop.x,
+              crop.y,
+              crop.w,
+              crop.h,
+              -crop.w / 2,
+              -crop.h / 2,
+              crop.w,
+              crop.h,
+            );
+            painted = true;
           }
         }
-        target.restore();
-      };
-      ctx.save();
-      ctx.globalAlpha = opacity(image);
-      // Clip in world space before either affine bitmap or perspective/tile
-      // rendering. The mask adds no offscreen bitmap or decoding work.
-      if (shown.cropQuad) {
-        const boundary = worldFootprint(shown);
-        ctx.beginPath(); ctx.moveTo(boundary[0].x, boundary[0].y);
-        for (const p of boundary.slice(1)) ctx.lineTo(p.x, p.y);
-        ctx.closePath(); ctx.clip();
-      }
-      if (shown.perspective) {
-        // Deskewed: per-triangle affine mesh over the crop rect.
-        drawPerspectiveImage(ctx, bitmap ? target => { target.drawImage(bitmap, 0, 0); painted = true; } : paintTiles, shown);
-      } else {
-        const anchor = imageAnchor(shown);
-        const linear = imageLinear(shown);
-        const crop = effectiveVisualTransform(shown).crop;
-        ctx.translate(anchor.x, anchor.y);
-        ctx.transform(linear.a, linear.b, linear.c, linear.d, 0, 0);
-        if (pyramid) {
-          ctx.translate(-crop.x - crop.w / 2, -crop.y - crop.h / 2);
-          paintTiles(ctx);
-        } else if (bitmap) { ctx.drawImage(
-          bitmap,
-          crop.x,
-          crop.y,
-          crop.w,
-          crop.h,
-          -crop.w / 2,
-          -crop.h / 2,
-          crop.w,
-          crop.h,
-        ); painted = true; }
+        ctx.restore();
+        if (
+          painted ||
+          (pyramid && preparedPyramids.has(image.assetHash) && !plan.length)
+        )
+          presentedAssets.add(image.assetHash);
+        if (
+          props.selected === image.id ||
+          selectedImages.has(image.id) ||
+          toolTarget === image.id
+        ) {
+          const footprint = worldFootprint(shown);
+          ctx.save();
+          if (toolTarget === image.id) {
+            // The moving-marker orange, dashed: unmistakably "the tool acts
+            // here", distinct from the solid yellow selection outline.
+            ctx.strokeStyle = "#ffb648";
+            ctx.setLineDash([6 / scale, 4 / scale]);
+          } else {
+            ctx.strokeStyle = "#ffcd11";
+          }
+          ctx.lineWidth = 1.5 / scale;
+          ctx.beginPath();
+          ctx.moveTo(footprint[0].x, footprint[0].y);
+          for (const corner of footprint.slice(1))
+            ctx.lineTo(corner.x, corner.y);
+          ctx.closePath();
+          ctx.stroke();
+          ctx.restore();
+          // Aspect-locked border handles ride on the selection outline, drawn
+          // in world space with /scale radii so they keep their on-screen size.
+          if (handleTarget === image) {
+            const grabbed = resize?.imageId === image.id ? resize.index : -1;
+            ctx.save();
+            ctx.lineWidth = 1.5 / scale;
+            ctx.strokeStyle = HANDLE_BORDER;
+            perimeterHandles(shown).forEach((p, index) => {
+              ctx.beginPath();
+              ctx.arc(p.x, p.y, HANDLE_R_PX / scale, 0, Math.PI * 2);
+              ctx.fillStyle = index === grabbed ? HANDLE_ACTIVE : HANDLE_IDLE;
+              ctx.fill();
+              ctx.stroke();
+            });
+            ctx.restore();
+          }
+        }
       }
       ctx.restore();
-      if (painted || (pyramid && preparedPyramids.has(image.assetHash) && !plan.length)) presentedAssets.add(image.assetHash);
-      if (props.selected === image.id || selectedImages.has(image.id) || toolTarget === image.id) {
-        const footprint = worldFootprint(shown);
-        ctx.save();
-        if (toolTarget === image.id) {
-          // The moving-marker orange, dashed: unmistakably "the tool acts
-          // here", distinct from the solid yellow selection outline.
-          ctx.strokeStyle = "#ffb648";
-          ctx.setLineDash([6 / scale, 4 / scale]);
-        } else {
-          ctx.strokeStyle = "#ffcd11";
-        }
-        ctx.lineWidth = 1.5 / scale;
-        ctx.beginPath();
-        ctx.moveTo(footprint[0].x, footprint[0].y);
-        for (const corner of footprint.slice(1)) ctx.lineTo(corner.x, corner.y);
-        ctx.closePath();
-        ctx.stroke();
-        ctx.restore();
-      }
+      if (photoContext)
+        paintedPhotos = {
+          images: photoImages,
+          key: photoKey,
+          tiles: tileGroups,
+        };
     }
-    ctx.restore();
+    ctx = scene;
+    if (photoContext && photoSurface)
+      ctx.drawImage(
+        photoSurface,
+        0,
+        0,
+        photoSurface.width / ratio,
+        photoSurface.height / ratio,
+      );
+    if (photoStart)
+      performance.measure("pcb.photos", {
+        start: photoStart,
+        end: performance.now(),
+      });
+    const copperStart = photoStart ? performance.now() : 0;
     ctx.save();
     if (props.flipX) {
       ctx.translate(width, 0);
@@ -718,14 +1217,56 @@ export function VisualCanvas(props: {
     const hlNet = props.copper?.highlightedNet?.() ?? "";
     const hoverPad = props.copper?.hoveredPad?.() ?? null;
     props.copper?.drawZones?.(ctx, scale, multiOffset, selectedCopper);
-    props.components?.draw(ctx, scale, multiOffset, selectedComponents, hlNet, hoverPad, selectedPads);
-    props.copper?.draw(ctx, scale, multiOffset, selectedCopper, Boolean((props.copper as { drawZones?: unknown } | undefined)?.drawZones) ? "foreground" : "all");
+    props.components?.draw(
+      ctx,
+      scale,
+      multiOffset,
+      selectedComponents,
+      hlNet,
+      hoverPad,
+      selectedPads,
+    );
+    props.copper?.draw(
+      ctx,
+      scale,
+      multiOffset,
+      selectedCopper,
+      (props.copper as { drawZones?: unknown } | undefined)?.drawZones
+        ? "foreground"
+        : "all",
+    );
+    if (copperStart)
+      performance.measure("pcb.copper", {
+        start: copperStart,
+        end: performance.now(),
+      });
     const issue = props.issueHighlight;
     const target = issue?.issue.target;
-    if (target && issue?.session === props.store.projectSession() && issue.issue.pcbId === props.store.visual.activePcb()?.id && target.layerId === props.copper?.layer() && (target.traceId ? props.copper?.selected() === target.traceId : props.components?.selected() === target.componentIds?.[0])) {
-      ctx.save(); ctx.strokeStyle = "#ffcd11"; ctx.lineWidth = 3 / scale;
-      if (target.point) { ctx.beginPath(); ctx.arc(target.point.x,target.point.y,12/scale,0,Math.PI*2); ctx.stroke(); }
-      else { const b=target.bounds; ctx.strokeRect(b.left-4/scale,b.top-4/scale,b.right-b.left+8/scale,b.bottom-b.top+8/scale); }
+    if (
+      target &&
+      issue?.session === props.store.projectSession() &&
+      issue.issue.pcbId === props.store.visual.activePcb()?.id &&
+      target.layerId === props.copper?.layer() &&
+      (target.traceId
+        ? props.copper?.selected() === target.traceId
+        : props.components?.selected() === target.componentIds?.[0])
+    ) {
+      ctx.save();
+      ctx.strokeStyle = "#ffcd11";
+      ctx.lineWidth = 3 / scale;
+      if (target.point) {
+        ctx.beginPath();
+        ctx.arc(target.point.x, target.point.y, 12 / scale, 0, Math.PI * 2);
+        ctx.stroke();
+      } else {
+        const b = target.bounds;
+        ctx.strokeRect(
+          b.left - 4 / scale,
+          b.top - 4 / scale,
+          b.right - b.left + 8 / scale,
+          b.bottom - b.top + 8 / scale,
+        );
+      }
       ctx.restore();
     }
     if (boxSelect) {
@@ -749,8 +1290,13 @@ export function VisualCanvas(props: {
     // Interleave images: every visible photograph gets its overview before
     // one photograph can consume the bounded detail working set.
     const requestedTiles: Tile[] = [];
-    for (let index = 0; index < Math.max(0, ...tileGroups.map(group => group.length)); index++)
-      for (const group of tileGroups) if (group[index]) requestedTiles.push(group[index]);
+    for (
+      let index = 0;
+      index < Math.max(0, ...tileGroups.map((group) => group.length));
+      index++
+    )
+      for (const group of tileGroups)
+        if (group[index]) requestedTiles.push(group[index]);
     tileCache.request(props.active ? requestedTiles : []);
     publishImageReadiness(); // Remove busy assets before the next input event.
     scheduleImageReadiness(); // Enable only after the frame has been presented.
@@ -827,6 +1373,7 @@ export function VisualCanvas(props: {
       if (identity && !initialFitPending) pcbViews.set(identity, { scale, offsetX, offsetY });
       handledIssueToken = 0;
       identity = nextIdentity;
+      appliedImageSelection = undefined;
       drag = null;
       boxSelect = null;
       multiDrag = null;
@@ -847,18 +1394,26 @@ export function VisualCanvas(props: {
       setToast(null);
     }
     const current = images();
-    if (props.selected) {
-      selectedImages.clear();
-      selectedImages.add(props.selected);
+    if (props.selected !== appliedImageSelection || props.selectionGeneration !== appliedSelectionGeneration) {
+      appliedImageSelection = props.selected;
+      appliedSelectionGeneration = props.selectionGeneration;
+      if (props.selected) {
+        selectedImages.clear();
+        selectedImages.add(props.selected);
+      }
     }
     void props.selected;
     void props.opacityDraft;
     void props.copperFrame;
     void props.copper?.layer();
     void props.store.visual.activePcb();
+    void props.store.electrical?.queue();
+    void props.store.electrical?.diagnostics();
     retry();
     completedLoads();
     if (!props.active) {
+      photoSurface = undefined;
+      paintedPhotos = undefined;
       tileCache.clear();
       drag = null;
       boxSelect = null;
@@ -890,12 +1445,14 @@ export function VisualCanvas(props: {
               setPreparationMessage(`Preparing ${image.name}: ${progress.phase} ${Math.round(100 * progress.completed / Math.max(1, progress.total))}%`);
               if (progress.phase === "preview" && !pyramids.has(hash)) {
                 pyramids.set(hash, { width: image.width, height: image.height, tileSize: 512, levels: Math.max(1, 1 + Math.ceil(Math.log2(Math.max(image.width, image.height) / 512))) });
+                photoRevision++;
                 redraw();
               }
             }
           }, job.signal).then(meta => {
             if (!disposed && !job.signal.aborted && session === props.store.projectSession()) {
               pyramids.set(hash, meta); preparedPyramids.add(hash);
+              photoRevision++;
               tileCache.invalidate({ hash, level: meta.levels - 1, x: 0, y: 0 });
               presentedAssets.delete(hash);
               publishImageReadiness();
@@ -920,6 +1477,7 @@ export function VisualCanvas(props: {
               bitmap.close();
             else {
               cache.set(hash, bitmap);
+              photoRevision++;
               redraw();
             }
           })
@@ -968,7 +1526,14 @@ export function VisualCanvas(props: {
             : false;
     const selectedId = props.copper?.selected?.();
     if (selectedId && hiddenCopper(selectedId)) props.copper?.setSelected?.(null);
-    for (const id of selectedCopper) if (hiddenCopper(id)) selectedCopper.delete(id);
+    let prunedCopper = false;
+    for (const id of selectedCopper) {
+      if (hiddenCopper(id)) {
+        selectedCopper.delete(id);
+        prunedCopper = true;
+      }
+    }
+    if (prunedCopper) notifySelection();
   });
   // Tool activation captures the reference for Align and the moving target
   // for other tools. Explicit selection below supplies Align's second photo.
@@ -1038,6 +1603,7 @@ export function VisualCanvas(props: {
   });
   createEffect(on(() => props.cancelGeneration, () => {
     drag = null;
+    resize = null;
     execute(controller.cancel());
     if (capturedPointer !== undefined && canvas?.hasPointerCapture?.(capturedPointer)) canvas.releasePointerCapture?.(capturedPointer);
     capturedPointer = undefined;
@@ -1098,6 +1664,7 @@ export function VisualCanvas(props: {
     disposed = true;
     if (readinessFrame) cancelAnimationFrame(readinessFrame);
     cancelAnimationFrame(frame);
+    clearTimeout(sceneDelay);
     if (toastTimer !== undefined) clearTimeout(toastTimer);
     for (const bitmap of cache.values()) bitmap.close();
     for (const job of preparing.values()) job.abort();
@@ -1123,7 +1690,14 @@ export function VisualCanvas(props: {
         ref={canvas}
         tabIndex={0}
         aria-label="Visual editor photographs"
-        onContextMenu={(e) => e.preventDefault()}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          // No menu while a photograph tool runs — those gestures own the
+          // pointer and Escape/right-click already have cancel semantics.
+          if (!controller.tool() && !props.tool) {
+            setContextMenu({ x: e.clientX, y: e.clientY });
+          }
+        }}
         onDblClick={() => {
           if (!props.tool) props.copper?.finish();
         }}
@@ -1187,6 +1761,7 @@ export function VisualCanvas(props: {
               if (controller.progress()?.placed === 4 && !alignment.moving) {
                 const hit = hitVisualImage(images(), world.x, world.y, opacity, toSource);
                 if (hit) {
+                  props.onImageActivate?.(hit.id);
                   props.select(hit.id);
                   execute(controller.selectAlignImage(hit));
                 } else showToast("Select the photograph to move in Images or on the canvas");
@@ -1231,8 +1806,8 @@ export function VisualCanvas(props: {
                   return h && "points" in h && !("width" in h) ? undefined : h;
                 })()
               : undefined);
-          const hitComponent = topCopper ? undefined : props.components?.hit(world);
           const hitPad = props.copper?.hitPad?.(world, scale);
+          const hitComponent = topCopper ? undefined : props.components?.hit(world);
           const hitCopper =
             topCopper ??
             (hitComponent
@@ -1249,6 +1824,7 @@ export function VisualCanvas(props: {
             opacity,
             toSource,
           );
+          if (!hitCopper && !hitComponent && hitImg) props.onImageActivate?.(hitImg.id);
 
           const totalSelected =
             selectedComponents.size +
@@ -1259,10 +1835,18 @@ export function VisualCanvas(props: {
             ? selectedCopper.has(hitCopper.id)
             : hitPad && selectedPads.has(`${hitPad.attachment.componentId}:${hitPad.attachment.terminal}`)
             ? true
-            : hitComponent ? selectedComponents.has(hitComponent.id)
+            : hitComponent
+            ? selectedComponents.has(hitComponent.id)
             : hitImg && !hitImg.locked && selectedImages.has(hitImg.id);
 
-          if (isHitSelected && totalSelected > 0 && !(hitCopper && "points" in hitCopper && "width" in hitCopper && hitCopper.points.some(q => Math.hypot(world.x-q.x, world.y-q.y) < 8 / scale))) {
+          const hitVertex = Boolean(copperHandle || (hitCopper && "points" in hitCopper && hitCopper.points.some(q => Math.hypot(world.x - q.x, world.y - q.y) < 8 / scale)));
+          // A plain click on an already-selected hit re-targets the
+          // inspector's pad row and prepares a drag of the whole selection.
+          // Shift-clicks fall through instead so the branches below can
+          // toggle the hit back out of the selection.
+          if (isHitSelected && totalSelected > 0 && !hitVertex && !e.shiftKey) {
+            if (hitPad)
+              props.components?.focusPad?.(hitPad.attachment.componentId, hitPad.attachment.terminal);
             multiDrag = {
               startWorld: world,
               currentWorld: world,
@@ -1296,6 +1880,10 @@ export function VisualCanvas(props: {
               props.select(null);
               selectedComponents.add(hitComponent.id);
               props.components?.setSelected(hitComponent.id);
+              // A plain click on a pad selects its component and focuses the
+              // matching pad row in the inspector's mapping table.
+              if (hitPad && hitPad.attachment.componentId === hitComponent.id)
+                props.components?.focusPad?.(hitComponent.id, hitPad.attachment.terminal);
             } else {
               if (selectedComponents.has(hitComponent.id)) {
                 selectedComponents.delete(hitComponent.id);
@@ -1346,6 +1934,7 @@ export function VisualCanvas(props: {
               } else {
                 props.copper?.setSelected(null);
               }
+              notifySelection();
               props.components?.setSelected("");
               props.select(null);
             }
@@ -1356,7 +1945,7 @@ export function VisualCanvas(props: {
                     (q) => Math.hypot(world.x - q.x, world.y - q.y) < 8 / scale,
                   )
                 : -1;
-            if (vertex >= 0) {
+            if (copperHandle || vertex >= 0) {
               props.copper?.down(world, scale, e.shiftKey, e.button);
             } else if (!hitCopper.locked) {
               multiDrag = {
@@ -1379,18 +1968,15 @@ export function VisualCanvas(props: {
               selectedImages.add(hitImg.id);
               props.select(hitImg.id);
             } else {
+              // Shift-click toggles photographs like every other family:
+              // clicking an already-selected image removes it again.
               if (selectedImages.has(hitImg.id)) {
                 selectedImages.delete(hitImg.id);
+                props.select(null);
               } else {
                 selectedImages.add(hitImg.id);
+                props.select(hitImg.id);
               }
-              if (selectedImages.size === 1) {
-                props.select(selectedImages.values().next().value ?? null);
-              } else {
-                props.select(null);
-              }
-              props.copper?.setSelected(null);
-              props.components?.setSelected("");
             }
             notifySelection();
             multiDrag = {
@@ -1426,6 +2012,15 @@ export function VisualCanvas(props: {
             props.components?.move(world);
             props.copper?.move(world, scale, e.shiftKey);
           }
+          // Idle border-handle hover: announce the drag direction; a live
+          // gesture keeps the cursor it started with (no mid-drag flicker).
+          if (!controller.tool() && !props.tool && !resize) {
+            const target = resizeTarget();
+            const index = target ? handleHit(displayed(target), world) : -1;
+            const copperHandle = props.copper?.hitHandle?.(world, scale, selectedCopper);
+            canvas.style.cursor = copperHandle ? (copperHandle.kind === "midpoint" ? "crosshair" : "move")
+              : target && index >= 0 ? handleCursor(displayed(target), index) : "";
+          }
           // An active pan (middle button) outranks the tool: it never started a gesture.
           if (drag && !drag.imageId) {
             // pan: keep the grabbed world point under the cursor
@@ -1435,6 +2030,19 @@ export function VisualCanvas(props: {
             drag.currentX = offsetX;
             drag.currentY = offsetY;
             controller.update(view());
+            redraw();
+            return;
+          }
+          if (resize) {
+            const k = Math.min(
+              RESIZE_K_MAX,
+              Math.max(RESIZE_K_MIN, uniformScaleFromDrag(resize.fixed, resize.axis, world)),
+            );
+            const patch = uniformWorldScale(resize.start, k, resize.fixed);
+            if (patch) {
+              resize.k = k;
+              resize.patch = patch;
+            }
             redraw();
             return;
           }
@@ -1481,6 +2089,30 @@ export function VisualCanvas(props: {
           if (drag && !drag.imageId) {
             // finish a mid-tool pan
             end(true);
+            if (canvas.hasPointerCapture?.(e.pointerId))
+              canvas.releasePointerCapture?.(e.pointerId);
+            return;
+          }
+          if (resize) {
+            const gesture = resize;
+            resize = null;
+            canvas.style.cursor = "";
+            if (Math.abs(gesture.k - 1) > RESIZE_K_EPSILON) {
+              props.store.visual.updateImageTransform(gesture.imageId, gesture.patch);
+              // Same condition the panel confirms about before the transform
+              // tools (AC24/AC25): scaling can break warp/perspective
+              // alignments. A mid-drag confirm is impossible, so inform.
+              const siblings = props.store.visual.activePcb()?.images ?? [];
+              if (
+                gesture.start.warp ||
+                gesture.start.perspective ||
+                siblings.some(
+                  (entry) => entry.id !== gesture.imageId && (entry.warp || entry.perspective),
+                )
+              )
+                showToast(`Resized "${gesture.start.name}" — existing alignments may need review.`);
+            }
+            redraw();
             if (canvas.hasPointerCapture?.(e.pointerId))
               canvas.releasePointerCapture?.(e.pointerId);
             return;
@@ -1707,6 +2339,8 @@ export function VisualCanvas(props: {
           props.copper?.cancelDrag();
           boxSelect = null;
           multiDrag = null;
+          resize = null;
+          canvas.style.cursor = "";
           if (drag && !drag.imageId) {
             end(false);
             return;
@@ -1733,6 +2367,7 @@ export function VisualCanvas(props: {
           props.copper?.cancelDrag();
           boxSelect = null;
           multiDrag = null;
+          resize = null;
           if (!controller.tool() || (drag && !drag.imageId)) end(false);
         }}
         onPointerLeave={() => {
@@ -1740,6 +2375,16 @@ export function VisualCanvas(props: {
           redraw();
         }}
         onKeyDown={(e) => {
+          // Escape aborts a live border resize: the still-captured pointer
+          // keeps streaming moves, but the gesture is gone and pointerup
+          // falls through to the ordinary no-op end path.
+          if (resize && e.key === "Escape") {
+            e.preventDefault();
+            resize = null;
+            canvas.style.cursor = "";
+            redraw();
+            return;
+          }
           // Ctrl+C / Ctrl+V duplicate the selected placed component (before
           // the plain-key dispatch: editor.key() only handles r/Escape/Del).
           // The element clipboard is app-internal; the OS clipboard image is
@@ -1755,6 +2400,14 @@ export function VisualCanvas(props: {
                 e.preventDefault();
                 redraw();
               }
+              return;
+            }
+            // Ctrl+A selects the electrical content (copper, components,
+            // pads — never photographs) with the same visibility/layer
+            // rules as the rubber band.
+            if (combo === "a") {
+              e.preventDefault();
+              selectFamily("all");
               return;
             }
           }
@@ -1858,6 +2511,7 @@ export function VisualCanvas(props: {
           }
         }}
       />
+      <Show when={props.store.electrical?.enabled}><canvas ref={previewCanvas} class="ve-edit-preview" aria-hidden="true" /></Show>
       <div class="ve-view-controls">
         <button onClick={fit}>Fit</button>
         <button
@@ -1902,6 +2556,17 @@ export function VisualCanvas(props: {
             Add photographs to compare PCB layers.
           </div>
         )}
+      <Show when={contextMenu()} keyed>
+        {(menu) => (
+          <ContextMenu
+            x={menu.x}
+            y={menu.y}
+            items={selectionMenuItems()}
+            onClose={() => setContextMenu(null)}
+            restoreFocus={canvas}
+          />
+        )}
+      </Show>
     </div>
   );
 }

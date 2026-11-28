@@ -10,7 +10,7 @@ use crate::{
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{Read, Write},
+    io::Write,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -73,27 +73,28 @@ fn source_file(
     let root = cache_root(app)?;
     fs::create_dir_all(&root).map_err(failure)?;
     let source = root.join(format!("{hash}.{}.source", std::process::id()));
-    let result = (|| {
-        let mut archive =
-            zip::ZipArchive::new(File::open(open).map_err(failure)?).map_err(failure)?;
-        let mut entry = archive
-            .by_name(&format!("blobs/{hash}"))
-            .map_err(|_| ProjectError::missing_blob(hash))?;
-        if entry.size() > 8 * 1024 * 1024 * 1024 {
-            return Err(failure("The image source exceeds 8 GiB."));
-        }
-        let mut out = File::create(&source).map_err(failure)?;
-        let mut buffer = vec![0; 128 * 1024];
-        loop {
-            check(cancel)?;
-            let n = entry.read(&mut buffer).map_err(failure)?;
-            if n == 0 {
-                break;
+    let result = crate::project::container::with_blob_reader(
+        hash,
+        &crate::project::container::source_for(open),
+        |entry| {
+            let mut out = File::create(&source).map_err(failure)?;
+            let mut buffer = vec![0; 128 * 1024];
+            let mut total = 0u64;
+            loop {
+                check(cancel)?;
+                let n = entry.read(&mut buffer).map_err(failure)?;
+                if n == 0 {
+                    break;
+                }
+                total += n as u64;
+                if total > 8 * 1024 * 1024 * 1024 {
+                    return Err(failure("The image source exceeds 8 GiB."));
+                }
+                out.write_all(&buffer[..n]).map_err(failure)?;
             }
-            out.write_all(&buffer[..n]).map_err(failure)?;
-        }
-        Ok((source.clone(), true))
-    })();
+            Ok((source.clone(), true))
+        },
+    );
     if result.is_err() {
         let _ = fs::remove_file(source);
     }

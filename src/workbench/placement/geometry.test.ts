@@ -1,11 +1,14 @@
 import { it, expect } from "vitest";
 import {
+  alignOffset,
+  alignReference,
   bbox,
   center,
   distanceToSegment,
   ellipseFromAnchor,
   ellipseHandlePoints,
   insertPolygonVertex,
+  matchShapeSize,
   movePolygonVertex,
   moveShape,
   nearPolygonEdge,
@@ -18,6 +21,7 @@ import {
   resizeRect,
   rotateShape,
   shapeHit,
+  shapeKind,
 } from "./geometry";
 
 const triangle = { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 10 }] };
@@ -189,4 +193,71 @@ it("only commits polygons with three distinct points", () => {
   expect(
     polygonIsCommittable([{ x: 0, y: 0 }, { x: 0, y: 0 }, { x: 5, y: 5 }]),
   ).toBe(false);
+});
+
+it("aligns shapes onto a target edge or center on the mode's axis", () => {
+  const rect = { rect: { x: 0, y: 0, w: 10, h: 6 } };
+  const ellipse = { ellipse: { cx: 10, cy: 10, rx: 4, ry: 2 } }; // bbox 6..14 x 8..12
+  const polygon = { polygon: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 0, y: 10 }] } };
+  // Vertical trio shares X and never touches Y.
+  expect(alignOffset(rect, 100, "left")).toEqual({ dx: 100, dy: 0 });
+  expect(alignOffset(rect, 110, "hcenter")).toEqual({ dx: 105, dy: 0 });
+  expect(alignOffset(rect, 120, "right")).toEqual({ dx: 110, dy: 0 });
+  expect(alignOffset(ellipse, 100, "left")).toEqual({ dx: 94, dy: 0 });
+  expect(alignOffset(polygon, 120, "right")).toEqual({ dx: 110, dy: 0 });
+  // Horizontal trio shares Y and never touches X.
+  expect(alignOffset(rect, 50, "top")).toEqual({ dx: 0, dy: 50 });
+  expect(alignOffset(rect, 55, "vcenter")).toEqual({ dx: 0, dy: 52 });
+  expect(alignOffset(rect, 60, "bottom")).toEqual({ dx: 0, dy: 54 });
+  expect(alignOffset(ellipse, 60, "bottom")).toEqual({ dx: 0, dy: 48 });
+  expect(alignOffset(polygon, 55, "vcenter")).toEqual({ dx: 0, dy: 50 });
+  // An already-aligned shape needs no translation.
+  expect(alignOffset(rect, 0, "left")).toEqual({ dx: 0, dy: 0 });
+});
+
+it("reads the reference bbox edge or center as the align target", () => {
+  const reference = { rect: { x: 100, y: 50, w: 20, h: 10 } };
+  expect(alignReference(reference, "left")).toBe(100);
+  expect(alignReference(reference, "hcenter")).toBe(110);
+  expect(alignReference(reference, "right")).toBe(120);
+  expect(alignReference(reference, "top")).toBe(50);
+  expect(alignReference(reference, "vcenter")).toBe(55);
+  expect(alignReference(reference, "bottom")).toBe(60);
+  // Only the bbox matters: a polygon reads like its bounding rectangle.
+  const polygon = { polygon: { points: [{ x: 100, y: 50 }, { x: 120, y: 60 }, { x: 100, y: 60 }] } };
+  expect(alignReference(polygon, "right")).toBe(120);
+  expect(alignReference(polygon, "bottom")).toBe(60);
+});
+
+it("classifies shapes into their parametric families", () => {
+  expect(shapeKind({ rect: { x: 0, y: 0, w: 10, h: 6 } })).toBe("rect");
+  expect(shapeKind({ ellipse: { cx: 0, cy: 0, rx: 4, ry: 2 } })).toBe("ellipse");
+  expect(shapeKind({ polygon: triangle })).toBe("polygon");
+});
+
+it("matches rect sizes about each shape's own center", () => {
+  const rect = { rect: { x: 0, y: 0, w: 10, h: 6 } };
+  // Both extents: the 20x12 target keeps the original center at (5, 3).
+  expect(matchShapeSize(rect, 20, 12, "both")).toEqual({ rect: { x: -5, y: -3, w: 20, h: 12 } });
+  // One extent only: the other stays as drawn.
+  expect(matchShapeSize(rect, 20, 12, "width")).toEqual({ rect: { x: -5, y: 0, w: 20, h: 6 } });
+  expect(matchShapeSize(rect, 20, 12, "height")).toEqual({ rect: { x: 0, y: -3, w: 10, h: 12 } });
+  // The center never moves, whatever the mode.
+  for (const mode of ["both", "width", "height"] as const) {
+    const next = matchShapeSize(rect, 20, 12, mode);
+    expect(center(next!)).toEqual(center(rect));
+  }
+});
+
+it("matches ellipse sizes through the half-extents rx and ry", () => {
+  const ellipse = { ellipse: { cx: 300, cy: 120, rx: 10, ry: 5 } };
+  // A 40x20 reference bbox means rx=20 and ry=10; cx/cy never move.
+  expect(matchShapeSize(ellipse, 40, 20, "both")).toEqual({ ellipse: { cx: 300, cy: 120, rx: 20, ry: 10 } });
+  expect(matchShapeSize(ellipse, 40, 20, "width")).toEqual({ ellipse: { cx: 300, cy: 120, rx: 20, ry: 5 } });
+  expect(matchShapeSize(ellipse, 40, 20, "height")).toEqual({ ellipse: { cx: 300, cy: 120, rx: 10, ry: 10 } });
+});
+
+it("never matches polygon sizes: their outline is not parametric", () => {
+  expect(matchShapeSize({ polygon: triangle }, 40, 20, "both")).toBeNull();
+  expect(matchShapeSize({ polygon: triangle }, 40, 20, "width")).toBeNull();
 });

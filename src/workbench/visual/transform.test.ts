@@ -186,6 +186,17 @@ describe("identity invariant (AC6): legacy placement equivalence", () => {
     expect(sourceToWorld(cropped, { x: 110, y: 60 })).toEqual({ x: 120, y: 80 });
     expect(worldToSource(cropped, { x: 90, y: 60 })).toEqual({ x: 80, y: 40 });
   });
+
+  it("collapses to the crop center instead of dividing by a degenerate linear part", () => {
+    // The store refuses to save such warps, but a hand-edited or legacy
+    // document can still surface one: the inverse must stay finite.
+    const degenerate = image({ crop: { x: 50, y: 20, w: 60, h: 40 }, warp: { a: 0.5, b: 0.5, c: 0.5, d: 0.5 } });
+    expect(imageLinear(degenerate)).toEqual({ a: 0.5, b: 0.5, c: 0.5, d: 0.5 });
+    const p = worldToSource(degenerate, { x: 123, y: 45 });
+    expect(Number.isFinite(p.x)).toBe(true);
+    expect(Number.isFinite(p.y)).toBe(true);
+    expect(p).toEqual({ x: 80, y: 40 }); // crop center, an in-image point
+  });
 });
 
 describe("source ↔ world round-trip (AC7)", () => {

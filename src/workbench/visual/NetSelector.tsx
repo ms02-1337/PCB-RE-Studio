@@ -1,11 +1,20 @@
-import { createSignal, For, Show } from "solid-js";
+import {
+  batch,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
 import type { CopperNet } from "./model";
 
 /** Filterable net combobox shared by copper elements and component
  * terminals: a text input with the matching nets listed directly below it.
  * Typing filters the list; Enter or the "+" button creates a net from the
  * typed name; "unassigned" (or the Unassigned item) clears the assignment;
- * Escape or blur dismisses the list without changing the value. */
+ * Escape or blur dismisses the list without changing the value. The typed
+ * filter is never committed by blur — only an explicit action (list click,
+ * Enter, +) assigns, so a stale filter can't override the picked item. */
 export function NetSelector(props: {
   nets: () => CopperNet[];
   value: () => string;
@@ -23,17 +32,23 @@ export function NetSelector(props: {
 }) {
   const [open, setOpen] = createSignal(false);
   const [filter, setFilter] = createSignal("");
+  const [limit, setLimit] = createSignal(50);
   const [dropUp, setDropUp] = createSignal(false);
   const [dropdownMaxHeight, setDropdownMaxHeight] = createSignal(160);
   let inputRef: HTMLInputElement | undefined;
+  let blurTimer: number | undefined;
+  onCleanup(() => window.clearTimeout(blurTimer));
   const nets = () => props.nets();
   const label = () => props.label ?? "Net";
-  const currentNet = () => nets().find((n) => n.id === props.value());
-  const filteredNets = () => {
+  const currentNet = createMemo(() =>
+    nets().find((n) => n.id === props.value()),
+  );
+  const filteredNets = createMemo(() => {
     const q = filter().trim().toLowerCase();
     if (!q) return nets();
     return nets().filter((n) => n.name.toLowerCase().includes(q));
-  };
+  });
+  const shownNets = createMemo(() => filteredNets().slice(0, limit()));
 
   const handleAdd = () => {
     const val = filter().trim();
@@ -78,12 +93,25 @@ export function NetSelector(props: {
   };
   const openDropdown = () => {
     measure();
+    setLimit(50);
     setOpen(true);
     setFilter("");
   };
 
   return (
-    <div class="ve-net-selector">
+    <div
+      class="ve-net-selector"
+      onFocusOut={(event) => {
+        const root = event.currentTarget;
+        window.clearTimeout(blurTimer);
+        blurTimer = window.setTimeout(() => {
+          if (open() && !root.contains(document.activeElement)) {
+            setOpen(false);
+            setFilter("");
+          }
+        }, 150);
+      }}
+    >
       <Show when={!props.compact}>
         <div class="ve-net-selector-header">
           <span>{label()}</span>
@@ -124,7 +152,10 @@ export function NetSelector(props: {
             if (!open()) openDropdown();
           }}
           onInput={(e) => {
-            setFilter(e.currentTarget.value);
+            batch(() => {
+              setFilter(e.currentTarget.value);
+              setLimit(50);
+            });
             // Opening from a closed state must keep the typed filter so the
             // first keystroke is already searchable (and committable by Enter).
             if (!open()) {
@@ -134,24 +165,10 @@ export function NetSelector(props: {
               measure();
             }
           }}
-          onChange={(e) => {
-            const val = e.currentTarget.value.trim();
-            if (!val || val.toLowerCase() === "unassigned") {
-              commit("");
-              return;
-            }
-            const match = nets().find(
-              (n) =>
-                n.id === val || n.name.toLowerCase() === val.toLowerCase(),
-            );
-            if (match) {
-              commit(match.id);
-            } else if (props.onAdd) {
-              props.onAdd(val);
-              setOpen(false);
-              setFilter("");
-            }
-          }}
+          // No native-change commit: blur fires a change event carrying the
+          // typed filter, which would race (and override) a dropdown item
+          // click — typing "VOUT" and clicking "VOUT1" assigned "VOUT".
+          // Commits are explicit only: list click, Enter or the + button.
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
@@ -173,14 +190,6 @@ export function NetSelector(props: {
               setOpen(false);
               setFilter("");
             }
-          }}
-          onBlur={() => {
-            window.setTimeout(() => {
-              if (open()) {
-                setOpen(false);
-                setFilter("");
-              }
-            }, 150);
           }}
         />
         <Show when={props.onAdd}>
@@ -232,7 +241,7 @@ export function NetSelector(props: {
               <span class="ve-net-check">✓</span>
             </Show>
           </button>
-          <For each={filteredNets()}>
+          <For each={shownNets()}>
             {(n) => (
               <button
                 type="button"
@@ -253,6 +262,20 @@ export function NetSelector(props: {
               </button>
             )}
           </For>
+          <Show when={filteredNets().length > limit()}>
+            <button
+              type="button"
+              class="ve-net-item"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setLimit((value) => value + 50);
+                inputRef?.focus();
+              }}
+            >
+              Show more nets ({Math.min(limit(), filteredNets().length)} of{" "}
+              {filteredNets().length})
+            </button>
+          </Show>
           <Show when={filteredNets().length === 0 && filter().trim()}>
             <div class="ve-net-empty">No matching nets</div>
           </Show>

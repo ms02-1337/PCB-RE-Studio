@@ -73,7 +73,7 @@ it("shows the tool toolbar with gated enablement and independent PCB tabs", () =
   expect(within(tools).getByRole("heading", { name: "Visual Editor" })).toBeTruthy();
   const buttons = within(tools).getAllByRole("button");
   // The copper placement tools are icon-only (aria-labels carry their names).
-  expect(buttons.map((button) => button.textContent)).toEqual(["", "", "", "", "", "Measure", "Calibrate", "Rotate", "Align", "Crop", "Resize", "Deskew", "", "", "", "", "", "", "", ""]);
+  expect(buttons.map((button) => button.textContent)).toEqual(["", "", "", "", "", "Measure", "Calibrate", "Rotate", "Align", "Crop", "Resize", "Deskew", "", "", "", "", "", "", "", "", ""]);
   expect(within(tools).getAllByRole("button").slice(0, 5).map((button) => button.getAttribute("aria-label"))).toEqual(["Select", "Place trace", "Place zone", "Place via", "Place component"]);
   // Measure is always enabled; the photograph tools stay gated.
   expect(buttons[5].hasAttribute("disabled")).toBe(false);
@@ -93,6 +93,15 @@ it("shows the tool toolbar with gated enablement and independent PCB tabs", () =
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(toggle.hasAttribute("disabled")).toBe(false);
   }
+  // The labels toggle hides references/footprint text: view-only, unpressed
+  // by default, and flips its accessible name like the overlay family.
+  const labels = within(tools).getByRole("button", { name: "Hide labels" });
+  expect(labels.hasAttribute("disabled")).toBe(false);
+  fireEvent.click(labels);
+  expect(labels.getAttribute("aria-pressed")).toBe("true");
+  expect(within(tools).getByRole("button", { name: "Show labels" })).toBe(labels);
+  fireEvent.click(within(tools).getByRole("button", { name: "Show labels" }));
+  expect(labels.getAttribute("aria-pressed")).toBe("false");
   expect(screen.getByRole("complementary", { name: "Selection details" }).textContent).toContain("Calibrate the PCB");
   // Collapsing the Images sidebar hides the heading Add image button.
   fireEvent.click(screen.getByRole("button", { name: "Hide images" }));

@@ -48,6 +48,7 @@ pub fn run() {
             commands::project_close,
             commands::project_export_copy,
             commands::project_export_html,
+            commands::reveal_path,
             commands::project_delete,
             commands::asset_import,
             commands::asset_import_clipboard_image,
@@ -71,6 +72,7 @@ pub fn run() {
             kicad::commands::kicad_save_definition,
             kicad::commands::kicad_delete_definition,
             kicad::commands::kicad_import_files,
+            kicad::commands::kicad_preview_import_file,
             kicad::commands::kicad_export_text,
             kicad::commands::kicad_export_files
         ])

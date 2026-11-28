@@ -25,6 +25,8 @@ Shortcuts are shown on button tooltips throughout the application. **Ctrl/Cmd** 
 | `+` / `−`                             | Zoom in / out                                                    |
 | Mouse wheel                           | Zoom at the cursor                                               |
 | `Space` (hold)                        | Pan                                                              |
+| `Shift+R` / `Shift+L`                 | Rotate the view right / left                                     |
+| `Shift+H` / `Shift+V`                 | Flip the view horizontally / vertically                          |
 | Arrow keys                            | Nudge selection (Shift = 10 px steps)                            |
 | `Delete` / `Backspace`                | Delete selection                                                 |
 | `Ctrl/Cmd+C`                          | Copy the selected marking (works while locked)                   |

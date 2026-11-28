@@ -62,8 +62,10 @@ export function padContours(p: KPad): KPoint[][] {
     h = p.height / 2;
   let contours: KPoint[][];
   if (p.shape === "custom") {
+    // KiCad's default anchor is the pad's own rect (a zero-radius circle
+    // would erase the base copper entirely); schematicExport agrees.
     const anchor =
-      (p as KPad & { anchor?: "circle" | "rect" }).anchor ?? "circle";
+      (p as KPad & { anchor?: "circle" | "rect" }).anchor ?? "rect";
     const base: KPad = { ...p, shape: anchor, x: 0, y: 0, rotation: 0 };
     contours = [
       ...padContours(base),

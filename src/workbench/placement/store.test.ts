@@ -5,9 +5,11 @@ import {
   MIN_AUTOSAVE_DELAY_MS,
   clockText,
   createPlacementStore,
+  type PlacementStore,
 } from "./store";
 import { normalizeMappingTabs, SEED_TYPES, UNASSIGNED_TYPE_ID, type ProjectDoc } from "./projectDoc";
 import { imageToDisplay } from "./boardTransform";
+import { UPRIGHT } from "./viewOrientation";
 import { ProjectBridgeError, type LoadedProject, type SaveResult } from "../../bridge/project";
 import { loadRecent } from "../projects/recent";
 
@@ -59,6 +61,7 @@ function makeStore() {
     saveAs: vi.fn(),
     close: vi.fn(),
     exportHtml: vi.fn().mockResolvedValue(2048),
+    revealPath: vi.fn().mockResolvedValue(null),
     projectExportCopy: vi.fn().mockResolvedValue(okSave("C:\\proj\\fixture-copy.pcbre")),
     projectDelete: vi.fn().mockResolvedValue(null),
   };
@@ -312,7 +315,7 @@ it("imports a project copy only after saving the current project", async () => {
 
   expect(bridge.save).toHaveBeenCalledTimes(1);
   expect(dialogs.pickProjectImportSource).toHaveBeenCalledOnce();
-  expect(dialogs.pickProjectSave).toHaveBeenCalledWith("source-copy.pcbre");
+  expect(dialogs.pickProjectSave).toHaveBeenCalledWith("source-copy.pcbrew");
   expect(bridge.importProjectCopy).toHaveBeenCalledWith(
     "C:\\incoming\\source.pcbre",
     "C:\\projects\\source-copy.pcbre",
@@ -712,7 +715,12 @@ it("pastes the copied marking with fresh id, refdes, offset, unlock and selectio
   // Copying is read-only, so a locked marking can still be copied.
   expect(store.copyComponent("source")).toBe(true);
   expect(store.canPasteComponent()).toBe(true);
-  const pasted = store.pasteComponent();
+  // Paste arms a pending ghost; nothing is committed until it is placed.
+  expect(store.armComponentPaste()).toBe(true);
+  expect(store.pendingPlacement()).not.toBeNull();
+  expect(store.doc()!.components).toHaveLength(1);
+  const pasted = store.commitComponentPlacement({ x: 100, y: 50 });
+  expect(store.pendingPlacement()).toBeNull();
   expect(pasted).not.toBeNull();
   expect(store.doc()!.components).toHaveLength(2);
   const copy = store.doc()!.components.find((component) => component.id === pasted)!;
@@ -720,11 +728,13 @@ it("pastes the copied marking with fresh id, refdes, offset, unlock and selectio
   expect(copy.locked).toBe(false);
   expect(copy.partNumber).toBe("NE555");
   expect(copy.boardId).toBe("b1");
+  // The shape center lands on the click point: the triangle's bbox center
+  // was (5, 5), so the copy is translated by (95, 45).
   expect(copy.shape).toEqual({
-    polygon: { points: [{ x: 12, y: 12 }, { x: 22, y: 12 }, { x: 12, y: 22 }] },
+    polygon: { points: [{ x: 95, y: 45 }, { x: 105, y: 45 }, { x: 95, y: 55 }] },
   });
   expect(store.selectedId()).toBe(pasted);
-  // One paste is exactly one undo entry.
+  // One placement is exactly one undo entry.
   store.undo();
   expect(store.doc()!.components).toHaveLength(1);
   expect(store.selectedId()).toBeNull();
@@ -748,7 +758,8 @@ it("keeps the element clipboard usable after the source marking is deleted", asy
   expect(store.copyComponent("source")).toBe(true);
   store.deleteComponent("source");
   expect(store.canPasteComponent()).toBe(true);
-  const pasted = store.pasteComponent();
+  expect(store.armComponentPaste()).toBe(true);
+  const pasted = store.commitComponentPlacement({ x: 5, y: 5 });
   expect(pasted).not.toBeNull();
   expect(store.doc()!.components).toHaveLength(1);
   // The deleted U3 no longer caps the refdes sequence.
@@ -783,7 +794,8 @@ it("pastes into another mapping tab retargeted to that tab's board", async () =>
   expect(store.copyComponent("source")).toBe(true);
   store.activateMappingTab("t2");
   expect(store.sceneBoards().map((board) => board.id)).toEqual(["b2"]);
-  const pasted = store.pasteComponent();
+  expect(store.armComponentPaste()).toBe(true);
+  const pasted = store.commitComponentPlacement({ x: 5, y: 5 });
   expect(pasted).not.toBeNull();
   const copy = store.doc()!.components.find((component) => component.id === pasted)!;
   expect(copy.boardId).toBe("b2");
@@ -799,7 +811,9 @@ it("guards element copy/paste on missing selection and empty scenes", async () =
   expect(store.copyComponent(null)).toBe(false);
   expect(store.copyComponent("missing")).toBe(false);
   expect(store.canPasteComponent()).toBe(false);
-  expect(store.pasteComponent()).toBeNull();
+  expect(store.armComponentPaste()).toBe(false);
+  expect(store.pendingPlacement()).toBeNull();
+  expect(store.commitComponentPlacement({ x: 0, y: 0 })).toBeNull();
   // A copied marking cannot paste without a board image in the active scene.
   const doc = seededDoc();
   doc.components.push({
@@ -815,11 +829,81 @@ it("guards element copy/paste on missing selection and empty scenes", async () =
   await store.openProject("C:\\q.pcbre");
   expect(store.copyComponent("source")).toBe(true);
   expect(store.canPasteComponent()).toBe(false);
-  expect(store.pasteComponent()).toBeNull();
+  expect(store.armComponentPaste()).toBe(false);
+  expect(store.commitComponentPlacement({ x: 0, y: 0 })).toBeNull();
   // Opening another project resets the element clipboard.
   bridge.openProject.mockResolvedValue(loaded(seededDoc()));
   await store.openProject("C:\\r.pcbre");
   expect(store.canPasteComponent()).toBe(false);
+});
+
+it("cancels a pending paste ghost when switching tabs or opening another project", async () => {
+  const { store, bridge } = makeStore();
+  const doc = seededDoc();
+  doc.boards.push({ id: "b1", name: "Front", assetHash: "a".repeat(64), width: 200, height: 100 });
+  doc.mappingTabs = [{ id: "t1", name: "Board 1", boardIds: ["b1"] }];
+  doc.activeMappingTabId = "t1";
+  doc.components.push({
+    id: "source",
+    boardId: "b1",
+    refdes: "U1",
+    typeId: "ic",
+    shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
+    status: "identified",
+    locked: false,
+    coordinateSpace: "scene",
+    mappingTabId: "t1",
+  });
+  bridge.openProject.mockResolvedValue(loaded(doc));
+  await store.openProject("C:\\p.pcbre");
+  expect(store.copyComponent("source")).toBe(true);
+  expect(store.armComponentPaste()).toBe(true);
+  expect(store.pendingPlacement()).not.toBeNull();
+  // Switching the mapping tab drops the ghost with the scene.
+  store.addMappingTab();
+  expect(store.pendingPlacement()).toBeNull();
+  // The fresh tab has no board image, so nothing can paste there; back on
+  // t1 the ghost arms again, and opening another project drops it too.
+  expect(store.armComponentPaste()).toBe(false);
+  store.activateMappingTab("t1");
+  expect(store.armComponentPaste()).toBe(true);
+  expect(store.pendingPlacement()).not.toBeNull();
+  bridge.openProject.mockResolvedValue(loaded(seededDoc()));
+  await store.openProject("C:\\q.pcbre");
+  expect(store.pendingPlacement()).toBeNull();
+  expect(store.canPasteComponent()).toBe(false);
+});
+
+it("rotates the pending paste ghost in place and commits the turned shape", async () => {
+  const { store, bridge } = makeStore();
+  const doc = seededDoc();
+  doc.boards.push({ id: "b1", name: "Front", assetHash: "a".repeat(64), width: 200, height: 100 });
+  doc.mappingTabs = [{ id: "t1", name: "Board 1", boardIds: ["b1"] }];
+  doc.activeMappingTabId = "t1";
+  doc.components.push({
+    id: "source",
+    boardId: "b1",
+    refdes: "U1",
+    typeId: "ic",
+    shape: { rect: { x: 0, y: 0, w: 20, h: 10 } },
+    status: "identified",
+    locked: false,
+    coordinateSpace: "scene",
+    mappingTabId: "t1",
+  });
+  bridge.openProject.mockResolvedValue(loaded(doc));
+  await store.openProject("C:\\p.pcbre");
+  // Nothing pending: rotating is a no-op.
+  expect(store.rotatePendingPlacement()).toBe(false);
+  expect(store.copyComponent("source")).toBe(true);
+  expect(store.armComponentPaste()).toBe(true);
+  // The rect turns 90° clockwise about its own center (10,5): w/h swap.
+  expect(store.rotatePendingPlacement()).toBe(true);
+  expect(store.pendingPlacement()!.shape).toEqual({ rect: { x: 5, y: -5, w: 10, h: 20 } });
+  const pasted = store.commitComponentPlacement({ x: 100, y: 50 });
+  const copy = store.doc()!.components.find((component) => component.id === pasted)!;
+  // The rotated center (10,5) lands on the click point (100,50).
+  expect(copy.shape).toEqual({ rect: { x: 95, y: 40, w: 10, h: 20 } });
 });
 
 it("flags duplicated refdes for inline display", async () => {
@@ -889,10 +973,40 @@ it("view and selection changes never schedule saves", async () => {
   const { store, bridge } = makeStore();
   bridge.openProject.mockResolvedValue(loaded(seededDoc()));
   await store.openProject("C:\\p.pcbre");
-  store.setView({ scale: 3, offsetX: 10, offsetY: 10 });
+  store.setView({ scale: 3, offsetX: 10, offsetY: 10, orientation: UPRIGHT });
   store.setTool("rect");
   store.setSelectedId("nope");
   store.setTypeManagerOpen(true);
+  expect(store.saveState()).toBe("idle");
+  await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS * 2);
+  expect(bridge.save).not.toHaveBeenCalled();
+});
+
+it("turning or resetting the view is view state only: no document change, no undo entry, no save", async () => {
+  const { store, bridge } = makeStore();
+  // A saved project whose single 800×600 picture fills the viewport at 100%.
+  const doc = seededDoc();
+  doc.boards.push({ id: "front", name: "Front", assetHash: "a".repeat(64), width: 800, height: 600 });
+  bridge.openProject.mockResolvedValue(loaded(doc));
+  await store.openProject("C:\\proj\\fixture.pcbre");
+  store.setViewport({ width: 800, height: 600 });
+  const before = store.doc();
+  store.turnView("rotateRight");
+  expect(store.view().orientation).toEqual({ turns: 1, mirrored: false });
+  store.turnView("flipVertical");
+  expect(store.view().orientation).toEqual({ turns: 3, mirrored: true });
+  store.turnView("flipHorizontal");
+  expect(store.view().orientation).toEqual({ turns: 3, mirrored: false });
+  store.turnView("rotateLeft");
+  expect(store.view().orientation).toEqual({ turns: 2, mirrored: false });
+  store.resetViewOrientation();
+  expect(store.view().orientation).toEqual(UPRIGHT);
+  // Turned, the scene was 600 wide and 800 tall on screen and was re-fitted
+  // to 75%; nothing since zoomed back in - Reset included.
+  expect(store.view().scale).toBeCloseTo(0.75);
+  expect(store.doc()).toBe(before);
+  expect(store.canUndo()).toBe(false);
+  expect(store.canRedo()).toBe(false);
   expect(store.saveState()).toBe("idle");
   await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS * 2);
   expect(bridge.save).not.toHaveBeenCalled();
@@ -1027,6 +1141,51 @@ describe("board transforms", () => {
     bridge.openProject.mockResolvedValue(loaded(saved));
     await store.openProject("C:\\fine-rotation.pcbre");
     expect(store.doc()?.boards[0].rotation).toBe(45.7);
+  });
+
+  it("quarter turns from a noisy imported rotation snap to one decimal", async () => {
+    const { store, boardId } = await storeWithBoard();
+    store.updateBoard(boardId, { rotation: 27.33333 });
+    store.rotateBoard(boardId, 1);
+    expect(store.doc()!.boards[0].rotation).toBe(117.3);
+  });
+
+  it("clears an applied crop back to the full picture", async () => {
+    const { store, boardId } = await storeWithBoard();
+    store.updateBoard(boardId, { crop: { x: 10, y: 10, w: 100, h: 80 } });
+    expect(store.doc()!.boards[0].crop).toEqual({ x: 10, y: 10, w: 100, h: 80 });
+    store.clearBoardCrop(boardId);
+    expect(store.doc()!.boards[0].crop).toBeUndefined();
+  });
+
+  it("reorders the picture stack front and back, honoring locks", async () => {
+    const { store, boardId } = await storeWithBoard();
+    store.addBoard({
+      name: "Back",
+      asset: { hash: "b".repeat(64), size: 5, name: "b.png" },
+      width: 800,
+      height: 600,
+    });
+    const second = store.doc()!.boards[1];
+    store.bringBoardToFront(boardId);
+    expect(store.doc()!.boards.map((board) => board.id)).toEqual([second.id, boardId]);
+    store.sendBoardToBack(boardId);
+    expect(store.doc()!.boards.map((board) => board.id)).toEqual([boardId, second.id]);
+    store.updateBoard(second.id, { locked: true });
+    store.bringBoardToFront(second.id);
+    expect(store.doc()!.boards.map((board) => board.id)).toEqual([boardId, second.id]);
+  });
+
+  it("clears a pending paste ghost when deleting the last board empties the scene", async () => {
+    const { store, boardId } = await storeWithBoard();
+    const id = store.addComponent({ boardId, typeId: "ic", shape: { rect: { x: 0, y: 0, w: 5, h: 5 } }, refdes: "U1" });
+    expect(store.copyComponent(id)).toBe(true);
+    expect(store.armComponentPaste()).toBe(true);
+    expect(store.pendingPlacement()).not.toBeNull();
+    store.deleteBoard(boardId);
+    // The ghost aimed at the emptied scene has nowhere to land anymore.
+    expect(store.sceneBoards()).toHaveLength(0);
+    expect(store.pendingPlacement()).toBeNull();
   });
 });
 
@@ -1249,6 +1408,54 @@ describe("exportHtmlFlow", () => {
     await store.exportHtmlFlow();
     expect(store.panelError()).toBe("disk full");
   });
+
+  it("exports the post-dialog document when an edit lands during the dialog await", async () => {
+    const { store, bridge } = await storeWithBoard();
+    let reply!: (path: string) => void;
+    dialogs.pickHtmlExportPath.mockImplementation(
+      () => new Promise<string>((resolve) => (reply = resolve)),
+    );
+    const flow = store.exportHtmlFlow();
+    // An edit committed while the native dialog was open (autosave swap,
+    // another panel) must be in the export, not the pre-dialog snapshot.
+    store.addComponent({
+      boardId: store.doc()!.boards[0].id,
+      typeId: "ic",
+      shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
+      refdes: "U9",
+    });
+    reply("C:\\out\\late.html");
+    await flow;
+    expect(bridge.exportHtml).toHaveBeenCalledTimes(1);
+    const [html] = bridge.exportHtml.mock.calls[0];
+    expect(html).toContain("U9");
+  });
+
+  it("attaches a Show in folder action that reveals the exported file", async () => {
+    const { store, bridge } = await storeWithBoard();
+    dialogs.pickHtmlExportPath.mockResolvedValue("C:\\out\\Front.html");
+    await store.exportHtmlFlow();
+    const action = store.statusAction();
+    expect(action?.label).toBe("Show in folder");
+    expect(action?.title).toBe("C:\\out\\Front.html");
+    await action!.run();
+    expect(bridge.revealPath).toHaveBeenCalledWith("C:\\out\\Front.html");
+    // A successful reveal keeps the notification intact for further clicks.
+    expect(store.statusAction()?.label).toBe("Show in folder");
+    expect(store.statusMessage()).toBe("HTML exported to C:\\out\\Front.html");
+  });
+
+  it("replaces the notification and clears the action when the reveal fails", async () => {
+    const { store, bridge } = await storeWithBoard();
+    dialogs.pickHtmlExportPath.mockResolvedValue("C:\\out\\Front.html");
+    await store.exportHtmlFlow();
+    bridge.revealPath.mockRejectedValue(new Error("explorer missing"));
+    await store.statusAction()!.run();
+    expect(store.statusMessage()).toBe(
+      "Could not open the file location: explorer missing",
+    );
+    expect(store.statusAction()).toBeNull();
+  });
 });
 
 describe("updateProjectMeta", () => {
@@ -1335,8 +1542,20 @@ describe("exportCopyFlow", () => {
   });
 });
 
+/** Runs deleteProjectFlow until its confirmation prompt is showing - the
+ * flow then waits for answerConfirmation - and hands back the pending flow
+ * (boxed, so awaiting this helper does not await the flow itself). */
+async function askToDelete(store: PlacementStore) {
+  const flow = store.deleteProjectFlow();
+  for (let i = 0; i < 10 && !store.pendingConfirmation(); i++) {
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  expect(store.pendingConfirmation()).toBeTruthy();
+  return { flow };
+}
+
 describe("deleteProjectFlow", () => {
-  it("flushes unsaved work, confirms with the path, then resets and forgets the recent entry", async () => {
+  it("flushes unsaved work, asks through the app modal with the path, then resets and forgets the recent entry", async () => {
     const { store, bridge } = await storeWithBoard();
     const previousPath = store.projectPath()!;
     expect(loadRecent().some((entry) => entry.path === previousPath)).toBe(true);
@@ -1346,14 +1565,23 @@ describe("deleteProjectFlow", () => {
       shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
       refdes: "U1",
     });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const nativeConfirm = vi.spyOn(window, "confirm").mockReturnValue(true);
 
-    await store.deleteProjectFlow();
-    expect(bridge.save).toHaveBeenCalledTimes(1); // flush before deleting
-    const message = confirm.mock.calls[0]?.[0] ?? "";
-    expect(message).toContain(previousPath);
-    expect(message.toLowerCase()).toContain("permanently delete");
-    expect(message).toContain("Unsaved changes were saved first");
+    const { flow: deleting } = await askToDelete(store);
+    expect(bridge.save).toHaveBeenCalledTimes(1); // flush before asking
+    const prompt = store.pendingConfirmation()!;
+    expect(prompt.title).toBe("Delete project?");
+    expect(prompt.confirmLabel).toBe("Delete");
+    expect(prompt.message).toContain(previousPath);
+    expect(prompt.message.toLowerCase()).toContain("permanently delete");
+    expect(prompt.message).toContain("Unsaved changes were saved first");
+    expect(prompt.message).toContain("This cannot be undone.");
+    expect(bridge.projectDelete).not.toHaveBeenCalled(); // nothing before the answer
+    expect(nativeConfirm).not.toHaveBeenCalled(); // the in-app modal is the only prompt
+
+    store.answerConfirmation(true);
+    await deleting;
+    expect(store.pendingConfirmation()).toBeNull();
     expect(bridge.projectDelete).toHaveBeenCalledTimes(1);
     // Full reset, exactly like closeProject.
     expect(store.doc()).toBeNull();
@@ -1369,10 +1597,11 @@ describe("deleteProjectFlow", () => {
     const { store, bridge } = makeStore();
     bridge.openProject.mockResolvedValue(loaded(seededDoc()));
     await store.openProject("C:\\p.pcbre");
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-    await store.deleteProjectFlow();
+    const { flow: deleting } = await askToDelete(store);
     expect(bridge.save).not.toHaveBeenCalled();
-    expect(confirm.mock.calls[0]?.[0] ?? "").not.toContain("Unsaved changes were saved");
+    expect(store.pendingConfirmation()?.message ?? "").not.toContain("Unsaved changes were saved");
+    store.answerConfirmation(true);
+    await deleting;
     expect(bridge.projectDelete).toHaveBeenCalledTimes(1);
     expect(store.doc()).toBeNull();
   });
@@ -1385,9 +1614,10 @@ describe("deleteProjectFlow", () => {
       shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
       refdes: "U1",
     });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
-    await store.deleteProjectFlow();
-    expect(confirm).toHaveBeenCalledTimes(1);
+    const { flow: deleting } = await askToDelete(store);
+    store.answerConfirmation(false);
+    await deleting;
+    expect(store.pendingConfirmation()).toBeNull();
     expect(bridge.projectDelete).not.toHaveBeenCalled();
     expect(store.doc()).toBeTruthy();
     expect(store.saveState()).toBe("saved"); // the flush survived
@@ -1402,9 +1632,8 @@ describe("deleteProjectFlow", () => {
       shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
       refdes: "U1",
     });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     await store.deleteProjectFlow();
-    expect(confirm).not.toHaveBeenCalled();
+    expect(store.pendingConfirmation()).toBeNull(); // never asked
     expect(bridge.projectDelete).not.toHaveBeenCalled();
     expect(store.doc()).toBeTruthy();
     expect(store.panelError()).toBe("Unsaved changes could not be saved, so the project was not deleted.");
@@ -1414,12 +1643,38 @@ describe("deleteProjectFlow", () => {
     const { store, bridge } = makeStore();
     bridge.openProject.mockResolvedValue(loaded(seededDoc()));
     await store.openProject("C:\\p.pcbre");
-    vi.spyOn(window, "confirm").mockReturnValue(true);
     bridge.projectDelete.mockRejectedValue(new Error("file locked"));
-    await store.deleteProjectFlow();
+    const { flow: deleting } = await askToDelete(store);
+    store.answerConfirmation(true);
+    await deleting;
     expect(store.panelError()).toBe("file locked");
     expect(store.doc()).toBeTruthy();
     expect(store.projectPath()).toBe("C:\\proj\\fixture.pcbre");
+  });
+
+  it("drops the prompt without deleting when the project changes while it is showing", async () => {
+    const { store, bridge } = makeStore();
+    bridge.openProject.mockResolvedValue(loaded(seededDoc()));
+    await store.openProject("C:\\p.pcbre");
+    const { flow: deleting } = await askToDelete(store);
+    await store.openProject("C:\\q.pcbre");
+    await deleting;
+    expect(store.pendingConfirmation()).toBeNull();
+    expect(bridge.projectDelete).not.toHaveBeenCalled();
+    expect(store.doc()?.name).toBe("Unit fixture");
+    expect(store.panelError()).toBe("");
+  });
+
+  it("drops the prompt without deleting when the project closes while it is showing", async () => {
+    const { store, bridge } = makeStore();
+    bridge.openProject.mockResolvedValue(loaded(seededDoc()));
+    await store.openProject("C:\\p.pcbre");
+    const { flow: deleting } = await askToDelete(store);
+    await store.closeProject();
+    await deleting;
+    expect(store.pendingConfirmation()).toBeNull();
+    expect(bridge.projectDelete).not.toHaveBeenCalled();
+    expect(store.doc()).toBeNull();
   });
 });
 
@@ -1532,5 +1787,300 @@ describe("recent projects recording", () => {
     bridge.saveAs.mockResolvedValue(okSave("C:\\lost.pcbre"));
     await store.saveProjectAs("C:\\lost.pcbre");
     expect(loadRecent()).toEqual([]);
+  });
+});
+
+describe("multi-selection alignment and group edits", () => {
+  /** Three markings: U1 at (100,50), U2 at (0,0), U3 ellipse centered (300,120). */
+  async function alignedStore() {
+    const { store, bridge } = makeStore();
+    bridge.openProject.mockResolvedValue(loaded(seededDoc()));
+    await store.openProject("C:\\p.pcbre");
+    const a = store.addComponent({ boardId: "b1", typeId: "ic", shape: { rect: { x: 100, y: 50, w: 20, h: 10 } }, refdes: "U1" });
+    const b = store.addComponent({ boardId: "b1", typeId: "ic", shape: { rect: { x: 0, y: 0, w: 10, h: 6 } }, refdes: "U2" });
+    const c = store.addComponent({ boardId: "b1", typeId: "ic", shape: { ellipse: { cx: 300, cy: 120, rx: 10, ry: 5 } }, refdes: "U3" });
+    return { store, bridge, a, b, c };
+  }
+
+  const shapeOf = (store: Awaited<ReturnType<typeof alignedStore>>["store"], id: string) =>
+    store.doc()!.components.find((component) => component.id === id)!.shape;
+
+  it("aligns every unlocked member to the FIRST selected element (vertical left)", async () => {
+    const { store, a, b, c } = await alignedStore();
+    store.setSelectedId(a);
+    store.toggleSelected(b);
+    store.toggleSelected(c);
+    expect(store.selectedIds()).toEqual([a, b, c]);
+    store.alignSelected("left");
+    // Reference U1 never moves; U2's left edge and U3's bbox left edge land on x=100.
+    expect(shapeOf(store, a)).toEqual({ rect: { x: 100, y: 50, w: 20, h: 10 } });
+    expect(shapeOf(store, b)).toEqual({ rect: { x: 100, y: 0, w: 10, h: 6 } });
+    expect(shapeOf(store, c)).toEqual({ ellipse: { cx: 110, cy: 120, rx: 10, ry: 5 } });
+    // The selection survives so vertical and horizontal can be chained.
+    expect(store.selectedIds()).toEqual([a, b, c]);
+  });
+
+  it("aligns horizontally to the reference's middle (shared Y, X untouched)", async () => {
+    const { store, a, b } = await alignedStore();
+    store.setSelectedId(a);
+    store.toggleSelected(b);
+    store.alignSelected("vcenter");
+    // U2's bbox center y=3 moves onto U1's center y=55.
+    expect(shapeOf(store, b)).toEqual({ rect: { x: 0, y: 52, w: 10, h: 6 } });
+    expect(shapeOf(store, a)).toEqual({ rect: { x: 100, y: 50, w: 20, h: 10 } });
+  });
+
+  it("selection order picks the reference: whoever was selected first wins", async () => {
+    const { store, a, b } = await alignedStore();
+    store.setSelectedId(b);
+    store.toggleSelected(a);
+    store.alignSelected("right");
+    // Reference U2 (right edge x=10): U1's right edge lands on x=10.
+    expect(shapeOf(store, a)).toEqual({ rect: { x: -10, y: 50, w: 20, h: 10 } });
+    expect(shapeOf(store, b)).toEqual({ rect: { x: 0, y: 0, w: 10, h: 6 } });
+  });
+
+  it("skips locked members, tolerates a locked reference, and no-ops when nothing can move", async () => {
+    const { store, bridge, a, b, c } = await alignedStore();
+    store.updateComponent(c, { locked: true });
+    store.setSelectedId(a);
+    store.toggleSelected(b);
+    store.toggleSelected(c);
+    store.alignSelected("left");
+    expect(shapeOf(store, c)).toEqual({ ellipse: { cx: 300, cy: 120, rx: 10, ry: 5 } });
+    expect(shapeOf(store, b)).toEqual({ rect: { x: 100, y: 0, w: 10, h: 6 } });
+
+    // A locked reference is fine: it never moves, members still align to it.
+    store.updateComponent(a, { locked: true });
+    store.setSelectedId(a);
+    store.toggleSelected(b);
+    store.alignSelected("bottom");
+    expect(shapeOf(store, b)).toEqual({ rect: { x: 100, y: 54, w: 10, h: 6 } });
+
+    // Nothing unlocked besides the reference: nothing mutates, nothing saves.
+    store.setSelectedId(a);
+    store.toggleSelected(c);
+    const snapshot = store.doc();
+    store.alignSelected("hcenter");
+    expect(store.doc()).toEqual(snapshot);
+    expect(bridge.save).not.toHaveBeenCalled();
+  });
+
+  it("refuses to align with fewer than two selected elements", async () => {
+    const { store, a } = await alignedStore();
+    const snapshot = store.doc();
+    store.setSelectedId(a);
+    store.alignSelected("left");
+    expect(store.doc()).toEqual(snapshot);
+  });
+
+  it("commits one undo entry per alignment and one per group delete or group move", async () => {
+    const { store, a, b, c } = await alignedStore();
+    store.setSelectedId(a);
+    store.toggleSelected(b);
+    store.toggleSelected(c);
+    store.alignSelected("left");
+    store.undo();
+    expect(shapeOf(store, b)).toEqual({ rect: { x: 0, y: 0, w: 10, h: 6 } });
+    expect(shapeOf(store, c)).toEqual({ ellipse: { cx: 300, cy: 120, rx: 10, ry: 5 } });
+
+    // Group delete: locked members survive and stay selected; one undo step.
+    store.updateComponent(b, { locked: true });
+    store.setSelectedId(a);
+    store.toggleSelected(b);
+    store.toggleSelected(c);
+    store.deleteComponents([a, b, c]);
+    expect(store.doc()!.components.map((component) => component.id)).toEqual([b]);
+    expect(store.selectedIds()).toEqual([b]);
+    store.undo();
+    expect(store.doc()!.components).toHaveLength(3);
+
+    // Group shape patch (drag / arrow nudge): one undo restores both shapes.
+    store.updateComponentShapes([
+      { id: a, shape: { rect: { x: 200, y: 0, w: 20, h: 10 } } },
+      { id: c, shape: { ellipse: { cx: 0, cy: 0, rx: 10, ry: 5 } } },
+    ]);
+    expect(shapeOf(store, a)).toEqual({ rect: { x: 200, y: 0, w: 20, h: 10 } });
+    store.undo();
+    expect(shapeOf(store, a)).toEqual({ rect: { x: 100, y: 50, w: 20, h: 10 } });
+    expect(shapeOf(store, c)).toEqual({ ellipse: { cx: 300, cy: 120, rx: 10, ry: 5 } });
+  });
+
+  it("rubber-band selectMany appends in catch order and ignores duplicates", async () => {
+    const { store, a, b, c } = await alignedStore();
+    store.setSelectedId(c);
+    store.selectMany([b, a, c]);
+    // c stays the reference (selected first); the caught ids join in order.
+    expect(store.selectedIds()).toEqual([c, b, a]);
+    store.selectMany([a, c]);
+    expect(store.selectedIds()).toEqual([c, b, a]);
+  });
+
+  it("matches every member's size to the FIRST selected element about its own center", async () => {
+    const { store, a, b, c } = await alignedStore();
+    store.setSelectedId(a);
+    store.toggleSelected(b);
+    store.toggleSelected(c);
+    store.matchSelectedSizes("both");
+    // Reference U1 (20x10) never changes; U2 becomes 20x10 around its own
+    // center (5,3); U3 is an ellipse next to a rect reference and is skipped.
+    expect(shapeOf(store, a)).toEqual({ rect: { x: 100, y: 50, w: 20, h: 10 } });
+    expect(shapeOf(store, b)).toEqual({ rect: { x: -5, y: -2, w: 20, h: 10 } });
+    expect(shapeOf(store, c)).toEqual({ ellipse: { cx: 300, cy: 120, rx: 10, ry: 5 } });
+    // The selection survives so matches and alignment can be chained.
+    expect(store.selectedIds()).toEqual([a, b, c]);
+  });
+
+  it("matches one extent at a time, keeping the member's other extent", async () => {
+    const { store, a, b } = await alignedStore();
+    store.setSelectedId(a);
+    store.toggleSelected(b);
+    store.matchSelectedSizes("width");
+    // U2 takes U1's width 20 but keeps its height 6 and center y=3.
+    expect(shapeOf(store, b)).toEqual({ rect: { x: -5, y: 0, w: 20, h: 6 } });
+    store.matchSelectedSizes("height");
+    // Chained height match completes the 20x10 pair around the same center.
+    expect(shapeOf(store, b)).toEqual({ rect: { x: -5, y: -2, w: 20, h: 10 } });
+  });
+
+  it("ellipses match through radii: the reference bbox maps to half-extents", async () => {
+    const { store, c } = await alignedStore();
+    const d = store.addComponent({ boardId: "b1", typeId: "ic", shape: { ellipse: { cx: 10, cy: 10, rx: 4, ry: 4 } }, refdes: "U4" });
+    store.setSelectedId(c);
+    store.toggleSelected(d);
+    store.matchSelectedSizes("width");
+    // Reference U3's bbox is 20x10: width means rx=10; ry stays 4, cx/cy stay.
+    expect(shapeOf(store, d)).toEqual({ ellipse: { cx: 10, cy: 10, rx: 10, ry: 4 } });
+    store.matchSelectedSizes("both");
+    expect(shapeOf(store, d)).toEqual({ ellipse: { cx: 10, cy: 10, rx: 10, ry: 5 } });
+  });
+
+  it("skips locked members, tolerates a locked reference, and no-ops without unlocked members", async () => {
+    const { store, bridge, a, b } = await alignedStore();
+    store.updateComponent(b, { locked: true });
+    store.setSelectedId(a);
+    store.toggleSelected(b);
+    const snapshot = store.doc();
+    store.matchSelectedSizes("both");
+    // Nothing unlocked to resize: nothing mutates, nothing saves.
+    expect(store.doc()).toBe(snapshot);
+    expect(bridge.save).not.toHaveBeenCalled();
+
+    // A locked reference is fine: it never resizes, members still match it.
+    store.updateComponent(a, { locked: true });
+    store.updateComponent(b, { locked: false });
+    store.matchSelectedSizes("both");
+    expect(shapeOf(store, a)).toEqual({ rect: { x: 100, y: 50, w: 20, h: 10 } });
+    expect(shapeOf(store, b)).toEqual({ rect: { x: -5, y: -2, w: 20, h: 10 } });
+  });
+
+  it("refuses polygons on either side and needs two selected elements", async () => {
+    const { store, a } = await alignedStore();
+    const p = store.addComponent({ boardId: "b1", typeId: "ic", shape: { polygon: { points: [{ x: 0, y: 0 }, { x: 9, y: 0 }, { x: 0, y: 9 }] } }, refdes: "U5" });
+    const snapshot = store.doc();
+    store.setSelectedId(p);
+    store.toggleSelected(a);
+    store.matchSelectedSizes("both"); // polygon reference: no-op
+    store.setSelectedId(a);
+    store.toggleSelected(p);
+    store.matchSelectedSizes("both"); // polygon member: skipped, nothing else to resize
+    store.setSelectedId(a);
+    store.matchSelectedSizes("both"); // fewer than two: no-op
+    expect(store.doc()).toBe(snapshot);
+  });
+
+  it("commits one undo entry per size match", async () => {
+    const { store, a, b } = await alignedStore();
+    store.setSelectedId(a);
+    store.toggleSelected(b);
+    store.matchSelectedSizes("both");
+    store.undo();
+    expect(shapeOf(store, b)).toEqual({ rect: { x: 0, y: 0, w: 10, h: 6 } });
+    expect(shapeOf(store, a)).toEqual({ rect: { x: 100, y: 50, w: 20, h: 10 } });
+  });
+});
+
+describe("dangling asset probe", () => {
+  const docWithRefs = (): ProjectDoc => {
+    const doc = seededDoc();
+    doc.components.push({
+      id: "c1",
+      boardId: "b",
+      refdes: "U1",
+      typeId: "ic",
+      shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
+      status: "identified",
+      locked: false,
+      imageHash: "present",
+      datasheetHash: "dangling",
+    });
+    return doc;
+  };
+
+  function probeStore(readAsset: (hash: string) => Promise<ArrayBuffer>) {
+    const read = vi.fn(readAsset);
+    const openProject = vi.fn().mockResolvedValue(loaded(docWithRefs()));
+    const store = createPlacementStore(
+      { openProject, save: vi.fn().mockResolvedValue(okSave()) },
+      { importAsset: vi.fn(), readAsset: read },
+    );
+    return { store, read };
+  }
+
+  it("reports exactly the hashes the save lookup would refuse", async () => {
+    const { store, read } = probeStore(async (hash: string) => {
+      if (hash === "dangling") {
+        throw new ProjectBridgeError("missing_blob", "A referenced project asset is missing.");
+      }
+      return new ArrayBuffer(4);
+    });
+    await store.openProject("C:\\proj\\fixture.pcbre");
+    await expect(store.probeAssets()).resolves.toEqual([
+      { hash: "dangling", components: [{ id: "c1", refdes: "U1" }], boards: [], pcbs: [] },
+    ]);
+    expect(read.mock.calls.map((call) => call[0]).sort()).toEqual(["dangling", "present"]);
+  });
+
+  it("treats a preview backend (no blobs anywhere) as unknown, not dangling", async () => {
+    const { store, read } = probeStore(async () => {
+      throw new ProjectBridgeError("preview_unavailable", "Projects are available in the desktop app.");
+    });
+    await store.openProject("C:\\proj\\fixture.pcbre");
+    await expect(store.probeAssets()).resolves.toEqual([]);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("probes nothing without an open project", async () => {
+    const readAsset = vi.fn();
+    const store = createPlacementStore({}, { importAsset: vi.fn(), readAsset });
+    await expect(store.probeAssets()).resolves.toEqual([]);
+    expect(readAsset).not.toHaveBeenCalled();
+  });
+});
+
+describe("blank component ID guard", () => {
+  it("blocks manual save and names the fix instead of the backend category", async () => {
+    const { store, bridge } = makeStore();
+    const doc = seededDoc();
+    doc.components.push({
+      id: "c1",
+      boardId: "b",
+      refdes: "",
+      typeId: "ic",
+      shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
+      status: "identified",
+      locked: false,
+    });
+    bridge.openProject.mockResolvedValue(loaded(doc));
+    await store.openProject("C:\\proj\\fixture.pcbre");
+    await store.requestSave();
+    expect(bridge.save).not.toHaveBeenCalled();
+    expect(store.saveState()).toBe("error");
+    expect(store.statusMessage()).toContain("no component ID");
+    expect(store.statusMessage()).toContain("Issues");
+    // Restoring the ID unblocks the save.
+    store.updateComponent("c1", { refdes: "U1" });
+    await store.requestSave();
+    expect(bridge.save).toHaveBeenCalledTimes(1);
   });
 });

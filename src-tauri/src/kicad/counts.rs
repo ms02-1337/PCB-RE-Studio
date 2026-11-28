@@ -39,12 +39,18 @@ pub fn counts(raw: &str) -> ProjectResult<HashMap<String, Option<usize>>> {
             } else {
                 HashSet::new()
             };
-            for unit in entry.list().iter().filter(|e| e.tag() == "symbol") {
-                for pin in unit.list().iter().filter(|e| e.tag() == "pin") {
-                    let n = pin.child("number").map_or("", |e| e.val(1));
-                    if !n.is_empty() {
-                        numbers.insert(n.into());
-                    }
+            // Pins may sit in unit sub-symbols (standard KiCad) or directly
+            // on the parent symbol (SamacSys-style generators); count both.
+            for pin in entry.list().iter().filter(|e| e.tag() == "pin").chain(
+                entry
+                    .list()
+                    .iter()
+                    .filter(|e| e.tag() == "symbol")
+                    .flat_map(|unit| unit.list().iter().filter(|e| e.tag() == "pin")),
+            ) {
+                let n = pin.child("number").map_or("", |e| e.val(1));
+                if !n.is_empty() {
+                    numbers.insert(n.into());
                 }
             }
             Some(numbers)
@@ -81,5 +87,10 @@ mod tests {
         assert_eq!(result["empty"], Some(0));
         assert_eq!(result["bad"], None);
         assert_eq!(result["cycle"], None);
+    }
+    #[test]
+    fn counts_parent_level_symbol_pins() {
+        let result = counts(r#"(kicad_symbol_lib (symbol "s" (pin passive line (number "1")) (pin passive line (number "2")) (symbol "s_1_1" (pin passive line (number "3")))))"#).unwrap();
+        assert_eq!(result["s"], Some(3));
     }
 }

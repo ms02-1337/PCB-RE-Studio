@@ -127,6 +127,19 @@ it("toolbar separates groups with lines only, no group texts", async () => {
   }
 });
 
+it("toolbar leaves the view orientation to the header's View button", async () => {
+  const store = storeWithBoard();
+  await store.openProject("C:\\p.pcbre");
+  store.setViewport({ width: 800, height: 600 });
+  const { container } = render(() => <Toolbar store={store} />);
+  // The angle button that used to close the column is gone with its menu:
+  // the column ends with the zoom controls.
+  expect(screen.queryByRole("button", { name: "View orientation" })).toBeNull();
+  expect(container.querySelector('[aria-haspopup="menu"]')).toBeNull();
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(screen.getByRole("toolbar", { name: "Placement tools" }).lastElementChild).toBe(screen.getByRole("button", { name: "Zoom out" }));
+});
+
 it("toolbar transform buttons rotate and mirror the selected unlocked picture", async () => {
   const store = storeWithBoard();
   await store.openProject("C:\\p.pcbre");

@@ -1,0 +1,17 @@
+# Photograph selection activates the drawing layer
+
+## Plan
+
+Connect explicit canvas photograph clicks to the same assigned-layer activation as sidebar cards. Cover hidden upper photos exposing a Back photo, repeated clicks after manually changing the toolbar layer, inner-layer assignments, locked photos and Unassigned. Layer activation must remain session-only, preserve visibility/geometry, avoid image reloads, and direct subsequent copper to the selected layer. Preserve Align's between-phase photo selection and multi-selection body drags. Own VisualPanel/VisualCanvas selection seams, visibility regression tests, user guidance and this review. Preserve prior uncommitted work; do not stage or commit.
+
+## Implementation and review
+
+Added an optional explicit photograph-activation callback to the canvas, separate from primary-selection state. It runs only when a photograph wins the idle hit test, including the already-selected/group-drag early return, and in Align's explicit moving-photo selection. Ordinary copper/component hits, drawing gestures, pan, empty space and selection clearing do not activate a photo layer. Both canvas activation and card clicks use one panel helper that validates the assigned layer and calls the existing copper layer selector. Unassigned leaves the current drawing layer unchanged. No store, schema, native or asset changes.
+
+Compared the user-provided local PCB-RevEng-Multiplayer source. js/ui/layers.js:32-38 sets activeLayerId and calls UI.setDrawSide(l.side) on explicit card selection, while interactive card controls are excluded. js/ui/core.js:231-238 ignores unavailable/X-ray sides and updates the drawing dropdown as view state. js/view/hittest.js:5-69 never returns photographs in normal Select mode. Thus the assigned-layer rule matches; our canvas photograph activation is the explicitly requested extension. Also prevented eye/lock/edit controls from bubbling into card selection (the accessible photograph-name button remains an explicit selection target), matching reference eye semantics. No reference files were modified.
+
+Self-review found the broad canvas repaint effect could collapse a photo group when layer activation triggered it. Primary image-selection synchronization now runs only for an actual primary-id change, explicit card-selection generation, or project/PCB identity reset. This preserves a canvas group drag while keeping a repeated card selection able to replace that group. The regression covers both behaviors and one-edit undo.
+
+## Validation
+
+73 relevant tests passed across visibility/selection, VisualPanel, Align canvas, copper canvas, flip readiness and core canvas suites. After the final explicit-card-generation refinement, 56 tests across the three directly affected suites passed again. TypeScript/production build, affected-file lint, check-agents and whitespace checks passed. The build retains its existing 500 kB chunk advisory. Regression cases verify hidden Front photos exposing Back, repeated clicks, inner-layer selection, locked/Unassigned photos, actual subsequent trace placement, no document writes on selection, no image reloads, eye/lock control isolation, preserved group moves and explicit card selection. Review of diffs against pre-task snapshots confirmed only the selection/activation hunks changed in the two already-dirty UI files. The local reference was inspected read-only. Git HEAD is unchanged and the index is empty: no staging or commits.

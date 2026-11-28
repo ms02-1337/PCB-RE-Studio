@@ -1,5 +1,6 @@
 import { SchematicPanel } from "./electrical/SchematicPanel";
 import { IssuesBrowser } from "./IssuesBrowser";
+import { QueueStatus } from "./electrical/background/QueueStatus";
 import type { IssueReveal } from "./issues";
 import { BomPanel } from "./electrical/BomPanel";
 import { VisualPanel } from "./visual/VisualPanel";
@@ -12,22 +13,28 @@ import {
   hasNativeWindow,
   runWindowAction,
   watchMaximized,
+  watchPendingClose,
   type WindowAction,
 } from "../bridge/window";
 import { PlacementPanel } from "./placement/PlacementPanel";
 import { createPlacementStore } from "./placement/store";
 import { hoverSummary } from "./placement/hoverInfo";
+import { fitScene } from "./placement/sceneGeometry";
 import { SaveBadge } from "./SaveBadge";
+import { ShortcutsHelp } from "./ShortcutsHelp";
+import type { TabName } from "./shortcuts";
 import { ProjectsPanel } from "./projects/ProjectsPanel";
 import { loadRecent } from "./projects/recent";
 import { AutosaveSettingsModal } from "./projects/AutosaveSettingsModal";
+import { OpenRecentMenu } from "./OpenRecentMenu";
+import { ConfirmDialog } from "./ConfirmDialog";
 import {
   loadAutosaveSettings,
   saveAutosaveSettings,
   type AutosaveSettings,
 } from "./settings";
 
-const tabs = [
+const tabs: TabName[] = [
   "Projects",
   "Board Mapping",
   "Visual Editor",
@@ -129,9 +136,23 @@ export default function App(props: { projectName?: string }) {
   const [aboutOpen, setAboutOpen] = createSignal(false);
   const [appInfo, setAppInfo] = createSignal("PCB RE Studio");
   const [recentProjects, setRecentProjects] = createSignal(loadRecent());
+  /** Whether the File menu's "Open recent" flyout is showing. */
+  const [recentOpen, setRecentOpen] = createSignal(false);
   let settingsInvoker: HTMLElement | null = null;
   let aboutInvoker: HTMLElement | null = null;
   const placement = createPlacementStore();
+  let closeWithPendingEdits = false;
+  onMount(() => {
+    let disposed=false,stop:(()=>void)|undefined;
+    void watchPendingClose(
+      () => closeWithPendingEdits || placement.electrical.queue().length > 0,
+      () => placement.finishElectricalBeforeLeave(closeWithPendingEdits),
+      () => { closeWithPendingEdits = false; placement.electrical.release(); },
+    )
+      .then(unlisten=>{if(disposed)unlisten();else stop=unlisten;})
+      .catch(()=>setStatus("Could not install the pending-edit close guard."));
+    onCleanup(()=>{disposed=true;stop?.();});
+  });
   const [issueReveal, setIssueReveal] = createSignal<IssueReveal | null>(null);
   const native = hasNativeWindow();
   const tabButtons: HTMLButtonElement[] = [];
@@ -157,11 +178,14 @@ export default function App(props: { projectName?: string }) {
     }
   };
   const action = (name: WindowAction) => {
-    void runWindowAction(name).catch((error: Error) =>
-      setStatus(error.message),
-    );
+    if (name === "close" && placement.electrical.queue().length) closeWithPendingEdits = true;
+    void runWindowAction(name).catch((error: Error) => {
+      if (name === "close") closeWithPendingEdits = false;
+      setStatus(error.message);
+    });
   };
   const closeMenus = (restoreFocus = false) => {
+    setRecentOpen(false); // the flyout never outlives the File menu
     const openMenus = Array.from(
       document.querySelectorAll<HTMLDetailsElement>(
         ".title-menus details[open]",
@@ -175,6 +199,7 @@ export default function App(props: { projectName?: string }) {
     if (restoreFocus && summary?.isConnected) summary.focus();
   };
   const closeSiblingMenus = (summary: HTMLElement) => {
+    setRecentOpen(false);
     const current = summary.closest("details");
     document
       .querySelectorAll<HTMLDetailsElement>(".title-menus details[open]")
@@ -317,6 +342,9 @@ export default function App(props: { projectName?: string }) {
                 menu.querySelectorAll<HTMLButtonElement>(
                   '[role="menuitem"]:not(:disabled)',
                 ),
+              ).filter(
+                // This level only: an open flyout's projects stay separate.
+                (item) => item.closest('[role="menu"]') === menu,
               );
               if (!items.length) return;
               const current = items.indexOf(
@@ -333,6 +361,8 @@ export default function App(props: { projectName?: string }) {
                       items.length;
               event.preventDefault();
               items[next].focus();
+              // Leaving the "Open recent" row for a sibling closes its flyout.
+              if (!items[next].closest(".menu-submenu")) setRecentOpen(false);
             }}
           >
             <details>
@@ -360,18 +390,16 @@ export default function App(props: { projectName?: string }) {
                   () => void placement.importProjectFlow(),
                   !native,
                 )}
-                <Show when={recentProjects().length > 0}>
-                  <div class="menu-heading">Open recent</div>
-                  <For each={recentProjects()}>
-                    {(entry) =>
-                      menuAction(
-                        entry.name,
-                        () => void placement.openRecentFlow(entry.path),
-                        !native,
-                      )
-                    }
-                  </For>
-                </Show>
+                <OpenRecentMenu
+                  entries={recentProjects()}
+                  disabled={!native || recentProjects().length === 0}
+                  open={recentOpen()}
+                  onOpenChange={setRecentOpen}
+                  onPick={(path) => {
+                    void placement.openRecentFlow(path);
+                    closeMenus();
+                  }}
+                />
                 {menuAction(
                   "Save",
                   () => void placement.requestSave(),
@@ -396,11 +424,6 @@ export default function App(props: { projectName?: string }) {
                   "Close project",
                   () => void placement.closeProjectFlow(),
                   !placement.doc(),
-                )}
-                {menuAction(
-                  "Delete project…",
-                  () => void placement.deleteProjectFlow(),
-                  !native || !placement.doc(),
                 )}
               </div>
             </details>
@@ -575,13 +598,38 @@ export default function App(props: { projectName?: string }) {
             }}
           </For>
         </div>
-        <IssuesBrowser store={placement} onReveal={request => {
-          if (request.session !== placement.projectSession()) return;
-          placement.visual.activate(request.issue.pcbId);
-          setActiveTab(2);
-          setIssueReveal(request);
-        }} />
-        <SaveBadge store={placement} />
+        {/* Right group: save message, then the issues and help buttons. The
+            wrapper owns the auto left margin, so when the message changes
+            length it grows into the free space and the buttons hold their
+            positions (see .tab-row-right in theme.css). */}
+        <div class="tab-row-right">
+          <SaveBadge store={placement} />
+          <QueueStatus store={placement} />
+          <IssuesBrowser store={placement} onReveal={request => {
+            if (request.session !== placement.projectSession()) return;
+            const mapping = request.issue.mapping;
+            if (mapping) {
+              // Board Mapping issue: activate the duplicated markings' scene tab,
+              // select every member, and frame the scene once the tab's canvas
+              // reports a real viewport (it is still hidden on this tick).
+              placement.activateMappingTab(mapping.tabId);
+              placement.setSelectedId(mapping.componentIds[0] ?? null);
+              placement.selectMany(mapping.componentIds);
+              setActiveTab(1);
+              requestAnimationFrame(() => {
+                const size = placement.viewport();
+                if (size.width > 0) {
+                  placement.setView(fitScene(size, placement.sceneBoards(), placement.view().orientation, undefined, placement.sceneComponents()));
+                }
+              });
+              return;
+            }
+            placement.visual.activate(request.issue.pcbId);
+            setActiveTab(2);
+            setIssueReveal(request);
+          }} />
+          <ShortcutsHelp activeTab={tabs[activeTab()]} />
+        </div>
       </div>
       <div class="workspace">
         <main>
@@ -593,7 +641,6 @@ export default function App(props: { projectName?: string }) {
                 role="tabpanel"
                 aria-labelledby={`tab-${index()}`}
                 hidden={activeTab() !== index()}
-                tabIndex={0}
               >
                 <Show
                   when={index() === 1}
@@ -612,6 +659,7 @@ export default function App(props: { projectName?: string }) {
                                   fallback={
                                     <BomPanel
                                       store={placement}
+                                      active={activeTab() === 4}
                                       onNavigate={(componentId) => {
                                         sessionStorage.setItem(
                                           "electrical-navigation",
@@ -652,6 +700,7 @@ export default function App(props: { projectName?: string }) {
                             >
                               <NetsPanel
                                 store={placement}
+                                active={activeTab() === 5}
                                 onNavigate={() => setActiveTab(2)}
                               />
                             </Show>
@@ -695,6 +744,18 @@ export default function App(props: { projectName?: string }) {
           restoreFocusTo={aboutInvoker}
           onClose={() => setAboutOpen(false)}
         />
+      </Show>
+      {/* Root-level, so a prompt raised from the Projects tab stays visible
+          whichever tab is active by the time the flow reaches it. */}
+      <Show when={placement.pendingConfirmation()} keyed>
+        {(request) => (
+          <ConfirmDialog
+            title={request.title}
+            message={request.message}
+            confirmLabel={request.confirmLabel}
+            onAnswer={placement.answerConfirmation}
+          />
+        )}
       </Show>
       <Show when={settingsOpen()}>
         <AutosaveSettingsModal

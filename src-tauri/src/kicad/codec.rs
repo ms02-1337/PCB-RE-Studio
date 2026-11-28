@@ -164,4 +164,76 @@ mod tests {
         let doc = crate::project::schema::new_doc("old", "2026-01-01T00:00:00Z");
         assert_eq!(encode(&doc).unwrap(), serde_json::to_string(&doc).unwrap());
     }
+    #[test]
+    fn component_flip_round_trips_and_stays_absent_for_legacy_files() {
+        // Back-side mirror flag survives encode/decode...
+        let mut doc = document();
+        doc.visual_editor.as_mut().unwrap().pcbs[0].components[0].flip = Some(true);
+        let encoded = encode(&doc).unwrap();
+        let value: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(
+            value["visualEditor"]["pcbs"][0]["components"][0]["flip"],
+            json!(true)
+        );
+        assert_eq!(decode(encoded.as_bytes()).unwrap(), doc);
+        // ...and a component without it serializes without the key at all,
+        // keeping legacy files byte-identical (ADR 0003 additive pattern).
+        let plain = document();
+        let encoded = encode(&plain).unwrap();
+        let value: Value = serde_json::from_str(&encoded).unwrap();
+        assert!(value["visualEditor"]["pcbs"][0]["components"][0]
+            .get("flip")
+            .is_none());
+        assert_eq!(decode(encoded.as_bytes()).unwrap(), plain);
+    }
+    #[test]
+    fn unplated_drilled_pads_are_non_electrical_terminals() {
+        // A drilled pad without plating is a mounting hole, not a terminal:
+        // the frontend's terminalNumbers excludes it, so validation must too
+        // — otherwise a clean save is rejected demanding a terminal record.
+        let mut doc = document();
+        {
+            let pcb = doc.visual_editor.as_mut().unwrap().pcbs[0]
+                .components
+                .first_mut()
+                .unwrap();
+            pcb.definition
+                .footprint
+                .pads
+                .push(crate::kicad::types::Pad {
+                    number: "3".into(),
+                    x: 0.,
+                    y: 0.,
+                    width: 2.,
+                    height: 2.,
+                    rotation: 0.,
+                    shape: "circle".into(),
+                    drill: Some(crate::kicad::types::Drill {
+                        width: 1.,
+                        height: 1.,
+                        x: 0.,
+                        y: 0.,
+                    }),
+                    plated: false,
+                    layers: vec!["F.Cu".into()],
+                    anchor: None,
+                    pad_type: None,
+                    roundrect_ratio: None,
+                    primitives: vec![],
+                });
+        }
+        // c1 keeps only its terminal record for pad "1" and validates clean.
+        assert!(crate::project::schema::validate(&doc).is_ok());
+        // Conversely a terminal record for the mounting hole is now invalid:
+        // the pad set no longer contains "3".
+        doc.visual_editor.as_mut().unwrap().pcbs[0].components[0]
+            .terminals
+            .push(crate::kicad::types::Terminal {
+                number: "3".into(),
+                net_id: None,
+                nc: None,
+                comment: None,
+            });
+        assert!(crate::project::schema::validate(&doc).is_err());
+    }
 }

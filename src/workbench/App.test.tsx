@@ -1,7 +1,8 @@
-import { render, screen, fireEvent, waitFor } from "@solidjs/testing-library";
+import { render, screen, fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { it, expect, beforeEach, afterEach, vi } from "vitest";
 import App from "./App";
 import { SEED_TYPES, type ProjectDoc } from "./placement/projectDoc";
+import { addRecent } from "./projects/recent";
 
 const mocks = vi.hoisted(() => ({
   isTauri: vi.fn<() => boolean>(),
@@ -53,6 +54,7 @@ vi.mock("../bridge/project", () => ({
   projectClose: vi.fn(async () => null),
   projectExportCopy: mocks.projectExportCopy,
   projectExportHtml: mocks.projectExportHtml,
+  projectRevealPath: vi.fn(async () => null),
   projectDelete: mocks.projectDelete,
   assetImport: vi.fn(),
   assetRead: mocks.assetRead,
@@ -294,24 +296,31 @@ it("hosts the Projects panel in tab 0", () => {
   expect(screen.getByRole("toolbar", { name: "Project actions" })).toBeTruthy();
 });
 it("offers project actions in the File menu with honest gating", () => {
+  addRecent("C:\\a\\one.pcbre", "One");
   render(() => <App />);
   fireEvent.click(screen.getByText("File", { selector: "summary" }));
   for (const name of [
     "Export copy…",
     "Export HTML…",
-    "Delete project…",
     "New project…",
     "Open…",
   ]) {
     expect(screen.getByRole("menuitem", { name })).toBeTruthy();
   }
+  // Deleting lives on the Projects tab only.
+  expect(screen.queryByRole("menuitem", { name: /Delete/ })).toBeNull();
   // No project open (and browser preview): dialog-backed commands stay off,
   // autosave settings work everywhere.
-  for (const name of ["Export copy…", "Export HTML…", "Delete project…"]) {
+  for (const name of ["Export copy…", "Export HTML…"]) {
     expect(
       (screen.getByRole("menuitem", { name }) as HTMLButtonElement).disabled,
     ).toBe(true);
   }
+  // Nor can recent projects be opened from the browser preview.
+  expect(
+    (screen.getByRole("menuitem", { name: "Open recent" }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
   fireEvent.click(screen.getByText("Edit", { selector: "summary" }));
   expect(
     (
@@ -321,6 +330,129 @@ it("offers project actions in the File menu with honest gating", () => {
     ).disabled,
   ).toBe(false);
 });
+it("lists recent projects in an Open recent flyout that follows the pointer and the keyboard", async () => {
+  addRecent("C:\\a\\one.pcbre", "One");
+  addRecent("C:\\a\\two.pcbre", "Two");
+  mocks.isTauri.mockReturnValue(true);
+  mocks.projectOpen.mockResolvedValue({
+    doc: docFixture("One"),
+    assets: {},
+    path: "C:\\a\\one.pcbre",
+  });
+  const { container } = render(() => <App />);
+  const fileSummary = screen.getByText("File", { selector: "summary" });
+  fireEvent.click(fileSummary);
+  const row = screen.getByRole("menuitem", { name: "Open recent" }) as HTMLButtonElement;
+  const rowArea = row.closest(".menu-submenu")!;
+  expect(row.disabled).toBe(false);
+  expect(row.getAttribute("aria-haspopup")).toBe("menu");
+  const flyout = () =>
+    container.querySelector('[role="menu"][aria-label="Recent projects"]');
+  const projects = () =>
+    Array.from(flyout()?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+  const fileMenu = () => fileSummary.closest("details")!;
+  expect(flyout()).toBeNull(); // hidden until the pointer reaches the row
+
+  // Hover opens the flyout with name and path, most recent first.
+  fireEvent.mouseEnter(rowArea);
+  await waitFor(() => expect(flyout()).toBeTruthy());
+  expect(row.getAttribute("aria-expanded")).toBe("true");
+  expect(projects().map((item) => item.title)).toEqual([
+    "C:\\a\\two.pcbre",
+    "C:\\a\\one.pcbre",
+  ]);
+  expect(projects()[0].textContent).toContain("Two");
+  expect(projects()[0].textContent).toContain("C:\\a\\two.pcbre");
+
+  // Arrow keys in the File menu step over the flyout to its own next action.
+  row.focus();
+  fireEvent.keyDown(row, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(
+    screen.getByRole("menuitem", { name: "New project…" }),
+  );
+  await waitFor(() => expect(flyout()).toBeNull());
+
+  // Leaving the row closes the flyout shortly after; the File menu stays.
+  fireEvent.mouseEnter(rowArea);
+  await waitFor(() => expect(flyout()).toBeTruthy());
+  fireEvent.mouseLeave(rowArea);
+  await waitFor(() => expect(flyout()).toBeNull());
+  expect(fileMenu().open).toBe(true);
+
+  // ArrowRight opens the flyout and focuses its first project; ArrowLeft
+  // closes only that level and returns focus to the row.
+  row.focus();
+  fireEvent.keyDown(row, { key: "ArrowRight" });
+  await waitFor(() => expect(flyout()).toBeTruthy());
+  await waitFor(() => expect(document.activeElement).toBe(projects()[0]));
+  // Arrow keys inside the flyout move within it and leave it open.
+  fireEvent.keyDown(projects()[0], { key: "ArrowDown" });
+  await waitFor(() => expect(document.activeElement).toBe(projects()[1]));
+  expect(flyout()).toBeTruthy();
+  fireEvent.keyDown(projects()[1], { key: "ArrowUp" });
+  await waitFor(() => expect(document.activeElement).toBe(projects()[0]));
+  fireEvent.keyDown(projects()[0], { key: "ArrowLeft" });
+  await waitFor(() => expect(flyout()).toBeNull());
+  expect(document.activeElement).toBe(row);
+  expect(fileMenu().open).toBe(true);
+
+  // Picking a project opens it and closes the whole menu.
+  fireEvent.keyDown(row, { key: "ArrowRight" });
+  await waitFor(() => expect(flyout()).toBeTruthy());
+  fireEvent.click(projects()[1]);
+  await waitFor(() =>
+    expect(mocks.projectOpen).toHaveBeenCalledWith("C:\\a\\one.pcbre"),
+  );
+  expect(flyout()).toBeNull();
+  await waitFor(() => expect(fileMenu().open).toBe(false));
+}, 15_000);
+
+it("asks for confirmation in a modal before deleting the project", async () => {
+  mocks.isTauri.mockReturnValue(true);
+  mocks.pickOpen.mockResolvedValue("C:\\proj\\demo.pcbre");
+  mocks.projectOpen.mockResolvedValue({
+    doc: docFixture(),
+    assets: {},
+    path: "C:\\proj\\demo.pcbre",
+  });
+  render(() => <App />);
+  fireEvent.click(screen.getByText("File", { selector: "summary" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open…" }));
+  const deleteButton = await screen.findByRole("button", { name: "Delete…" });
+  deleteButton.focus();
+  fireEvent.click(deleteButton);
+  const dialog = await screen.findByRole("dialog", { name: "Delete project?" });
+  expect(dialog.getAttribute("aria-modal")).toBe("true");
+  expect(dialog.textContent).toContain(
+    "Permanently delete C:\\proj\\demo.pcbre from disk?",
+  );
+  expect(dialog.textContent).toContain("This cannot be undone.");
+  // Nothing is deleted before the answer, and the safe choice holds focus.
+  expect(mocks.projectDelete).not.toHaveBeenCalled();
+  const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+  await waitFor(() => expect(document.activeElement).toBe(cancel));
+
+  // Declining keeps the project and returns focus to Delete….
+  fireEvent.click(cancel);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(mocks.projectDelete).not.toHaveBeenCalled();
+  expect(document.activeElement).toBe(deleteButton);
+
+  // Confirming deletes the file and closes the project.
+  fireEvent.click(deleteButton);
+  const prompt = await screen.findByRole("dialog", { name: "Delete project?" });
+  fireEvent.click(within(prompt).getByRole("button", { name: "Delete" }));
+  await waitFor(() => expect(mocks.projectDelete).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: "Delete…" })).toBeNull(),
+  );
+  // Scoped to the Projects tab: the Properties side panel says the same
+  // once no project is open.
+  const projectsTab = document.querySelector<HTMLElement>(".projects-panel")!;
+  expect(within(projectsTab).getByText("No project open.")).toBeTruthy();
+}, 15_000);
+
 it("shows the save badge only while a project is open", async () => {
   const bare = render(() => <App />);
   expect(bare.container.querySelector(".tab-save-badge")).toBeNull();

@@ -2,7 +2,8 @@ import type { Board, Component, Point } from "./projectDoc";
 import { bbox } from "./geometry";
 import type { Size, View } from "./view";
 import { displaySize, displayToImage, visibleImageRect } from "./boardTransform";
-import { fitView } from "./view";
+import { fitView, pivotView, sceneFullyVisible } from "./view";
+import { applyBasis, orientationBasis, sameOrientation, type Orientation } from "./viewOrientation";
 
 export function sceneBounds(boards: Board[], components: Component[] = []) {
   if (!boards.length && !components.length) return { x: 0, y: 0, width: 1, height: 1 };
@@ -21,10 +22,28 @@ export function sceneBounds(boards: Board[], components: Component[] = []) {
   return { x, y, width: right - x, height: bottom - y };
 }
 
-export function fitScene(viewport: Size, boards: Board[], cap?: number, components: Component[] = []): View {
+/** Frame the whole scene as it appears in the given orientation, centered in
+ * the viewport. */
+export function fitScene(viewport: Size, boards: Board[], orientation: Orientation, cap?: number, components: Component[] = []): View {
   const bounds = sceneBounds(boards, components);
-  const fitted = fitView(viewport, bounds, cap);
-  return { ...fitted, offsetX: fitted.offsetX - bounds.x * fitted.scale, offsetY: fitted.offsetY - bounds.y * fitted.scale };
+  const fitted = fitView(viewport, bounds, orientation, cap);
+  // fitView centers a box anchored at the scene origin; the real bounds may start elsewhere.
+  const origin = applyBasis(orientationBasis(orientation), bounds.x, bounds.y);
+  return { ...fitted, offsetX: fitted.offsetX - origin.x * fitted.scale, offsetY: fitted.offsetY - origin.y * fitted.scale };
+}
+
+/** Show the scene in another orientation (turn, flip or reset), following
+ * the turning rule: the zoom is kept and the view turns about the viewport
+ * centre - unless the whole scene was on screen and would be cut off, in
+ * which case it is re-fitted so it stays whole. Re-fitting only ever zooms
+ * out: a scene that fits at the current zoom keeps that zoom. */
+export function reorientScene(view: View, viewport: Size, boards: Board[], components: Component[], orientation: Orientation): View {
+  if (sameOrientation(view.orientation, orientation)) return view;
+  if ((boards.length > 0 || components.length > 0) && sceneFullyVisible(view, viewport, sceneBounds(boards, components))) {
+    const fitted = fitScene(viewport, boards, orientation, undefined, components);
+    if (fitted.scale < view.scale * (1 - 1e-9)) return fitted;
+  }
+  return pivotView(view, viewport, orientation);
 }
 
 /** Last image is visually on top. Cropping/transforms use original-pixel hit tests. */

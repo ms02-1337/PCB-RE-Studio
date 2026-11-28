@@ -16,15 +16,19 @@ export function MultiSelectionInspector(props: {
 }) {
   const pcb = props.store.visual.activePcb;
 
-  const viasCount = createMemo(() => {
+  const selectedVias = createMemo(() => {
     const ids = new Set(props.selection().copperIds);
-    return pcb()?.vias?.filter((v) => ids.has(v.id)).length ?? 0;
+    return pcb()?.vias?.filter((v) => ids.has(v.id)) ?? [];
   });
 
-  const tracesCount = createMemo(() => {
+  const selectedTraces = createMemo(() => {
     const ids = new Set(props.selection().copperIds);
-    return pcb()?.traces?.filter((t) => ids.has(t.id)).length ?? 0;
+    return pcb()?.traces?.filter((t) => ids.has(t.id)) ?? [];
   });
+
+  const viasCount = createMemo(() => selectedVias().length);
+
+  const tracesCount = createMemo(() => selectedTraces().length);
 
   const zonesCount = createMemo(() => {
     const ids = new Set(props.selection().copperIds);
@@ -41,6 +45,45 @@ export function MultiSelectionInspector(props: {
       zonesCount() +
       padsCount() +
       compsCount(),
+  );
+
+  /** Shared-value prefill for the bulk size fields: the common value in mm
+   * when every selected member agrees, "" (a "Mixed" placeholder) when they
+   * differ. Lock is irrelevant here — locked members are skipped on commit. */
+  const commonMm = (
+    values: number[],
+    pxPerMm: number | undefined,
+  ): string => {
+    if (!values.length || !pxPerMm) return "";
+    const first = values[0];
+    return values.every((v) => Math.abs(v - first) < 1e-9)
+      ? String(+(first / pxPerMm).toFixed(3))
+      : "";
+  };
+  const pxPerMm = createMemo(() => pcb()?.pxPerMm);
+  const commonViaDiameter = createMemo(() =>
+    commonMm(
+      selectedVias().map((v) => v.diameter),
+      pxPerMm(),
+    ),
+  );
+  const commonViaDrill = createMemo(() =>
+    commonMm(
+      selectedVias().map((v) => v.drill),
+      pxPerMm(),
+    ),
+  );
+  const commonTraceWidth = createMemo(() =>
+    commonMm(
+      selectedTraces().map((t) => t.width),
+      pxPerMm(),
+    ),
+  );
+  const lockedViasCount = createMemo(
+    () => selectedVias().filter((v) => v.locked).length,
+  );
+  const lockedTracesCount = createMemo(
+    () => selectedTraces().filter((t) => t.locked).length,
   );
 
   const commonNetId = createMemo(() => {
@@ -113,6 +156,86 @@ export function MultiSelectionInspector(props: {
           </Show>
         </ul>
       </div>
+
+      <Show when={viasCount() > 0 || tracesCount() > 0}>
+        <div class="ve-multi-size-section">
+          <p class="ve-size-heading">Set size on selected elements</p>
+          <Show when={viasCount() > 0}>
+            <label>
+              Via diameter (mm)
+              <input
+                type="number"
+                min="0.001"
+                step="0.1"
+                placeholder="Mixed"
+                value={commonViaDiameter()}
+                disabled={!pxPerMm()}
+                onChange={(ev) => {
+                  const v = +ev.currentTarget.value;
+                  if (Number.isFinite(v) && v > 0)
+                    props.copper.resizeCopper(props.selection(), {
+                      viaDiameterMm: v,
+                    });
+                }}
+              />
+            </label>
+            <label>
+              Drill (mm)
+              <input
+                type="number"
+                min="0.001"
+                step="0.1"
+                placeholder="Mixed"
+                value={commonViaDrill()}
+                disabled={!pxPerMm()}
+                onChange={(ev) => {
+                  const v = +ev.currentTarget.value;
+                  if (Number.isFinite(v) && v > 0)
+                    props.copper.resizeCopper(props.selection(), {
+                      viaDrillMm: v,
+                    });
+                }}
+              />
+            </label>
+            <Show when={lockedViasCount() > 0}>
+              <p class="ve-size-note">
+                {lockedViasCount()} locked{" "}
+                {lockedViasCount() === 1
+                  ? "via keeps its size"
+                  : "vias keep their size"}
+              </p>
+            </Show>
+          </Show>
+          <Show when={tracesCount() > 0}>
+            <label>
+              Trace width (mm)
+              <input
+                type="number"
+                min="0.001"
+                step="0.1"
+                placeholder="Mixed"
+                value={commonTraceWidth()}
+                disabled={!pxPerMm()}
+                onChange={(ev) => {
+                  const v = +ev.currentTarget.value;
+                  if (Number.isFinite(v) && v > 0)
+                    props.copper.resizeCopper(props.selection(), {
+                      traceWidthMm: v,
+                    });
+                }}
+              />
+            </label>
+            <Show when={lockedTracesCount() > 0}>
+              <p class="ve-size-note">
+                {lockedTracesCount()} locked{" "}
+                {lockedTracesCount() === 1
+                  ? "trace keeps its width"
+                  : "traces keep their width"}
+              </p>
+            </Show>
+          </Show>
+        </div>
+      </Show>
 
       <div class="ve-multi-net-section">
         <NetSelector

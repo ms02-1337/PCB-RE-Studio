@@ -160,7 +160,6 @@ export function AutosaveSettingsModal(props: {
               id="settings-panel-general"
               role="tabpanel"
               aria-labelledby="settings-tab-general"
-              tabIndex={0}
               hidden={section() !== "General"}
             >
                 <h3>General</h3>
@@ -193,7 +192,6 @@ export function AutosaveSettingsModal(props: {
               id="settings-panel-autosave"
               role="tabpanel"
               aria-labelledby="settings-tab-autosave"
-              tabIndex={0}
               hidden={section() !== "Autosave"}
             >
                 <h3>Autosave</h3>

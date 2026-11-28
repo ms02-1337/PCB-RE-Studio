@@ -5,8 +5,8 @@ import { kicad, type ComponentDefinition } from "../../bridge/kicad";
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false }));
 const definition: ComponentDefinition = { id:"d", name:"Connector", partName:"P", value:"V", referencePrefix:"J", pinMap:{"1":"1"}, footprint:{id:"fp",name:"Connector footprint",source:"",raw:"",graphics:[],diagnostics:[],pads:[{number:"1",x:0,y:0,width:1,height:1,rotation:0,shape:"rect",plated:false,layers:["F.Cu"]}]} };
 afterEach(() => {vi.restoreAllMocks();vi.unstubAllGlobals();});
-function setup(reason?: string, initial: ComponentDefinition | null = definition, isInUse?: (d: ComponentDefinition) => boolean, onClose = vi.fn()) {
- vi.spyOn(kicad,"sources").mockResolvedValue([]); vi.spyOn(kicad,"definitions").mockResolvedValue([definition]); vi.spyOn(kicad,"search").mockImplementation(async kind => ({entries:[{id:kind,name:kind,sourceId:"s",kind}],total:1})); vi.spyOn(kicad,"footprint").mockResolvedValue(definition.footprint); vi.spyOn(kicad,"symbol").mockResolvedValue({id:"sym",name:"Library symbol",source:"",raw:"",reference:"J",diagnostics:[],units:[{unit:1,bodyStyle:1,graphics:[],pins:[]}]}); vi.spyOn(HTMLCanvasElement.prototype,"getContext").mockReturnValue(null);
+function setup(reason?: string, initial: ComponentDefinition | null = definition, isInUse?: (d: ComponentDefinition) => boolean, onClose = vi.fn(), definitions = [definition]) {
+ vi.spyOn(kicad,"sources").mockResolvedValue([]); vi.spyOn(kicad,"definitions").mockResolvedValue(definitions); vi.spyOn(kicad,"search").mockImplementation(async kind => ({entries:[{id:kind,name:kind,sourceId:"s",kind}],total:1})); vi.spyOn(kicad,"footprint").mockResolvedValue(definition.footprint); vi.spyOn(kicad,"symbol").mockResolvedValue({id:"sym",name:"Library symbol",source:"",raw:"",reference:"J",diagnostics:[],units:[{unit:1,bodyStyle:1,graphics:[],pins:[]}]}); vi.spyOn(HTMLCanvasElement.prototype,"getContext").mockReturnValue(null);
  const place=vi.fn(); render(() => <ComponentManager initial={initial ?? undefined} onClose={onClose} onPlace={place} placementUnavailableReason={reason} isInUse={isInUse} />); return Object.assign(place, { onClose });
 }
 it("retains draft across configuration and shows previews together", () => {
@@ -18,11 +18,30 @@ it("retains draft across configuration and shows previews together", () => {
 });
 it("blocks Place with a visible calibration reason", () => { const place=setup("Calibrate the PCB before placement."); const button=screen.getByRole("button",{name:"Place"}) as HTMLButtonElement; expect(button.disabled).toBe(true); fireEvent.click(button); expect(place).not.toHaveBeenCalled(); expect(screen.getByText("Calibrate the PCB before placement.")).toBeTruthy(); });
 it("loads saved components through a table and saves before placement", async () => { const place=setup(undefined, null); vi.spyOn(kicad,"saveDefinition").mockResolvedValue(); fireEvent.click(screen.getByRole("button",{name:"Use saved component"})); await waitFor(() => expect(screen.getByRole("button",{name:"Load"})).toBeTruthy()); fireEvent.click(screen.getByRole("button",{name:"Load"})); fireEvent.click(screen.getByRole("button",{name:"Place"})); await waitFor(() => expect(place).toHaveBeenCalledWith(definition)); });
-async function newFootprint() { fireEvent.click(screen.getByRole("button",{name:"Create new component"})); expect((screen.getByRole("button",{name:"Next"}) as HTMLButtonElement).disabled).toBe(true); await waitFor(() => expect(screen.getByRole("button",{name:"Use footprint"})).toBeTruthy()); fireEvent.click(screen.getByRole("button",{name:"Use footprint"})); await waitFor(() => expect((screen.getByRole("button",{name:"Next"}) as HTMLButtonElement).disabled).toBe(false)); fireEvent.click(screen.getByRole("button",{name:"Next"})); }
+it("shows the library spinner while saved components load for the first time", async () => {
+  let resolveDefs!: (list: ComponentDefinition[]) => void;
+  vi.spyOn(kicad,"sources").mockResolvedValue([]);
+  vi.spyOn(kicad,"definitions").mockImplementation(() => new Promise(r => { resolveDefs = r; }));
+  vi.spyOn(kicad,"search").mockImplementation(async kind => ({entries:[{id:kind,name:kind,sourceId:"s",kind}],total:1}));
+  vi.spyOn(kicad,"footprint").mockResolvedValue(definition.footprint);
+  vi.spyOn(HTMLCanvasElement.prototype,"getContext").mockReturnValue(null);
+  const place=vi.fn(); render(() => <ComponentManager onClose={vi.fn()} onPlace={place} />);
+  fireEvent.click(screen.getByRole("button",{name:"Use saved component"}));
+  const spinner=document.querySelector(".component-library-loading");
+  expect(spinner?.textContent).toContain("Loading saved components");
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(document.querySelector(".library-results")?.getAttribute("aria-busy")).toBe("true");
+  resolveDefs([definition]);
+  await waitFor(() => expect(screen.getByRole("button",{name:"Load"})).toBeTruthy());
+  expect(document.querySelector(".component-library-loading")).toBeNull();
+  expect(screen.getByRole("table")).toBeTruthy();
+  expect(document.querySelector(".library-results")?.getAttribute("aria-busy")).toBe("false");
+});
+async function newFootprint() { fireEvent.click(screen.getByRole("button",{name:"Create new component"})); expect((screen.getByRole("button",{name:"Next"}) as HTMLButtonElement).disabled).toBe(true); await waitFor(() => expect(screen.getByRole("cell",{name:"footprint"})).toBeTruthy()); fireEvent.click(screen.getByRole("cell",{name:"footprint"})); await waitFor(() => expect((screen.getByRole("button",{name:"Next"}) as HTMLButtonElement).disabled).toBe(false)); fireEvent.click(screen.getByRole("button",{name:"Next"})); }
 it("guides a new generic-symbol component to mapping and save-only",async()=>{ setup(undefined, null); expect(kicad.search).not.toHaveBeenCalled(); vi.spyOn(kicad,"saveDefinition").mockResolvedValue(); await newFootprint(); expect(screen.getByRole("heading",{name:"Generic symbol"})).toBeTruthy(); fireEvent.click(screen.getByRole("button",{name:"Next"})); expect(screen.getByLabelText("Map pad 1")).toBeTruthy(); fireEvent.click(screen.getByRole("button",{name:"Save to library"})); await waitFor(()=>expect(screen.getByText("Component saved to library.")).toBeTruthy()); });
-it("resets mappings on library symbol selection and clears it after a footprint change",async()=>{setup(undefined, null);await newFootprint();await waitFor(()=>expect(screen.getByRole("button",{name:"Use symbol"})).toBeTruthy());fireEvent.click(screen.getByRole("button",{name:"Use symbol"}));await waitFor(()=>expect(screen.getByRole("heading",{name:"Library symbol"})).toBeTruthy());fireEvent.click(screen.getByRole("button",{name:"Next"}));expect((screen.getByLabelText("Map pad 1") as HTMLSelectElement).value).toBe("");fireEvent.click(screen.getByRole("button",{name:"Back"}));fireEvent.click(screen.getByRole("button",{name:"Back"}));await waitFor(()=>expect(screen.getByRole("button",{name:"Use footprint"})).toBeTruthy());fireEvent.click(screen.getByRole("button",{name:"Use footprint"}));await waitFor(()=>expect(screen.getByRole("heading",{name:"Generic symbol"})).toBeTruthy());});
+it("resets mappings on library symbol selection and clears it after a footprint change",async()=>{setup(undefined, null);await newFootprint();await waitFor(()=>expect(screen.getByRole("cell",{name:"symbol"})).toBeTruthy());fireEvent.click(screen.getByRole("cell",{name:"symbol"}));await waitFor(()=>expect(screen.getByRole("heading",{name:"Library symbol"})).toBeTruthy());fireEvent.click(screen.getByRole("button",{name:"Next"}));expect((screen.getByLabelText("Map pad 1") as HTMLSelectElement).value).toBe("");fireEvent.click(screen.getByRole("button",{name:"Back"}));fireEvent.click(screen.getByRole("button",{name:"Back"}));await waitFor(()=>expect(screen.getByRole("cell",{name:"footprint"})).toBeTruthy());fireEvent.click(screen.getByRole("cell",{name:"footprint"}));await waitFor(()=>expect(screen.getByRole("heading",{name:"Generic symbol"})).toBeTruthy());});
 
-it("keeps the footprint step blocked after a failed library load",async()=>{setup(undefined,null);vi.mocked(kicad.footprint).mockRejectedValue(new Error("Cannot read footprint"));fireEvent.click(screen.getByRole("button",{name:"Create new component"}));await waitFor(()=>expect(screen.getByRole("button",{name:"Use footprint"})).toBeTruthy());fireEvent.click(screen.getByRole("button",{name:"Use footprint"}));await waitFor(()=>expect(screen.getByRole("alert").textContent).toBe("Cannot read footprint"));expect((screen.getByRole("button",{name:"Next"}) as HTMLButtonElement).disabled).toBe(true);expect(screen.queryByRole("button",{name:"Place"})).toBeNull();});
+it("keeps the footprint step blocked after a failed library load",async()=>{setup(undefined,null);vi.mocked(kicad.footprint).mockRejectedValue(new Error("Cannot read footprint"));fireEvent.click(screen.getByRole("button",{name:"Create new component"}));await waitFor(()=>expect(screen.getByRole("cell",{name:"footprint"})).toBeTruthy());fireEvent.click(screen.getByRole("cell",{name:"footprint"}));await waitFor(()=>expect(screen.getByRole("alert").textContent).toBe("Cannot read footprint"));expect((screen.getByRole("button",{name:"Next"}) as HTMLButtonElement).disabled).toBe(true);expect(screen.queryByRole("button",{name:"Place"})).toBeNull();});
 it("prevents duplicate saves and stays in review after save failure",async()=>{setup();let reject!: (e:Error)=>void;vi.spyOn(kicad,"saveDefinition").mockImplementation(()=>new Promise((_,r)=>{reject=r;}));const save=screen.getByRole("button",{name:"Save to library"});fireEvent.click(save);fireEvent.click(save);expect(kicad.saveDefinition).toHaveBeenCalledTimes(1);expect((save as HTMLButtonElement).disabled).toBe(true);reject(new Error("Save failed"));await waitFor(()=>expect(screen.getByRole("alert").textContent).toBe("Save failed"));expect((screen.getByRole("button",{name:"Save to library"}) as HTMLButtonElement).disabled).toBe(false);expect(screen.getByLabelText("Component name")).toBeTruthy();});
 
 it("uses responsive backing sizes and disconnects preview observers",()=>{
@@ -113,34 +132,34 @@ it("renders review step with information on the left and pin assignments on the 
   expect(within(pins).getByRole("heading", { name: "Pin assignments" })).toBeTruthy();
 });
 
-it("renders footprint and symbol library browser with col-name, centered col-source and centered col-actions", async () => {
+it("renders footprint and symbol library browser with col-name and centered col-source, rows keyboard-selectable", async () => {
   setup(undefined, null);
   fireEvent.click(screen.getByRole("button", { name: "Create new component" }));
-  await waitFor(() => expect(screen.getByRole("button", { name: "Use footprint" })).toBeTruthy());
+  await waitFor(() => expect(screen.getByRole("cell", { name: "footprint" })).toBeTruthy());
   const table = screen.getByRole("table");
   const headers = within(table).getAllByRole("columnheader");
-  expect(headers.map((h) => h.textContent)).toEqual(["Name", "Source", "Pins", "Actions"]);
+  expect(headers.map((h) => h.textContent)).toEqual(["Name ↑", "Source", "Pins"]);
   expect(headers[0].classList.contains("col-name")).toBe(true);
   expect(headers[1].classList.contains("col-source")).toBe(true);
   expect(headers[2].classList.contains("col-pin-count")).toBe(true);
-  expect(headers[3].classList.contains("col-actions")).toBe(true);
-  const row = screen.getByRole("button", { name: "Use footprint" }).closest("tr")!;
+  const row = screen.getByRole("cell", { name: "footprint" }).closest("tr")!;
+  expect(row.tabIndex).toBe(0);
   const cells = within(row).getAllByRole("cell");
+  expect(cells).toHaveLength(3);
   expect(cells[0].classList.contains("col-name")).toBe(true);
   expect(cells[1].classList.contains("col-source")).toBe(true);
   expect(cells[2].classList.contains("col-pin-count")).toBe(true);
-  expect(cells[3].classList.contains("col-actions")).toBe(true);
 });
 
-it("previews and selects a footprint or symbol when clicking its table row directly", async () => {
+it("previews and selects a footprint or symbol when clicking its row or pressing Enter", async () => {
   setup(undefined, null);
   vi.spyOn(kicad, "footprint").mockResolvedValue({ ...definition.footprint, id: "footprint" });
   vi.spyOn(kicad, "symbol").mockResolvedValue({ id: "symbol", name: "Library symbol", source: "", raw: "", reference: "J", diagnostics: [], units: [{ unit: 1, bodyStyle: 1, graphics: [], pins: [] }] });
   fireEvent.click(screen.getByRole("button", { name: "Create new component" }));
   const next = screen.getByRole("button", { name: "Next" }) as HTMLButtonElement;
   expect(next.disabled).toBe(true);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Use footprint" })).toBeTruthy());
-  const row = screen.getByRole("button", { name: "Use footprint" }).closest("tr")!;
+  await waitFor(() => expect(screen.getByRole("cell", { name: "footprint" })).toBeTruthy());
+  const row = screen.getByRole("cell", { name: "footprint" }).closest("tr")!;
   expect(row.classList.contains("selected")).toBe(false);
   const nameCell = within(row).getByText("footprint");
   fireEvent.click(nameCell);
@@ -149,23 +168,48 @@ it("previews and selects a footprint or symbol when clicking its table row direc
   expect(kicad.footprint).toHaveBeenCalledWith("footprint");
 
   fireEvent.click(next);
-  await waitFor(() => expect(screen.getByRole("button", { name: "Use symbol" })).toBeTruthy());
-  const symbolRow = screen.getByRole("button", { name: "Use symbol" }).closest("tr")!;
+  await waitFor(() => expect(screen.getByRole("cell", { name: "symbol" })).toBeTruthy());
+  const symbolRow = screen.getByRole("cell", { name: "symbol" }).closest("tr")!;
   expect(symbolRow.classList.contains("selected")).toBe(false);
-  const symbolNameCell = within(symbolRow).getByText("symbol");
-  fireEvent.click(symbolNameCell);
+  fireEvent.keyDown(symbolRow, { key: "Enter" });
   await waitFor(() => expect(symbolRow.classList.contains("selected")).toBe(true));
   expect(kicad.symbol).toHaveBeenCalledWith("symbol");
 });
 
-it("renders saved components with Name, Footprint, Symbol, Actions and prevents deleting in-use components",async()=>{setup(undefined,null,(d)=>d.id==="d");fireEvent.click(screen.getByRole("button",{name:"Use saved component"}));await waitFor(()=>expect(screen.getByRole("button",{name:"Load"})).toBeTruthy());const table=screen.getByRole("table");expect(within(table).getAllByRole("columnheader").map(h=>h.textContent)).toEqual(["Name","Footprint","Symbol","Actions"]);const headers=within(table).getAllByRole("columnheader");expect(headers[0].classList.contains("col-name")).toBe(true);expect(headers[1].classList.contains("col-footprint")).toBe(true);expect(headers[2].classList.contains("col-symbol")).toBe(true);expect(headers[3].classList.contains("col-actions")).toBe(true);const row=screen.getByRole("button",{name:"Load"}).closest("tr")!;const cells=within(row).getAllByRole("cell");expect(cells[0].textContent).toBe("Connector");expect(cells[0].classList.contains("col-name")).toBe(true);expect(cells[1].textContent).toBe("Connector footprint");expect(cells[1].classList.contains("col-footprint")).toBe(true);expect(cells[2].textContent).toBe("Generic");expect(cells[2].classList.contains("col-symbol")).toBe(true);expect(cells[3].classList.contains("col-actions")).toBe(true);expect(within(cells[3]).getAllByRole("button")).toHaveLength(3);const deleteBtn=screen.getByRole("button",{name:"Delete Connector"}) as HTMLButtonElement;expect(deleteBtn.disabled).toBe(true);expect(deleteBtn.getAttribute("title")).toBe("Cannot delete: component is in use on the board");expect(screen.queryByRole("separator")).toBeNull();});
+it("renders saved components with Name, Footprint, Symbol, Pins, Added, Actions and prevents deleting in-use components",async()=>{setup(undefined,null,(d)=>d.id==="d");fireEvent.click(screen.getByRole("button",{name:"Use saved component"}));await waitFor(()=>expect(screen.getByRole("button",{name:"Load"})).toBeTruthy());const table=screen.getByRole("table");expect(within(table).getAllByRole("columnheader").map(h=>h.textContent)).toEqual(["Name ↑","Footprint","Symbol","Pins","Added","Actions"]);const headers=within(table).getAllByRole("columnheader");expect(headers[0].classList.contains("col-name")).toBe(true);expect(headers[1].classList.contains("col-footprint")).toBe(true);expect(headers[2].classList.contains("col-symbol")).toBe(true);expect(headers[4].classList.contains("col-added")).toBe(true);expect(headers[5].classList.contains("col-actions")).toBe(true);const row=screen.getByRole("button",{name:"Load"}).closest("tr")!;const cells=within(row).getAllByRole("cell");expect(cells[0].textContent).toBe("Connector");expect(cells[0].classList.contains("col-name")).toBe(true);expect(cells[1].textContent).toBe("Connector footprint");expect(cells[1].classList.contains("col-footprint")).toBe(true);expect(cells[2].textContent).toBe("Generic");expect(cells[2].classList.contains("col-symbol")).toBe(true);expect(cells[4].textContent).toBe("\u2014");expect(cells[4].classList.contains("col-added")).toBe(true);expect(cells[5].classList.contains("col-actions")).toBe(true);expect(within(cells[5]).getAllByRole("button")).toHaveLength(3);const deleteBtn=screen.getByRole("button",{name:"Delete Connector"}) as HTMLButtonElement;expect(deleteBtn.disabled).toBe(true);expect(deleteBtn.getAttribute("title")).toBe("Cannot delete: component is in use on the board");expect(screen.queryByRole("separator")).toBeNull();});
+it("sorts saved components by added date and searches footprint and symbol names",async()=>{
+  const saved=(id:string,name:string,footprintName:string,symbolName:string|undefined,createdAt?:number):ComponentDefinition=>({
+    id,name,partName:"P",value:"V",referencePrefix:"U",pinMap:{"1":"1"},createdAt,
+    footprint:{id:`fp-${id}`,name:footprintName,source:"",raw:"",graphics:[],diagnostics:[],pads:[{number:"1",x:0,y:0,width:1,height:1,rotation:0,shape:"rect",plated:false,layers:["F.Cu"]}]},
+    ...(symbolName?{symbol:{id:`sym-${id}`,name:symbolName,source:"",raw:"",reference:"U",units:[],diagnostics:[]}}:{})});
+  const older=saved("zeta","Zeta","SOIC-8","LM358",1_700_000_000_000);
+  const newer=saved("alpha","Alpha","R_0603","NMOS",1_730_000_000_000);
+  setup(undefined,null,undefined,vi.fn(),[newer,older]);
+  fireEvent.click(screen.getByRole("button",{name:"Use saved component"}));
+  await waitFor(()=>expect(screen.getAllByRole("button",{name:"Load"})).toHaveLength(2));
+  const order=()=>screen.getAllByRole("button",{name:"Load"}).map(b=>b.closest("tr")!.querySelector("td.col-name")!.textContent);
+  expect(order()).toEqual(["Alpha","Zeta"]);
+  fireEvent.click(screen.getByRole("button",{name:"Added"}));
+  expect(order()).toEqual(["Zeta","Alpha"]);
+  expect(screen.getByText("2023-11-14")).toBeTruthy();
+  expect(screen.getByText("2024-10-27")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Sort library"),{target:{value:"added-desc"}});
+  expect(order()).toEqual(["Alpha","Zeta"]);
+  fireEvent.input(screen.getByLabelText("Search library"),{target:{value:"soic"}});
+  expect(order()).toEqual(["Zeta"]);
+  fireEvent.input(screen.getByLabelText("Search library"),{target:{value:"nmos"}});
+  expect(order()).toEqual(["Alpha"]);
+  fireEvent.input(screen.getByLabelText("Search library"),{target:{value:"alpha"}});
+  expect(order()).toEqual(["Alpha"]);
+  expect(kicad.search).not.toHaveBeenCalled();
+});
 it("resizes creation panels by keyboard and captured pointer, restores cancellation and retains ratio",async()=>{
  vi.stubGlobal("PointerEvent",class extends MouseEvent{pointerId:number;constructor(type:string,init:PointerEventInit){super(type,init);this.pointerId=init.pointerId??1;}});
  setup(undefined,null);fireEvent.click(screen.getByRole("button",{name:"Create new component"}));const splitter=screen.getByRole("separator",{name:"Resize library list and previews"});const capture=vi.fn(),release=vi.fn();Object.assign(splitter,{setPointerCapture:capture,hasPointerCapture:()=>true,releasePointerCapture:release});
  fireEvent.keyDown(splitter,{key:"Home"});const min=splitter.getAttribute("aria-valuenow");fireEvent.keyDown(splitter,{key:"ArrowDown"});expect(Number(splitter.getAttribute("aria-valuenow"))).toBeGreaterThan(Number(min));fireEvent.keyDown(splitter,{key:"Home"});
  fireEvent.pointerDown(splitter,{button:0,pointerId:7,clientY:200});fireEvent.pointerMove(splitter,{pointerId:7,clientY:1000});expect(splitter.getAttribute("aria-valuenow")).toBe(splitter.getAttribute("aria-valuemax"));fireEvent.pointerCancel(splitter,{pointerId:7});expect(splitter.getAttribute("aria-valuenow")).toBe(min);expect(capture).toHaveBeenCalledWith(7);expect(release).toHaveBeenCalledWith(7);
  fireEvent.keyDown(splitter,{key:"End"});const max=splitter.getAttribute("aria-valuenow");fireEvent.click(screen.getByRole("button",{name:"Configuration"}));fireEvent.click(screen.getByRole("button",{name:"Back to component"}));expect(splitter.getAttribute("aria-valuenow")).toBe(max);
- await waitFor(()=>expect(screen.getByRole("button",{name:"Use footprint"})).toBeTruthy());fireEvent.click(screen.getByRole("button",{name:"Use footprint"}));await waitFor(()=>expect((screen.getByRole("button",{name:"Next"}) as HTMLButtonElement).disabled).toBe(false));fireEvent.click(screen.getByRole("button",{name:"Next"}));expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe(max);
+ await waitFor(()=>expect(screen.getByRole("cell",{name:"footprint"})).toBeTruthy());fireEvent.click(screen.getByRole("cell",{name:"footprint"}));await waitFor(()=>expect((screen.getByRole("button",{name:"Next"}) as HTMLButtonElement).disabled).toBe(false));fireEvent.click(screen.getByRole("button",{name:"Next"}));expect(screen.getByRole("separator").getAttribute("aria-valuenow")).toBe(max);
 });
 
 it("closes directly without confirmation if no footprint has been selected", () => {
@@ -207,6 +251,71 @@ it("shows cached pin counts without loading library geometry and distinguishes u
   expect(load).not.toHaveBeenCalled();
 });
 
+it("filters and sorts the whole library and resets pagination when controls change", async () => {
+  setup(undefined,null);
+  const search=vi.mocked(kicad.search);
+  search.mockResolvedValue({entries:[{id:"fp",name:"Result",sourceId:"s",kind:"footprint",pinCount:24}],total:120});
+  fireEvent.click(screen.getByRole("button",{name:"Create new component"}));
+  await waitFor(()=>expect(screen.getByText("Result")).toBeTruthy());
+  fireEvent.click(screen.getByRole("button",{name:"Next page"}));
+  await waitFor(()=>expect(search).toHaveBeenLastCalledWith("footprint","",50,50,{sortBy:"name",sortDirection:"asc",pinCount:undefined}));
+  await waitFor(()=>expect(screen.getByText("Result")).toBeTruthy());
+  fireEvent.input(screen.getByLabelText("Filter by pin count"),{target:{value:"24"}});
+  await waitFor(()=>expect(search).toHaveBeenLastCalledWith("footprint","",0,50,{sortBy:"name",sortDirection:"asc",pinCount:24}));
+  await waitFor(()=>expect(screen.getByText("Result")).toBeTruthy());
+  fireEvent.click(screen.getByRole("button",{name:"Pins"}));
+  await waitFor(()=>expect(search).toHaveBeenLastCalledWith("footprint","",0,50,{sortBy:"pins",sortDirection:"asc",pinCount:24}));
+  await waitFor(()=>expect(screen.getByRole("columnheader",{name:"Pins"}).getAttribute("aria-sort")).toBe("ascending"));
+  fireEvent.change(screen.getByLabelText("Sort library"),{target:{value:"pins-desc"}});
+  await waitFor(()=>expect(search).toHaveBeenLastCalledWith("footprint","",0,50,{sortBy:"pins",sortDirection:"desc",pinCount:24}));
+  expect(kicad.footprint).not.toHaveBeenCalled(); expect(kicad.symbol).not.toHaveBeenCalled();
+});
+
+it("ignores an older result after changing pin count and rejects fractional counts",async()=>{
+  setup(undefined,null);
+  let release!: (page: Awaited<ReturnType<typeof kicad.search>>) => void;
+  const search=vi.mocked(kicad.search);
+  search.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve;}));
+  fireEvent.click(screen.getByRole("button",{name:"Create new component"}));
+  await waitFor(()=>expect(release).toBeDefined());
+  search.mockResolvedValue({entries:[{id:"new",name:"New filtered result",sourceId:"s",kind:"footprint",pinCount:2}],total:1});
+  fireEvent.input(screen.getByLabelText("Filter by pin count"),{target:{value:"2"}});
+  await waitFor(()=>expect(screen.getByText("New filtered result")).toBeTruthy());
+  release({entries:[{id:"old",name:"Old result",sourceId:"s",kind:"footprint"}],total:200});
+  await Promise.resolve(); expect(screen.queryByText("Old result")).toBeNull();
+  const calls=search.mock.calls.length;
+  fireEvent.input(screen.getByLabelText("Filter by pin count"),{target:{value:"2.5"}});
+  expect(screen.getByLabelText("Filter by pin count").getAttribute("aria-invalid")).toBe("true");
+  expect(search).toHaveBeenCalledTimes(calls);
+  fireEvent.input(screen.getByLabelText("Filter by pin count"),{target:{value:"0"}});
+  await waitFor(()=>expect(search.mock.calls.at(-1)?.[4]?.pinCount).toBe(0));
+});
+
+it("returns to the first page when the indexed result set shrinks",async()=>{
+  setup(undefined,null);
+  const row={id:"fp",name:"Available entry",sourceId:"s",kind:"footprint" as const,pinCount:2};
+  const search=vi.mocked(kicad.search);
+  search.mockResolvedValueOnce({entries:[row],total:120}).mockResolvedValueOnce({entries:[],total:3}).mockResolvedValue({entries:[row],total:3});
+  fireEvent.click(screen.getByRole("button",{name:"Create new component"}));
+  await waitFor(()=>expect(screen.getByText("Available entry")).toBeTruthy());
+  fireEvent.click(screen.getByRole("button",{name:"Next page"}));
+  await waitFor(()=>expect(search).toHaveBeenCalledTimes(3));
+  expect(search.mock.calls.map(call=>call[2])).toEqual([0,50,0]);
+  await waitFor(()=>expect(screen.getByText("1-3 / 3")).toBeTruthy());
+});
+
+it("filters saved definitions using distinct electrical terminals",async()=>{
+  const second=structuredClone(definition);second.id="two";second.name="Two pins";
+  second.footprint.pads.push({...second.footprint.pads[0],number:"2"},{...second.footprint.pads[0],number:"2"},{...second.footprint.pads[0],number:"3",type:"np_thru_hole"});
+  setup(undefined,null,undefined,vi.fn(),[definition,second]);
+  fireEvent.click(screen.getByRole("button",{name:"Use saved component"}));
+  await waitFor(()=>expect(screen.getByText("Two pins")).toBeTruthy());
+  fireEvent.input(screen.getByLabelText("Filter by pin count"),{target:{value:"2"}});
+  expect(screen.getByText("Two pins")).toBeTruthy();expect(screen.queryByText("Connector",{selector:"td.col-name"})).toBeNull();
+  expect(within(screen.getByText("Two pins").closest("tr")!).getByText("2")).toBeTruthy();
+  expect(kicad.search).not.toHaveBeenCalled();
+});
+
 it("provides a dedicated replacement workspace with independent searches and only replacement actions", async () => {
   const symbol = {id:"s",name:"Original symbol",source:"",raw:"",reference:"U",diagnostics:[],units:[{unit:1,bodyStyle:1,graphics:[],pins:[{number:"A",name:"Pin",x:0,y:0,rotation:0,length:1,electricalType:"passive",hidden:false}]}]};
   const original={...structuredClone(definition),symbol,pinMap:{"1":"A"}};
@@ -236,15 +345,20 @@ it("provides a dedicated replacement workspace with independent searches and onl
   const sym=screen.getByRole("region",{name:"Replacement symbols"});
   fireEvent.input(screen.getByLabelText("Search replacement footprint"),{target:{value:"connector"}});
   fireEvent.input(screen.getByLabelText("Search replacement symbol"),{target:{value:"header"}});
-  await waitFor(()=>expect(search).toHaveBeenCalledWith("footprint","connector",0,50));
-  await waitFor(()=>expect(search).toHaveBeenCalledWith("symbol","header",0,50));
-  await waitFor(()=>expect(within(fp).getByRole("button",{name:"Use footprint"})).toBeTruthy());
-  fireEvent.click(within(fp).getByRole("button",{name:"Use footprint"}));
+  await waitFor(()=>expect(search).toHaveBeenCalledWith("footprint","connector",0,50,{pinCount:undefined,sortBy:"name",sortDirection:"asc"}));
+  await waitFor(()=>expect(search).toHaveBeenCalledWith("symbol","header",0,50,{pinCount:undefined,sortBy:"name",sortDirection:"asc"}));
+  fireEvent.input(within(fp).getByLabelText("Filter replacement footprint by pin count"),{target:{value:"8"}});
+  await waitFor(()=>expect(search).toHaveBeenLastCalledWith("footprint","connector",0,50,{pinCount:8,sortBy:"name",sortDirection:"asc"}));
+  fireEvent.click(within(sym).getByRole("button",{name:"Pins"}));
+  await waitFor(()=>expect(search).toHaveBeenLastCalledWith("symbol","header",0,50,{pinCount:undefined,sortBy:"pins",sortDirection:"asc"}));
+  expect((within(fp).getByLabelText("Filter replacement footprint by pin count") as HTMLInputElement).value).toBe("8");
+  await waitFor(()=>expect(within(fp).getByRole("cell",{name:"New footprint"})).toBeTruthy());
+  fireEvent.click(within(fp).getByRole("cell",{name:"New footprint"}));
   await waitFor(()=>expect(screen.getByRole("heading",{name:"New footprint"})).toBeTruthy());
-  await waitFor(()=>expect(within(sym).getByRole("button",{name:"Use symbol"})).toHaveProperty("disabled",false));
   expect(screen.getByLabelText("Map pad 1")).toHaveProperty("value","A");
   expect(screen.getByText("Original symbol")).toBeTruthy();
-  fireEvent.click(within(sym).getByRole("button",{name:"Use symbol"}));
+  await waitFor(()=>expect(within(sym).getByRole("cell",{name:"New symbol"})).toBeTruthy());
+  fireEvent.click(within(sym).getByRole("cell",{name:"New symbol"}));
   await waitFor(()=>expect(screen.getByRole("heading",{name:"New symbol"})).toBeTruthy());
   fireEvent.input(screen.getByLabelText("Component name"),{target:{value:"Revised connector"}});
   fireEvent.click(screen.getByRole("button",{name:"Apply replacement"}));

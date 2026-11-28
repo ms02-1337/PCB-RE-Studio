@@ -412,6 +412,15 @@ it("reports multi-selection changes when Shift-clicking copper elements", async 
     expect(latestSelection?.copperIds).toContain("via2");
     expect(latestSelection?.copperIds).toContain("zone1");
     expect(latestSelection?.copperIds.length).toBe(3);
+
+    // Click 4: Shift-click via1 again at world (50, 50) -> screen (80, 80):
+    // clicking an already-selected element toggles it back out instead of
+    // being swallowed by the drag-intent path.
+    fireEvent.pointerDown(canvas, { clientX: 80, clientY: 80, button: 0, shiftKey: true, pointerId: 1 });
+    expect(latestSelection?.copperIds).toContain("via2");
+    expect(latestSelection?.copperIds).toContain("zone1");
+    expect(latestSelection?.copperIds).not.toContain("via1");
+    expect(latestSelection?.copperIds.length).toBe(2);
   } finally {
     cleanup();
     store.dispose();

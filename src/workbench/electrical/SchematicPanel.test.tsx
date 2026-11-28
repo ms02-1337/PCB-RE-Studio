@@ -1,8 +1,8 @@
 import { fixtureComponent } from "./testFixtures";
 import { afterEach, expect, it, vi } from "vitest";
-import { render, screen, fireEvent, cleanup } from "@solidjs/testing-library";
+import { render, screen, fireEvent, cleanup, waitFor } from "@solidjs/testing-library";
 import { createPlacementStore } from "../placement/store";
-import type { ProjectDoc } from "../placement/projectDoc";
+import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
 import { SchematicPanel } from "./SchematicPanel";
 import {
   initialUnits,
@@ -17,6 +17,17 @@ import {
 import { groupBom, bomCsv } from "./BomPanel";
 import type { SchematicWire } from "./model";
 afterEach(cleanup);
+it("opens the project component list from the toolbar and restores focus on Escape",async()=>{
+  const component=fixtureComponent();
+  const pcb={id:"p",name:"PCB",images:[],layers:["front","back"],components:[component],nets:[{id:"signal",name:"SIG",color:"#aaaaaa"},{id:"ground",name:"GND",color:"#bbbbbb"}],schematic:{units:initialUnits([component]),wires:[],labels:[]}};
+  const doc:ProjectDoc={schemaVersion:1,name:"Project",createdAt:"t",updatedAt:"t",types:structuredClone(SEED_TYPES),boards:[],components:[],assets:{},visualEditor:{pcbs:[pcb],activePcbId:"p"}};
+  const store=createPlacementStore({openProject:async()=>({doc,assets:{},path:"C:\\project.pcbrew"})});store.configureAutosave({enabled:false});await store.openProject("C:\\project.pcbrew");
+  render(()=><SchematicPanel store={store} active />);
+  const button=screen.getByRole("button",{name:"Components…"});fireEvent.click(button);
+  await waitFor(()=>expect(document.activeElement).toBe(screen.getByLabelText("Search schematic components")));
+  fireEvent.keyDown(screen.getByRole("dialog",{name:"Schematic components"}),{key:"Escape"});
+  await waitFor(()=>expect(document.activeElement).toBe(button));expect(screen.queryByRole("dialog",{name:"Schematic components"})).toBeNull();store.dispose();
+});
 it("materializes all units exactly once and retains existing positions", () => {
   const c = fixtureComponent();
   c.definition.symbol!.units.push({

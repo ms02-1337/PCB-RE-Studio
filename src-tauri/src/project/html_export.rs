@@ -6,7 +6,9 @@
 
 use crate::project::assets::read_from_container;
 use crate::project::error::{ProjectError, ProjectResult};
+use crate::project::export_images;
 use base64::Engine as _;
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -215,13 +217,30 @@ fn write_tokenized(
         )
     })?;
     let engine = base64::engine::general_purpose::STANDARD;
+    // One optimized payload per unique hash: a blob shared by several tokens
+    // decodes and re-encodes once and embeds byte-identical data URIs.
+    let mut payloads: HashMap<String, (Vec<u8>, &'static str)> = HashMap::new();
     let mut cursor = 0usize;
     for token in tokens {
-        let bytes = blob_bytes(&token.hash, staging_root, open_zip)?;
-        let mime = mime_for(&token.ext).expect("extension validated above");
+        if !payloads.contains_key(&token.hash) {
+            let raw = blob_bytes(&token.hash, staging_root, open_zip)?;
+            payloads.insert(
+                token.hash.clone(),
+                match export_images::optimize(&raw) {
+                    Some(image) => (image.bytes, image.mime),
+                    None => (
+                        raw,
+                        mime_for(&token.ext).expect("extension validated above"),
+                    ),
+                },
+            );
+        }
+        let (bytes, mime) = payloads
+            .get(&token.hash)
+            .expect("payload cached in the branch above");
         file.write_all(&html.as_bytes()[cursor..token.start])
             .and_then(|_| file.write_all(format!("data:{mime};base64,").as_bytes()))
-            .and_then(|_| file.write_all(engine.encode(&bytes).as_bytes()))
+            .and_then(|_| file.write_all(engine.encode(bytes).as_bytes()))
             .map_err(|error| {
                 ProjectError::with_detail(
                     "save_failed",
@@ -400,5 +419,26 @@ mod tests {
             token(&"34".repeat(32), "bmp")
         );
         assert_eq!(scan_tokens(&two).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn optimizes_images_and_caches_one_payload_per_hash() {
+        let dir = temp_dir("optimize");
+        let staging = dir.join("staging");
+        let hash = "aa".repeat(32);
+        fs::create_dir_all(&staging).unwrap();
+        let png = crate::project::export_images::test_noisy_png(800, 200);
+        fs::write(staging.join(&hash), &png).unwrap();
+        // The same hash referenced twice: one decode/re-encode, two data
+        // URIs carrying the same optimized payload.
+        let body = format!("<p>{} {}</p>", token(&hash, "png"), token(&hash, "png"));
+        let dest = dir.join("out.html");
+        write_html(&body, &dest, &staging, None).unwrap();
+        let written = fs::read_to_string(&dest).unwrap();
+        assert_eq!(written.matches("data:image/jpeg;base64,").count(), 2);
+        // The optimized payloads must actually shrink the export.
+        let raw_base64_len = base64::engine::general_purpose::STANDARD.encode(&png).len();
+        assert!(written.len() < raw_base64_len * 2);
+        fs::remove_dir_all(&dir).ok();
     }
 }

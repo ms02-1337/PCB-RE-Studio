@@ -130,6 +130,12 @@ export function worldToSource(image: VisualImage, p: Point): Point {
   const wx = p.x - t.x;
   const wy = p.y - t.y;
   const det = L.a * L.d - L.b * L.c;
+  // A degenerate linear part (|det| ≤ 1e-9, the store's WARP_DET_MIN) has
+  // no inverse — dividing would leak Infinity/NaN into crop containment
+  // and loupe sampling. Collapse onto the crop center instead, which every
+  // consumer treats as an in-image point.
+  if (Math.abs(det) <= 1e-9)
+    return { x: r.x + r.w / 2, y: r.y + r.h / 2 };
   const u = (L.d * wx - L.c * wy) / det;
   const v = (-L.b * wx + L.a * wy) / det;
   const straightened = { x: u + r.x + r.w / 2, y: v + r.y + r.h / 2 };
@@ -171,6 +177,25 @@ export function worldFootprint(image: VisualImage): Point[] {
     sourceToWorld(image, { x: r.x + r.w, y: r.y }),
     sourceToWorld(image, { x: r.x + r.w, y: r.y + r.h }),
     sourceToWorld(image, { x: r.x, y: r.y + r.h }),
+  ];
+}
+
+/** The border handle cycle in world space: 4 footprint corners interleaved
+ * with their 4 edge midpoints, walking the perimeter (TL, top, TR, right,
+ * BR, bottom, BL, left). Handle i and handle i+4 are opposite, which is how
+ * aspect-locked border resizing picks its fixed point. */
+export function perimeterHandles(image: VisualImage): Point[] {
+  const mid = (a: Point, b: Point): Point => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+  const [tl, tr, br, bl] = worldFootprint(image);
+  return [
+    tl,
+    mid(tl, tr),
+    tr,
+    mid(tr, br),
+    br,
+    mid(br, bl),
+    bl,
+    mid(bl, tl),
   ];
 }
 
@@ -313,6 +338,51 @@ export function mirrorVisualImages(images: VisualImage[], axis: "horizontal" | "
     const w = image.warp;
     return [image.x, image.y, w.a, w.b, w.c, w.d].every(Number.isFinite) && Math.abs(w.a * w.d - w.b * w.c) > 1e-9;
   }) ? result : null;
+}
+
+// ---------------------------------------------------------------------------
+// Aspect-locked border resize (direct handle manipulation). A scalar world
+// scale left-composes onto the linear pipeline exactly like the Resize
+// tool's diag(fx,fy) fold; because it is scalar it commutes through
+// rotation/flip/scale and applies uniformly even over a perspective, so the
+// displayed shape keeps its aspect ratio by construction.
+// ---------------------------------------------------------------------------
+
+/** Uniform scale factor for one border-handle drag: the cursor is projected
+ * onto the fixed→handle axis, so pulling along the handle direction grows
+ * the image and pushing across the fixed point yields a factor below 1 (the
+ * caller clamps it positive instead of mirroring). */
+export function uniformScaleFromDrag(fixed: Point, handle: Point, cursor: Point): number {
+  const ax = handle.x - fixed.x;
+  const ay = handle.y - fixed.y;
+  const denom = ax * ax + ay * ay;
+  if (!(denom > 1e-12)) return 1; // degenerate axis (zero-size image)
+  return ((cursor.x - fixed.x) * ax + (cursor.y - fixed.y) * ay) / denom;
+}
+
+/** Document patch produced by an aspect-locked border resize. */
+export interface UniformScalePatch {
+  x: number;
+  y: number;
+  warp: Warp2;
+}
+
+/** Scale the whole photograph k× in WORLD space about `fixed` (the opposite
+ * handle point, which stays put): warp' = diag(k)·(warp ?? I) plus the
+ * anchor (x/y) compensation, the same rewrite pattern as
+ * mirrorVisualImages. Perspective is never rewritten — the scale applies
+ * outside it. Null when the result would be non-finite or singular
+ * (|det| ≤ 1e-9), mirroring the mirror/align validation contract. */
+export function uniformWorldScale(image: VisualImage, k: number, fixed: Point): UniformScalePatch | null {
+  if (!Number.isFinite(k) || k <= 0) return null;
+  const warp = composeWarpLeft(image.warp ?? null, { a: k, b: 0, c: 0, d: k });
+  const r = visualCropRect(image);
+  const anchor = imageAnchor(image);
+  const x = fixed.x + k * (anchor.x - fixed.x) - r.x - r.w / 2;
+  const y = fixed.y + k * (anchor.y - fixed.y) - r.y - r.h / 2;
+  if (![x, y, warp.a, warp.b, warp.c, warp.d].every(Number.isFinite)) return null;
+  if (Math.abs(warp.a * warp.d - warp.b * warp.c) <= 1e-9) return null;
+  return { x, y, warp };
 }
 
 // ---------------------------------------------------------------------------

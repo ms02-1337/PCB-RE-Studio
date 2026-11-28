@@ -1,80 +1,115 @@
 import type { VisualPcb } from "../visual/model";
-import type { WireAnchor } from "./model";
-import { connected, mergeNets, distance, project } from "../visual/copper";
+import type { SchematicWire, WireAnchor } from "./model";
+import {
+  createCopperConnectivity,
+  mergeNets,
+  distance,
+  project,
+} from "../visual/copper";
+import { pruneSchematicAnchors } from "./domain";
 interface NetMember {
   netId?: string;
   nc?: boolean;
+}
+/** One edit may query many pins. Build its geometry once, after NC changes. */
+export function createElectricalConnectivity(pcb: VisualPcb) {
+  const physical = createCopperConnectivity(pcb);
+  const terminals = new Map(
+    (pcb.components ?? []).flatMap((c) =>
+      c.terminals.map((t) => [c.id + ":" + t.number, t] as const),
+    ),
+  );
+  return (seeds: string[]): NetMember[] => {
+    const keys = new Set(seeds),
+      members: NetMember[] = [],
+      memberObjects = new Set<NetMember>(),
+      visited = new Set<string>(),
+      processed = new Set<string>();
+    // Only reached wires can extend this group. Scanning every unrelated wire
+    // for every candidate made each placement pin pay a quadratic cost.
+    const reachedWires: SchematicWire[] = [];
+    let more = true;
+    const anchorKey = (a: WireAnchor) => a.componentId + ":" + a.terminal;
+    while (more) {
+      more = false;
+      const freshSeeds = [...keys].filter(seed => !processed.has(seed));
+      for (const seed of freshSeeds) processed.add(seed);
+      // Resolve the union once: selected pads often share the same conductor
+      // group, so resolving each seed separately revisited that group per pad.
+      if (freshSeeds.length) {
+        for (const c of physical(freshSeeds)) {
+          if (!visited.has(c.id)) {
+            visited.add(c.id);
+            members.push(c);
+            memberObjects.add(c);
+            more = true;
+          }
+          if ("padTerminal" in c && !keys.has(c.padTerminal)) {
+            keys.add(c.padTerminal);
+            more = true;
+          }
+        }
+      }
+      for (const key of keys) {
+        const t = terminals.get(key);
+        if (t && !memberObjects.has(t)) {
+          memberObjects.add(t);
+          members.push(t);
+          more = true;
+        }
+      }
+      for (const w of pcb.schematic?.wires ?? []) {
+        if (visited.has(w.id)) continue;
+        const anchors = [w.start, w.end, ...(w.connections ?? [])].filter(
+          (a): a is WireAnchor => Boolean(a),
+        );
+        const on = (p: { x: number; y: number }, other: typeof w) =>
+          other.points
+            .slice(1)
+            .some((q, i) => distance(p, project(p, other.points[i], q)) < 1e-6);
+        const touchesVisited = reachedWires.some(
+          (other) =>
+            ([w.points[0], w.points.at(-1)].some((p) => p && on(p, other)) ||
+              [other.points[0], other.points.at(-1)].some(
+                (p) => p && on(p, w),
+              )),
+        );
+        if (
+          !visited.has(w.id) &&
+          (anchors.some((a) => keys.has(anchorKey(a))) || touchesVisited)
+        ) {
+          visited.add(w.id);
+          reachedWires.push(w);
+          members.push(w);
+          for (const a of anchors) keys.add(anchorKey(a));
+          more = true;
+        }
+      }
+      for (const l of pcb.schematic?.labels ?? [])
+        if (
+          !members.includes(l) &&
+          ((l.anchor && keys.has(anchorKey(l.anchor))) ||
+            reachedWires.some(
+              (w) =>
+                w.points
+                  .slice(1)
+                  .some(
+                    (q, i) => distance(l, project(l, w.points[i], q)) < 1e-6,
+                  ),
+            ))
+        ) {
+          members.push(l);
+          more = true;
+        }
+    }
+    return members;
+  };
 }
 export function electricalMembers(
   pcb: VisualPcb,
   seeds: string[],
 ): NetMember[] {
-  const keys = new Set(seeds),
-    members: NetMember[] = [],
-    visited = new Set<string>();
-  let more = true;
-  const anchorKey = (a: WireAnchor) => a.componentId + ":" + a.terminal;
-  while (more) {
-    more = false;
-    for (const seed of [...keys])
-      for (const c of connected(pcb, [seed])) {
-        if (!visited.has(c.id)) {
-          visited.add(c.id);
-          members.push(c);
-          more = true;
-        }
-        if ("padTerminal" in c && !keys.has(c.padTerminal)) {
-          keys.add(c.padTerminal);
-          more = true;
-        }
-      }
-    for (const c of pcb.components ?? [])
-      for (const t of c.terminals)
-        if (keys.has(c.id + ":" + t.number) && !members.includes(t)) {
-          members.push(t);
-          more = true;
-        }
-    for (const w of pcb.schematic?.wires ?? []) {
-      const anchors = [w.start, w.end, ...(w.connections ?? [])].filter(
-        (a): a is WireAnchor => Boolean(a),
-      );
-      const on = (p: { x: number; y: number }, other: typeof w) =>
-        other.points
-          .slice(1)
-          .some((q, i) => distance(p, project(p, other.points[i], q)) < 1e-6);
-      const touchesVisited = (pcb.schematic?.wires ?? []).some(
-        (other) =>
-          visited.has(other.id) &&
-          ([w.points[0], w.points.at(-1)].some((p) => p && on(p, other)) ||
-            [other.points[0], other.points.at(-1)].some((p) => p && on(p, w))),
-      );
-      if (
-        !visited.has(w.id) &&
-        (anchors.some((a) => keys.has(anchorKey(a))) || touchesVisited)
-      ) {
-        visited.add(w.id);
-        members.push(w);
-        for (const a of anchors) keys.add(anchorKey(a));
-        more = true;
-      }
-    }
-    for (const l of pcb.schematic?.labels ?? [])
-      if (
-        !members.includes(l) &&
-        ((l.anchor && keys.has(anchorKey(l.anchor))) ||
-          (pcb.schematic?.wires ?? []).some(
-            (w) =>
-              visited.has(w.id) &&
-              w.points
-                .slice(1)
-                .some((q, i) => distance(l, project(l, w.points[i], q)) < 1e-6),
-          ))
-      ) {
-        members.push(l);
-        more = true;
-      }
-  }
-  return members;
+  return createElectricalConnectivity(pcb)(seeds);
 }
 /** Drop every reference to the removed components: trace pad anchors,
  * schematic units, anchored labels, and wires anchored to their terminals
@@ -91,19 +126,7 @@ export function pruneComponentReferences(pcb: VisualPcb, ids: string[]): void {
     pcb.schematic.units = pcb.schematic.units.filter(
       (u) => !removed.has(u.componentId),
     );
-    pcb.schematic.labels = pcb.schematic.labels.filter(
-      (l) => !(l.anchor && removed.has(l.anchor.componentId)),
-    );
-    pcb.schematic.wires = pcb.schematic.wires.filter(
-      (w) =>
-        !(w.start && removed.has(w.start.componentId)) &&
-        !(w.end && removed.has(w.end.componentId)),
-    );
-    for (const w of pcb.schematic.wires)
-      if (w.connections?.some((a) => removed.has(a.componentId)))
-        w.connections = w.connections.filter(
-          (a) => !removed.has(a.componentId),
-        );
+    pruneSchematicAnchors(pcb.schematic, (a) => !removed.has(a.componentId));
   }
 }
 export function assignTerminalNet(
@@ -111,8 +134,9 @@ export function assignTerminalNet(
   anchors: WireAnchor[],
   netId: string,
 ) {
+  const members = createElectricalConnectivity(pcb);
   const groups = anchors.flatMap((a) =>
-    electricalMembers(pcb, [a.componentId + ":" + a.terminal]),
+    members([a.componentId + ":" + a.terminal]),
   );
   const ids = [
     ...new Set(

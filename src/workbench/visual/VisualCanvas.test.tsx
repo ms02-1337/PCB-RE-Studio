@@ -434,3 +434,60 @@ it("renders a loading banner when visual loading message is present", async () =
     store.dispose();
   }
 });
+
+/** Per-PCB view memory: zoom/pan must survive switching between PCBs, the
+ * same way Board Mapping keeps each mapping tab's view. */
+it("restores each PCB's zoom when switching between PCBs", async () => {
+  observerStubs.length = 0;
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  vi.stubGlobal("requestAnimationFrame", vi.fn(() => 1));
+  vi.stubGlobal("cancelAnimationFrame", vi.fn());
+  vi.stubGlobal("createImageBitmap", vi.fn(async () => ({ width: 100, height: 80, close: vi.fn() })));
+  const { ctx, ops } = recordingContext();
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx);
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(domRect(500, 400));
+  const doc: ProjectDoc = {
+    schemaVersion: 1, name: "Per-pcb view", createdAt: "t", updatedAt: "t",
+    types: SEED_TYPES, boards: [], components: [], assets: {},
+  };
+  const store = createPlacementStore({ openProject: async () => ({ doc, assets: {}, path: "C:\\test.pcbre" }), save: vi.fn() });
+  await store.openProject("C:\\test.pcbre");
+  store.configureAutosave({ enabled: false, delayMs: 2000 });
+  const pcb1 = store.visual.activePcb()!.id;
+  store.visual.addImage(pcb1, { hash: "a".repeat(64), size: 8, name: "photo.png" }, "Front", 100, 80);
+  try {
+    render(() => <VisualCanvas store={store} selected={null} select={() => {}} active opacityDraft={null} tool={null} flipX={false} flipY={false} onToolEnd={() => {}} onPrompt={() => {}} />);
+    const canvas = screen.getByLabelText("Visual editor photographs") as HTMLCanvasElement;
+    const observer = observerStubs[observerStubs.length - 1]!;
+    await new Promise((resolve) => setTimeout(resolve, 0)); // let the bitmap settle
+    // Frames never run (rAF stub): each observation forces a synchronous
+    // repaint through a CHANGED-size resize tick.
+    let size = 500;
+    const paint = () => {
+      size += 1;
+      rect.mockReturnValue(domRect(size, 400));
+      observer.callback([roEntry(size, 400)]);
+    };
+    // The scene's ctx.scale(scale, scale) call records the live view scale.
+    const sceneScale = () => {
+      const scales = ops.filter((op) => op.op === "scale" && op.args.length === 2 && op.args[0] === op.args[1]).map((op) => op.args[0] as number);
+      return scales[scales.length - 1];
+    };
+    paint(); // settle the initial view paint
+    ops.length = 0;
+    fireEvent.wheel(canvas, { deltaY: -1000, clientX: 250, clientY: 200 }); // zoom pcb 1
+    paint();
+    const zoomed = sceneScale();
+    expect(zoomed).toBeGreaterThan(1);
+    // A new PCB starts at the plain default view.
+    store.visual.addPcb();
+    ops.length = 0;
+    paint();
+    expect(sceneScale()).toBe(1);
+    // Returning to pcb 1 restores its zoomed view instead of resetting.
+    store.visual.activate(pcb1);
+    ops.length = 0;
+    paint();
+    expect(sceneScale()).toBeCloseTo(zoomed, 6);
+  } finally { cleanup(); store.dispose(); }
+});

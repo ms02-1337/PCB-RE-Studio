@@ -1,13 +1,15 @@
 // Placement toolbar: a vertical icon column at the left edge with the draw
 // tools (rect/ellipse/polygon | crop + picture transforms | select/pan) and
-// zoom controls, groups separated by thin lines. The new-component type
-// picker lives in the panel header (TypeCombobox).
+// the zoom controls, groups separated by thin lines. The new-component
+// type picker lives in the panel header (TypeCombobox); turning or flipping
+// the view is not here but in the panel header's View button
+// (ViewOrientationButton).
 
 import { For, Show } from "solid-js";
 import { ActionIcon } from "../ActionIcon";
 import type { PlacementStore, Tool } from "./store";
-import { WHEEL_ZOOM_FACTOR, fitView, scaleTo100, zoomAtPoint } from "./view";
-import { sceneBounds, fitScene } from "./sceneGeometry";
+import { WHEEL_ZOOM_FACTOR, scaleTo100, zoomAtPoint } from "./view";
+import { fitScene } from "./sceneGeometry";
 
 const TOOLS: { tool: Tool; label: string; key: string }[] = [
   { tool: "rect", label: "Rect", key: "R" },
@@ -104,8 +106,8 @@ export function Toolbar(props: { store: PlacementStore }) {
   };
   const fitScale = () => {
     if (!hasContent() || viewport().width === 0) return 1;
-    // Fit works against the DISPLAYED (transformed) board size.
-    return fitView(viewport(), sceneBounds(store.sceneBoards(), store.sceneComponents()), Number.POSITIVE_INFINITY).scale;
+    // Fit works against the DISPLAYED scene size, as the view orientation turns it.
+    return fitScene(viewport(), store.sceneBoards(), store.view().orientation, Number.POSITIVE_INFINITY, store.sceneComponents()).scale;
   };
 
   const zoom = (factor: number) => {
@@ -192,7 +194,7 @@ export function Toolbar(props: { store: PlacementStore }) {
         aria-label="Fit to view"
         disabled={!hasContent() || viewport().width === 0}
         onClick={() =>
-          hasContent() && viewport().width && store.setView(fitScene(viewport(), store.sceneBoards(), undefined, store.sceneComponents()))
+          hasContent() && viewport().width && store.setView(fitScene(viewport(), store.sceneBoards(), store.view().orientation, undefined, store.sceneComponents()))
         }
       >
         <FitIcon />

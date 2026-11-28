@@ -8,6 +8,7 @@ import { assetRead } from "../../bridge/project";
 import { prepareImage } from "../../bridge/imageTiles";
 import { VisualPanel } from "./VisualPanel";
 import { VisualCanvas } from "./VisualCanvas";
+import { initialVisualCamera } from "../../test-visual-camera";
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false }));
 vi.mock("../../bridge/project", async original => ({ ...await original<object>(), assetRead: vi.fn() }));
@@ -24,6 +25,15 @@ const photo = (name: string, hash: string, size = 100) => {
   return store.visual.activePcb()!.images.at(-1)!;
 };
 const canvas = () => render(() => <VisualCanvas store={store} selected={null} select={() => {}} active opacityDraft={null} tool={null} flipX={false} flipY={false} onToolEnd={() => {}} onPrompt={() => {}} />);
+function photographPointer(element: Element, type: string, x = 400, y = 300, shiftKey = false) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y, shiftKey });
+  Object.defineProperty(event, "pointerId", { value: 7 }); fireEvent(element, event);
+}
+function photographCanvas() {
+  const element = screen.getByLabelText("Visual editor photographs") as HTMLCanvasElement;
+  Object.defineProperties(element, { setPointerCapture: { value: vi.fn() }, hasPointerCapture: { value: () => false }, releasePointerCapture: { value: vi.fn() } });
+  return { element, click: () => { photographPointer(element, "pointerdown"); photographPointer(element, "pointerup"); } };
+}
 beforeEach(async () => {
   localStorage.clear(); frames = new Map(); frameId = 0; drawImage = vi.fn();
   vi.mocked(assetRead).mockReset().mockResolvedValue(new ArrayBuffer(8));
@@ -77,6 +87,90 @@ it("reorders without selecting the dragged card or changing the drawing layer on
   expect((screen.getByRole("combobox", { name: "Shown copper layer" }) as HTMLSelectElement).value).toBe(pcb.layers[0]);
   expect(target.classList.contains("selected")).toBe(true);
   expect(store.visual.activePcb()!.images.every(i => i.visible)).toBe(true);
+});
+
+it("switches the drawing layer when clicking a visible Back photograph after hiding the Front pair, including repeated clicks", async () => {
+  const [front, back] = store.visual.activePcb()!.layers;
+  store.visual.calibratePcb(10);
+  for (const [name, hash, layerId] of [["Back 1", "a", back], ["Back 2", "b", back], ["Front 1", "c", front], ["Front 2", "d", front]]) {
+    const image = photo(name, hash); store.visual.updateImage(image.id, { layerId });
+  }
+  render(() => <VisualPanel store={store} active />);
+  await waitFor(() => expect(screen.queryByText("Loading images...")).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Hide Front 2" })); fireEvent.click(screen.getByRole("button", { name: "Hide Front 1" }));
+  const selector = screen.getByRole("combobox", { name: "Shown copper layer" }) as HTMLSelectElement;
+  const { element, click } = photographCanvas(); const before = JSON.stringify(store.doc());
+  expect(selector.value).toBe(front); click();
+  expect(selector.value).toBe(back); expect(screen.getByRole("button", { name: "Back 2" }).closest("article")!.classList.contains("selected")).toBe(true);
+  expect(JSON.stringify(store.doc())).toBe(before);
+  fireEvent.change(selector, { target: { value: front } }); click(); expect(selector.value).toBe(back);
+  expect(JSON.stringify(store.doc())).toBe(before);
+  drawImage.mockClear(); flush(); expect(drawImage).toHaveBeenCalledTimes(2); expect(assetRead).toHaveBeenCalledTimes(4);
+  fireEvent.click(screen.getByRole("button", { name: "Place trace" }));
+  photographPointer(element, "pointerdown", 350, 300); photographPointer(element, "pointerup", 350, 300);
+  photographPointer(element, "pointerdown", 470, 340); photographPointer(element, "pointerup", 470, 340);
+  fireEvent.keyDown(element, { key: "Enter" });
+  expect(store.visual.activePcb()!.traces![0].layerId).toBe(back);
+});
+
+it.each(["assigned", "locked", "unassigned"])("activates a clicked photograph's layer without document changes (%s)", async mode => {
+  store.visual.resizeLayers(3);
+  const [, inner, back] = store.visual.activePcb()!.layers;
+  const bottom = photo("Bottom", "a"), top = photo("Top", "b");
+  store.visual.updateImage(bottom.id, { layerId: back });
+  store.visual.updateImage(top.id, { ...(mode === "unassigned" ? {} : { layerId: inner }), locked: mode === "locked" });
+  render(() => <VisualPanel store={store} active />);
+  await waitFor(() => expect(screen.queryByText("Loading images...")).toBeNull());
+  const selector = screen.getByRole("combobox", { name: "Shown copper layer" }) as HTMLSelectElement;
+  const before = JSON.stringify(store.doc()); photographCanvas().click();
+  // Unassigned photos have no layer to activate, so the shown layer keeps
+  // the load default: the first layer with a visible photo (Bottom on back).
+  expect(selector.value).toBe(mode === "unassigned" ? back : inner);
+  expect(screen.getByRole("button", { name: "Top" }).closest("article")!.classList.contains("selected")).toBe(true);
+  expect(JSON.stringify(store.doc())).toBe(before);
+});
+
+it("matches PCB-RevEng by keeping eye and lock controls separate from explicit photograph activation", () => {
+  const [front, back] = store.visual.activePcb()!.layers;
+  const backPhoto = photo("Back", "a"), frontPhoto = photo("Front", "b");
+  store.visual.updateImage(backPhoto.id, { layerId: back }); store.visual.updateImage(frontPhoto.id, { layerId: front });
+  render(() => <VisualPanel store={store} active />);
+  fireEvent.click(screen.getByRole("button", { name: "Front" }));
+  const selector = screen.getByRole("combobox", { name: "Shown copper layer" }) as HTMLSelectElement;
+  const selectedFront = screen.getByRole("button", { name: "Front" }).closest("article")!;
+  fireEvent.click(screen.getByRole("button", { name: "Hide Back" }));
+  expect(selector.value).toBe(front); expect(selectedFront.classList.contains("selected")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Lock Back" }));
+  expect(selector.value).toBe(front); expect(selectedFront.classList.contains("selected")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Show Back" }));
+  expect(selector.value).toBe(front); expect(selectedFront.classList.contains("selected")).toBe(true);
+  const before = JSON.stringify(store.doc()); fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(selector.value).toBe(back); expect(JSON.stringify(store.doc())).toBe(before);
+});
+
+it("activates a selected group member's drawing layer without collapsing the photo group", async () => {
+  const [front, back] = store.visual.activePcb()!.layers;
+  const backPhoto = photo("Back", "a"), frontPhoto = photo("Front", "b");
+  store.visual.updateImage(backPhoto.id, { layerId: back }); store.visual.updateImage(frontPhoto.id, { layerId: front, x: 150 });
+  render(() => <VisualPanel store={store} active />);
+  await waitFor(() => expect(screen.queryByText("Loading images...")).toBeNull());
+  const { element } = photographCanvas(), screenPoint = initialVisualCamera(store.visual.activePcb()!.images, 800, 600);
+  const pointer = (type: string, x: number, y: number, shift = false) => { const [sx, sy] = screenPoint(x + 30, y + 30); photographPointer(element, type, sx, sy, shift); };
+  pointer("pointerdown", 200, 40); pointer("pointerup", 200, 40);
+  pointer("pointerdown", -10, -10, true); pointer("pointermove", 260, 90, true); pointer("pointerup", 260, 90, true);
+  const before = JSON.stringify(store.doc());
+  pointer("pointerdown", 50, 40); pointer("pointermove", 60, 50); expect(JSON.stringify(store.doc())).toBe(before);
+  pointer("pointerup", 60, 50);
+  expect((screen.getByRole("combobox", { name: "Shown copper layer" }) as HTMLSelectElement).value).toBe(back);
+  const images = store.visual.activePcb()!.images;
+  expect(images[0].x).toBeCloseTo(10, 8); expect(images[0].y).toBeCloseTo(10, 8);
+  expect(images[1].x).toBeCloseTo(160, 8); expect(images[1].y).toBeCloseTo(10, 8);
+  store.undo(); expect(JSON.stringify(store.doc())).toBe(before);
+  // An explicit card selection still replaces the group, even for its primary photo.
+  fireEvent.click(screen.getByRole("button", { name: "Front" }));
+  pointer("pointerdown", 200, 40); pointer("pointermove", 210, 50); pointer("pointerup", 210, 50);
+  expect(store.visual.activePcb()!.images[0].x).toBeCloseTo(0, 8);
+  expect(store.visual.activePcb()!.images[1].x).toBeCloseTo(160, 8);
 });
 
 it("repaints copper on drawing-layer changes without hiding or rereading photographs", async () => {

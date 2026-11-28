@@ -25,8 +25,9 @@
   overflow: hidden;
 }
 
-/* Header row: lifecycle + add/export/types + new-component type picker +
-   project name and inline save status. */
+/* Header row: add/export/types, the component list, the View menu (view
+   orientation), the new-component type picker + project name and inline
+   save status. */
 .pl-actions {
   display: flex;
   flex: 0 0 auto;
@@ -37,11 +38,28 @@
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
-.pl-actions button,
+/* The header styles its own buttons only (direct children): the View
+   button's dropdown menu renders inside this row, and its items keep the
+   shared menu spacing. */
+.pl-actions > button,
 .pl-boardbar button {
   padding: 3px 10px;
   font-size: 12px;
   white-space: nowrap;
+}
+/* The menu caret after the View button's word, like the title menus' arrows
+   (.menu-more). */
+.pl-view-caret {
+  margin-left: 5px;
+  font-size: 10px;
+  color: var(--muted);
+}
+/* While its menu is open, the View button keeps the raised look it has while
+   hovered. The title menus likewise keep a row highlighted while its flyout
+   is open, but with the accent; the header's own active look is this one. */
+.pl-actions > button[aria-expanded="true"] {
+  background: var(--raised);
+  border-color: var(--muted);
 }
 .pl-project-name {
   margin-left: auto;
@@ -241,6 +259,15 @@
   inset: 0;
   z-index: 20;
 }
+/* Non-modal menu (the header's View dropdown): the backdrop no longer stands
+   between the pointer and the page, so the trigger beneath it stays pressable
+   to toggle the menu; the menu itself keeps taking presses. */
+.ctx-backdrop-passive {
+  pointer-events: none;
+}
+.ctx-backdrop-passive .ctx-menu {
+  pointer-events: auto;
+}
 .ctx-menu {
   position: fixed;
   z-index: 21;
@@ -266,6 +293,43 @@
 .ctx-shortcut {
   color: var(--muted);
   font-size: 11px;
+}
+/* Nested submenu levels: anchored to the parent item, flipped leftwards near
+   the viewport's right edge (class added at open time). */
+.ctx-entry {
+  position: relative;
+  width: 100%;
+}
+/* Entry buttons fill their row uniformly (icons left, shortcut/arrow right):
+   the .ctx-entry wrapper removed them from .ctx-menu's flex stretch, and a
+   flex button defaults to shrink-to-fit width. */
+.ctx-entry > button {
+  width: 100%;
+}
+.ctx-submenu {
+  position: absolute;
+  left: 100%;
+  top: -4px;
+  min-width: 170px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 30px var(--shadow);
+  z-index: 22;
+}
+.ctx-submenu.ctx-flip-left {
+  left: auto;
+  right: 100%;
+}
+.ctx-more {
+  color: var(--muted);
+  font-size: 10px;
+}
+.ctx-menu button:hover:not(:disabled) .ctx-more,
+.ctx-menu button:hover:not(:disabled) .ctx-shortcut {
+  color: #181818;
 }
 .pl-properties {
   flex-shrink: 0;
@@ -897,4 +961,283 @@ button.pl-combobox-add:hover:not(:disabled) {
 .type-add button {
   padding: 4px 6px;
   font-size: 11px;
+}
+
+/* Component list modal (read-only inventory of placed components): the
+   type-manager scaffolding with a wide palette, controls riding the title
+   bar, and a sticky-header scrolling table with resizable columns. */
+.component-list {
+  width: min(1420px, 97vw);
+  height: min(860px, calc(100dvh - 48px));
+}
+.component-list .type-dialog-content {
+  flex: 1 1 auto;
+  overflow: auto;
+}
+/* Title and controls share one bar; the controls sit at the right edge. */
+.component-list .type-dialog-header {
+  flex-wrap: wrap;
+}
+.pl-cl-header h2 {
+  min-width: 0;
+}
+.pl-cl-controls {
+  margin-left: auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.pl-cl-controls button {
+  padding: 2px 8px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+/* Active toggles (Show images / Filters) mirror the app's pressed-button
+   treatment (inset accent). */
+.pl-cl-controls button[aria-pressed="true"] {
+  background: var(--raised);
+  border-color: var(--muted);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+/* Checkbox popovers anchor below their invoker button, right-aligned so
+   they never cross the modal's right edge. */
+.pl-cl-pop-anchor {
+  position: relative;
+  display: inline-flex;
+}
+.pl-cl-pop {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 190px;
+  max-height: 280px;
+  overflow: auto;
+  padding: 6px;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 18px var(--shadow);
+}
+.pl-cl-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 4px;
+  font-size: 12px;
+  cursor: pointer;
+}
+/* Reset .palette input text styling (padding/margin) for checkboxes. */
+.pl-cl-check input[type="checkbox"] {
+  width: 13px;
+  height: 13px;
+  padding: 0;
+  margin: 0;
+  accent-color: var(--accent);
+}
+/* Table area: no content padding so wide tables bleed to the scroll edges. */
+.pl-cl-body {
+  padding: 0;
+}
+.pl-cl-empty {
+  margin: 0;
+  padding: 18px 16px;
+}
+/* No-match row: the table stays mounted (so the filter strip stays usable)
+   and a single muted full-width row stands in for the missing matches. */
+.pl-cl-nomatch td {
+  padding: 14px 8px;
+  text-align: center;
+  color: var(--muted);
+}
+/* Fixed layout: the colgroup widths (edited by the header separators) are
+   authoritative; the last column is auto and absorbs the remaining space. */
+.pl-cl-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 12px;
+}
+/* Sticky header row: opaque background so rows scroll under the labels. */
+.pl-cl-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 0;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+}
+/* Sort buttons replace theme button chrome with a quiet header label. */
+.pl-cl-table th button {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.pl-cl-table th button:hover {
+  background: var(--raised);
+  color: var(--text);
+}
+/* Refdes / Status / Images read as tags and badges: center their header
+   labels and cells (the sort button is a flex row, so it centers by
+   justify-content; cells inherit the th's text-align). */
+.pl-cl-table th.pl-cl-center {
+  text-align: center;
+}
+.pl-cl-table th.pl-cl-center button {
+  justify-content: center;
+}
+.pl-cl-table td.pl-cl-center {
+  text-align: center;
+}
+/* Per-column filters: a thin text strip under the sort label, revealed by
+   the Filters toggle. It lives inside the sticky header cell, so it shares
+   the colgroup column width and scrolls pinned with its label. Resets the
+   .palette input chrome (padding/margin/border-radius). */
+.pl-cl-table .pl-cl-filter {
+  display: block;
+  width: 100%;
+  padding: 3px 6px;
+  margin: 0;
+  background: transparent;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  font: inherit;
+  font-size: 11px;
+  color: var(--text);
+}
+.pl-cl-table .pl-cl-filter::placeholder {
+  color: var(--muted);
+}
+.pl-cl-table .pl-cl-filter:focus-visible {
+  outline: none;
+  background: var(--raised);
+  border-top-color: var(--accent);
+}
+.pl-cl-table th .action-icon {
+  width: 12px;
+  height: 12px;
+  margin-right: 0;
+}
+/* Column resize separator: a hit area straddling the header's right edge. */
+.pl-cl-resize {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  z-index: 3;
+  width: 9px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.pl-cl-resize::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  right: 4px;
+  width: 1px;
+  background: var(--border);
+}
+.pl-cl-resize:hover::after,
+.pl-cl-resize:focus-visible::after {
+  background: var(--accent);
+}
+.pl-cl-table td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+td.pl-cl-images {
+  overflow: hidden;
+}
+/* Cells clip long values (Notes/Description/URL) with a title tooltip; the
+   column width comes from the colgroup, so 100% is the cell box. */
+.pl-cl-ellip {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+/* Refdes reveals the component on the canvas: styled as an inline link. */
+.pl-cl-table .pl-cl-refdes,
+.pl-cl-table .pl-cl-refdes:hover {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  text-decoration: underline;
+  max-width: 100%;
+}
+.pl-cl-type {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+.pl-cl-type .pl-cl-ellip {
+  min-width: 0;
+}
+/* Photo position / count chips. */
+.pl-cl-badge {
+  display: inline-block;
+  min-width: 18px;
+  padding: 1px 5px;
+  font-size: 11px;
+  text-align: center;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.pl-cl-thumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+/* Borderless thumbnail button (beats .palette button with class+class). */
+.pl-cl-table .pl-cl-thumb-open,
+.pl-cl-table .pl-cl-thumb-open:hover {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  line-height: 0;
+}
+.pl-cl-thumb-open img {
+  display: block;
+  height: 64px;
+  max-width: 120px;
+  object-fit: contain;
+  border: 1px solid var(--border);
+}
+/* ‹ › photo steppers: compact icon-only buttons. */
+.pl-cl-table .pl-cl-step {
+  padding: 3px 4px;
+  font-size: 11px;
+}
+.pl-cl-step .action-icon {
+  margin-right: 0;
+}
+/* Rows grow a bit while photos are shown. */
+.pl-cl-table tr.is-expanded td {
+  padding-top: 6px;
+  padding-bottom: 6px;
 }

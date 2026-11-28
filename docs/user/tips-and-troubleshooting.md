@@ -12,6 +12,7 @@ The application disables tools honestly instead of failing later. The common rea
 | Rotate / Align / Crop / Resize / Deskew disabled        | No photograph selected, or the selected photo is locked       | Click an unlocked photo card in the Images sidebar                                                                    |
 | Photograph tools disabled while a component is selected | A copper element or component holds the canvas selection      | Switch the selection to the photograph                                                                                |
 | Picture transform buttons disabled in Board Mapping     | The selected picture is locked, or nothing is selected        | Unlock the picture in its inspector footer, or select it                                                              |
+| **Reset view orientation** greyed out in Board Mapping  | The view is already upright                                   | Nothing to restore; use a turn or flip command first                                                                  |
 | Save blocked                                            | A validation problem (usually duplicate component references) | Open the [Issues browser](checking-your-work.md#diagnostics-vs-real-errors) and fix the reported items                |
 
 ## Save failed
@@ -29,6 +30,7 @@ The badge shows **Save failed** when writing did not complete — typically a fu
 - **Flip view** is temporary and visual only — a flipped view never fixes data.
 - **Mirror all photographs** is the real operation when the entire photo set is mirrored relative to reality. It needs every photo unlocked, and it keeps photos registered with each other.
 - Back photos usually need a mirror to line up with the front; flip the individual photo with its card's **Flip horizontal** checkbox.
+- In **Board Mapping**, **Rotate view …** and **Flip view …** (the **View** menu in the header row, or right-click → **View orientation**) only turn or flip how you look at the tab; they are never saved. **Mirror horizontal/vertical** change the selected picture in the project. See [Viewing the board from another side](board-mapping.md#viewing-the-board-from-another-side).
 
 ## Photographs
 

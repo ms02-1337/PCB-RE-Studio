@@ -10,6 +10,7 @@ import {
   visibleImageRect,
   type Rotation,
 } from "./boardTransform";
+import { UPRIGHT, type Orientation } from "./viewOrientation";
 
 function board(overrides: Partial<Board> = {}): Board {
   return {
@@ -147,7 +148,7 @@ it("crops translate the origin before rotating", () => {
 });
 
 it("composes the view after the board transform", () => {
-  const view = { scale: 2, offsetX: 30, offsetY: 40 };
+  const view = { scale: 2, offsetX: 30, offsetY: 40, orientation: UPRIGHT };
   const b = board({ scale: 50, rotation: 90 });
   const point: Point = { x: 800, y: 0 };
   const viaHelper = imageToScreen(view, b, point);
@@ -165,8 +166,28 @@ it("composes the view after the board transform", () => {
   expect(plain).toEqual({ a: 2, b: 0, c: 0, d: 2, e: 30, f: 40 });
 });
 
+it("composes a turned or mirrored view after the board transform", () => {
+  const b = board({ scale: 50, rotation: 90, flipH: true, crop: { x: 100, y: 50, w: 400, h: 300 } });
+  const orientations: Orientation[] = [0, 1, 2, 3].flatMap((n) => [{ turns: n, mirrored: false }, { turns: n, mirrored: true }]);
+  for (const orientation of orientations) {
+    const view = { scale: 1.7, offsetX: -40, offsetY: 12.5, orientation };
+    // The matrix maps arbitrary points identically to the helper, whichever
+    // way the view is turned (its linear part is no longer a plain scale).
+    const m = imageToScreenMatrix(view, b);
+    for (const sample of SAMPLE_POINTS) {
+      const direct = imageToScreen(view, b, sample);
+      expect(m.a * sample.x + m.c * sample.y + m.e).toBeCloseTo(direct.x, 9);
+      expect(m.b * sample.x + m.d * sample.y + m.f).toBeCloseTo(direct.y, 9);
+    }
+  }
+  // An untransformed board under a quarter turn: screen = (−y, x)·scale + offset.
+  const turned = { scale: 2, offsetX: 30, offsetY: 40, orientation: { turns: 1, mirrored: false } };
+  expect(imageToScreenMatrix(turned, board())).toEqual({ a: 0, b: 2, c: -2, d: 0, e: 30, f: 40 });
+  expect(imageToScreen(turned, board(), { x: 300, y: 100 })).toEqual({ x: 30 - 200, y: 40 + 600 });
+});
+
 it("round-trips through a flipped, rotated, cropped, scaled board with the view", () => {
-  const view = { scale: 1.7, offsetX: -40, offsetY: 12.5 };
+  const view = { scale: 1.7, offsetX: -40, offsetY: 12.5, orientation: UPRIGHT };
   const b = board({
     crop: { x: 20, y: 10, w: 760, h: 580 },
     rotation: 270,

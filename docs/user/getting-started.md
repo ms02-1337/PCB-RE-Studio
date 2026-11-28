@@ -31,7 +31,7 @@ The dark theme is the default. Switch to light under **Edit → Configuration**,
 
 ## Creating your first project
 
-All work lives inside a **project** — a single `.pcbre` file on your computer. Photos, component markings, copper and settings are stored inside that one file, so a project is easy to copy, back up, or move to another machine.
+All work lives inside a **project** — a single `.pcbrew` working file on your computer (with `.pcbre` archives for exchange). Photos, component markings, copper and settings are stored inside that one file, so a project is easy to copy, back up, or move to another machine.
 
 1. On the **Projects** tab, click **New project…**
 2. Choose where to save the file and give it a name.
@@ -45,8 +45,8 @@ With a project open, the Projects tab becomes a dashboard: the project name and 
 
 There are three more ways to get a project open:
 
-- **Open…** opens an existing `.pcbre` file.
-- **Import project…** copies an existing `.pcbre` file to a new location and opens the copy — useful for starting work on someone else's file without touching it. Your unsaved work is saved first; cancelling either file picker leaves your current project untouched.
+- **Open…** opens an existing `.pcbrew` working file or `.pcbre` archive.
+- **Import project…** imports an existing `.pcbre` archive or `.pcbrew` project into a new working file and opens it — useful for starting work on someone else's file without touching it. Your unsaved work is saved first; cancelling either file picker leaves your current project untouched.
 - **Open recent** in the File menu lists the last ten projects you had open. Opening one saves your current unsaved work first.
 
 ## Starting a board, end to end

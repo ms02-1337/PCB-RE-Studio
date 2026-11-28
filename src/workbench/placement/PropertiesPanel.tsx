@@ -35,7 +35,6 @@ export function PropertiesPanel(props: {
   const component = () => store.selectedComponent();
   const board = () => store.activeBoard();
   const preview = () => !isTauri();
-  const duplicates = () => store.duplicateRefdesSet();
 
   /** Attaches an imported asset to the component `id` as an additional photo.
    * False when the selection vanished or locked mid-import (project changed):
@@ -73,9 +72,10 @@ export function PropertiesPanel(props: {
   /** Ctrl+V arbiter for Board Mapping: the OS clipboard IMAGE wins (it
    * attaches to the selected unlocked component — the documented paste-image
    * flow); only when the OS clipboard holds no usable image does a copied
-   * MARKING paste as a new component (Ctrl+C / Ctrl+V). "No usable image"
-   * covers the bridge's clipboard-miss code and browser preview, so preview
-   * keeps skipping silently when nothing can paste. */
+   * MARKING arm as a pending paste — a transparent ghost rides the cursor and
+   * a canvas click places it (Ctrl+C / Ctrl+V). "No usable image" covers the
+   * bridge's clipboard-miss code and browser preview, so preview keeps
+   * skipping silently when nothing can paste. */
   const pasteShortcut = async () => {
     const target = component();
     const session = store.projectSession();
@@ -99,7 +99,7 @@ export function PropertiesPanel(props: {
         if (!disposed) setImageBusy(false);
       }
     }
-    if (store.canPasteComponent()) store.pasteComponent();
+    if (store.canPasteComponent()) store.armComponentPaste();
   };
 
   onMount(() => {
@@ -120,7 +120,7 @@ export function PropertiesPanel(props: {
     onCleanup(() => document.removeEventListener("keydown", paste));
   });
 
-  const text = (key: "partNumber" | "value" | "marking" | "pkg" | "manufacturer" | "notes" | "description" | "datasheetUrl") => ({
+  const text = (key: "typeDescription" | "partNumber" | "value" | "marking" | "pkg" | "manufacturer" | "notes" | "description" | "datasheetUrl") => ({
     value: component()?.[key] ?? "",
     onInput: (event: InputEvent & { currentTarget: HTMLInputElement | HTMLTextAreaElement }) => {
       const id = component()?.id;
@@ -250,10 +250,23 @@ export function PropertiesPanel(props: {
                   }}
                 />
 </label></header>
-              <Show when={duplicates().has(component()!.refdes)}>
+              <Show when={store.selectedIds().length > 1}>
+                <p class="muted">
+                  {store.selectedIds().length} elements selected - the panel edits the first
+                  (the alignment reference). Right-click the canvas to align or delete the selection.
+                </p>
+              </Show>
+              <Show when={!component()!.refdes.trim()}>
                 <p class="pl-error" role="alert">
-                  Refdes “{component()!.refdes}” is already used - refdes values must be unique
-                  project-wide; saving is blocked.
+                  This marking has no component ID - saving is blocked. Enter a
+                  unique ID, e.g. U1.
+                </p>
+              </Show>
+              <Show when={store.refdesClashes(component())}>
+                <p class="pl-error" role="alert">
+                  Refdes “{component()!.refdes}” is already used on this tab -
+                  refdes values must be unique within a mapping tab; saving is
+                  blocked.
                 </p>
               </Show>
               <Show when={component()!.locked}>
@@ -280,6 +293,10 @@ export function PropertiesPanel(props: {
                     }}
                   />
                 </div>
+                <label>
+                  <span>Type description</span>
+                  <input disabled={component()!.locked} {...text("typeDescription")} placeholder="e.g. N-Channel Power MOSFET" />
+                </label>
                 <label>
                   <span>Part number</span>
                   <div class="pl-copy-row">
@@ -584,6 +601,22 @@ function BoardInspector(props: { store: PlacementStore }) {
         <p class="muted">
           Crop: pick the Crop tool (C) and drag over the picture to choose the visible area.
         </p>
+        <Show when={board().crop}>
+          {(crop) => (
+            <div class="pl-file-row" role="group" aria-label="Applied crop">
+              <span>
+                Cropped to {Math.round(crop().w)} × {Math.round(crop().h)} px
+              </span>
+              <button
+                disabled={locked()}
+                onClick={() => store.clearBoardCrop(board().id)}
+              >
+                <ActionIcon name="Cancel" />
+                Clear crop
+              </button>
+            </div>
+          )}
+        </Show>
         <Show when={store.cropDraft()}>
           <div class="pl-file-row" role="group" aria-label="Pending crop">
             <span>

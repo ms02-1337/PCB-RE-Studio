@@ -1,4 +1,4 @@
-//! Staging lifetime regressions for concurrent imports, saves and exports.
+//! Staging lifetime regressions plus the remaining container-only clipboard limitation.
 use pcb_re_studio_lib::project::{
     assets::{read_from_container, read_staged, stage_asset},
     save_doc,
@@ -80,4 +80,28 @@ fn exporting_older_snapshot_preserves_active_projects_unsaved_image() {
     )
     .unwrap();
     save_doc(&mut live, &target, Some(&target), &staging, NOW).unwrap();
+}
+
+#[test]
+fn clipboard_reference_cannot_restore_image_after_last_reference_saved_away() {
+    let f = Fixture::new();
+    let staging = f.root.join("staging");
+    let target = f.root.join("active.pcbre");
+    let photo = f.stage("photo.png", b"previously valid image");
+    let mut doc = new_doc("audit", NOW);
+    doc.assets.insert(photo.hash.clone(), photo.clone());
+    doc.boards
+        .push(Board::plain("b", "photo", &photo.hash, 20, 20));
+    save_doc(&mut doc, &target, None, &staging, NOW).unwrap();
+    // A reopened project has only container bytes, unlike newly imported assets.
+    fs::remove_file(staging.join(&photo.hash)).unwrap();
+    let mut copied_reference = doc.clone();
+    doc.boards.clear();
+    save_doc(&mut doc, &target, Some(&target), &staging, NOW).unwrap();
+    assert_eq!(
+        save_doc(&mut copied_reference, &target, Some(&target), &staging, NOW)
+            .unwrap_err()
+            .code,
+        "missing_blob"
+    );
 }

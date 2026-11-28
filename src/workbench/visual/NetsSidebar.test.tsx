@@ -5,6 +5,7 @@ import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
 import { NetsSidebar } from "./NetsSidebar";
 import type { CopperEditor } from "./CopperEditor";
 import type { VisualPcb } from "./model";
+import * as copperDomain from "./copper";
 
 describe("NetsSidebar", () => {
   let store: ReturnType<typeof createPlacementStore>;
@@ -119,7 +120,24 @@ describe("NetsSidebar", () => {
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     store.dispose();
+  });
+
+  it("does no membership work while collapsed and refreshes once per open revision", () => {
+    const collect = vi.spyOn(copperDomain, "netElementsByNet");
+    render(() => <NetsSidebar store={store} copper={copper} onFocus={onFocus} />);
+    expect(collect).not.toHaveBeenCalled();
+    const next = structuredClone(store.visual.activePcb()!);
+    next.vias![0].netId = "net-vcc";
+    store.visual.replacePcb(next);
+    expect(collect).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", {name:"Nets (2)"}));
+    expect(collect).toHaveBeenCalledTimes(1);
+    const updated = structuredClone(store.visual.activePcb()!);
+    updated.vias![0].netId = "net-gnd";
+    store.visual.replacePcb(updated);
+    expect(collect).toHaveBeenCalledTimes(2);
   });
 
   it("starts collapsed, expands into a searchable table, and collapses again", () => {

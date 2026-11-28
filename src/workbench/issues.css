@@ -1,6 +1,13 @@
+/* Workspace tab row's right group member: sits immediately right of the
+   save-status message, aligned at the row's right edge by the wrapper's
+   auto left margin (see .tab-row-right in theme.css). */
 .issues-button {
   flex-shrink: 0;
-  margin-inline: 8px;
+  margin-right: 8px;
+}
+/* Detected issues: red text makes open findings visible at a glance. */
+.issues-button--found {
+  color: var(--danger);
 }
 .issues-dialog {
   border: 1px solid var(--dialog-border);
@@ -9,6 +16,23 @@
   max-height: calc(100vh - 32px);
   display: flex;
   flex-direction: column;
+}
+/* Title bar uses the modal-standard flex row: title left, the total count
+   pinned at the bar's right edge (same pattern as .type-dialog-header). */
+.issues-dialog .dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+/* The title reads like every other dialog's (the app-wide h2 label style),
+   not the larger mixed-case override the shared .dialog-header h2 applies. */
+.issues-dialog .dialog-header h2 {
+  margin: 0;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.7px;
+  font-weight: 500;
 }
 .issues-content {
   overflow: auto;

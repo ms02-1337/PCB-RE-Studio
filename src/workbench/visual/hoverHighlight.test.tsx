@@ -31,14 +31,28 @@ function recordingContext() {
   ) as unknown as CanvasRenderingContext2D;
   return { ctx, calls };
 }
-/** True when a white stroke ran inside a save/restore block — the halo and
- * pad-highlight cue. `restore` closes the block like the real context. */
-const strokedWhite = (calls: Array<{ method: string; args: unknown[] }>) => {
+/** True when the hover reticle ran: its signature is the white-filled
+ * center dot. Committed unassigned copper also strokes white casings, so
+ * a white stroke alone no longer identifies the cue. `restore` closes the
+ * armed block like the real context. */
+const reticlePainted = (calls: Array<{ method: string; args: unknown[] }>) => {
   let armed = false;
   for (const call of calls) {
-    if (call.method === "strokeStyle" && call.args[0] === "#ffffff") armed = true;
+    if (call.method === "fillStyle" && call.args[0] === "#ffffff") armed = true;
     else if (call.method === "restore") armed = false;
-    else if (call.method === "stroke" && armed) return true;
+    else if (call.method === "fill" && armed) return true;
+  }
+  return false;
+};
+/** True when a thick white outline ran — the hovered-pad highlight.
+ * Unassigned pads carry only a thin white border (1.5/px); the highlight
+ * outline is 2.5/px. */
+const thickWhiteOutline = (calls: Array<{ method: string; args: unknown[] }>) => {
+  let color = "", width = 0;
+  for (const call of calls) {
+    if (call.method === "strokeStyle") color = String(call.args[0]);
+    else if (call.method === "lineWidth") width = Number(call.args[0]);
+    else if (call.method === "stroke" && color === "#ffffff" && width >= 2) return true;
   }
   return false;
 };
@@ -97,7 +111,7 @@ describe("copper element hover", () => {
     editor.move({ x: 50, y: 0 }, 1, true);
     let { ctx, calls } = recordingContext();
     editor.draw(ctx, 1);
-    expect(strokedWhite(calls)).toBe(true);
+    expect(reticlePainted(calls)).toBe(true);
     // Bead centered where the cursor crosses the track, sized to the trace.
     const radius = Math.max(trace.width / 2 + 3, 6);
     expect(called(calls, "arc", 50, 0, radius, 0, Math.PI * 2)).toBe(true);
@@ -109,7 +123,7 @@ describe("copper element hover", () => {
     editor.move({ x: 400, y: 400 }, 1, true);
     ({ ctx, calls } = recordingContext());
     editor.draw(ctx, 1);
-    expect(strokedWhite(calls)).toBe(false);
+    expect(reticlePainted(calls)).toBe(false);
   });
 
   it("paints a white circle with a center point over the via under the cursor", () => {
@@ -117,7 +131,7 @@ describe("copper element hover", () => {
     editor.move({ x: 50, y: 50 }, 1, true);
     const { ctx, calls } = recordingContext();
     editor.draw(ctx, 1);
-    expect(strokedWhite(calls)).toBe(true);
+    expect(reticlePainted(calls)).toBe(true);
     expect(called(calls, "arc", via.x, via.y, via.diameter / 2, 0, Math.PI * 2)).toBe(true);
     const pointRadius = Math.max(0.5, Math.min(2, (via.diameter / 2) * 0.3));
     expect(called(calls, "arc", via.x, via.y, pointRadius, 0, Math.PI * 2)).toBe(true);
@@ -137,7 +151,7 @@ describe("copper element hover", () => {
     editor.key("Escape");
     const { ctx, calls } = recordingContext();
     editor.draw(ctx, 1);
-    expect(strokedWhite(calls)).toBe(false);
+    expect(reticlePainted(calls)).toBe(false);
   });
 
   it("never halos a hidden overlay family", async () => {
@@ -164,27 +178,28 @@ describe("copper element hover", () => {
     editor.move({ x: 50, y: 0 }, 1, true);
     const { ctx, calls } = recordingContext();
     editor.draw(ctx, 1);
-    expect(strokedWhite(calls)).toBe(false);
+    expect(reticlePainted(calls)).toBe(false);
   });
 
-  it("paints a white circle with a center point over a via when in trace mode and suppresses grey placement circle", () => {
+  it("paints a white circle with a center point over a via when in trace mode and suppresses the unassigned placement preview", () => {
     fireEvent.click(screen.getByRole("button", { name: "Place trace" }));
     const via = store.visual.activePcb()!.vias![0]!;
     editor.move({ x: 50, y: 50 }, 1, true);
     const { ctx, calls } = recordingContext();
     editor.draw(ctx, 1);
-    expect(strokedWhite(calls)).toBe(true);
+    expect(reticlePainted(calls)).toBe(true);
     expect(called(calls, "arc", via.x, via.y, via.diameter / 2, 0, Math.PI * 2)).toBe(true);
     const pointRadius = Math.max(0.5, Math.min(2, (via.diameter / 2) * 0.3));
     expect(called(calls, "arc", via.x, via.y, pointRadius, 0, Math.PI * 2)).toBe(true);
-    // Suppresses grey placement preview circle:
-    const greyPlacement = calls.some(
+    // Suppresses the black unassigned placement preview disc (alpha 0.5);
+    // the committed via's black annulus strokes at full alpha instead.
+    const placementPreview = calls.some(
       (call) =>
-        (call.method === "fillStyle" || call.method === "strokeStyle") &&
-        call.args[0] === "#a0a0a0" &&
+        call.method === "fillStyle" &&
+        call.args[0] === "#000000" &&
         calls.some((c) => c.method === "globalAlpha" && c.args[0] === 0.5),
     );
-    expect(greyPlacement).toBe(false);
+    expect(placementPreview).toBe(false);
   });
 
   it("paints a white circle with a center point over a trace when in trace mode", () => {
@@ -193,7 +208,7 @@ describe("copper element hover", () => {
     editor.move({ x: 50, y: 0 }, 1, true);
     const { ctx, calls } = recordingContext();
     editor.draw(ctx, 1);
-    expect(strokedWhite(calls)).toBe(true);
+    expect(reticlePainted(calls)).toBe(true);
     const radius = Math.max(trace.width / 2 + 3, 6);
     expect(called(calls, "arc", 50, 0, radius, 0, Math.PI * 2)).toBe(true);
     const pointRadius = Math.max(0.5, Math.min(2, radius * 0.3));
@@ -209,7 +224,7 @@ describe("copper element hover", () => {
     editor.move({ x: 50, y: 50 }, 1, true);
     const { ctx, calls } = recordingContext();
     editor.draw(ctx, 1);
-    expect(strokedWhite(calls)).toBe(true);
+    expect(reticlePainted(calls)).toBe(true);
     expect(called(calls, "arc", via.x, via.y, via.diameter / 2, 0, Math.PI * 2)).toBe(true);
   });
 });
@@ -260,14 +275,14 @@ describe("component pad hover", () => {
   it("outlines the hovered pad white in the component editor draw pass", () => {
     const plain = recordingContext();
     components.draw(plain.ctx, 1);
-    expect(strokedWhite(plain.calls)).toBe(false);
+    expect(thickWhiteOutline(plain.calls)).toBe(false);
 
     const hovered = recordingContext();
     components.draw(hovered.ctx, 1, undefined, undefined, undefined, {
       componentId: placedId,
       terminal: "1",
     });
-    expect(strokedWhite(hovered.calls)).toBe(true);
+    expect(thickWhiteOutline(hovered.calls)).toBe(true);
   });
 
   it("paints the bright white hover circle with center point over the hovered pad", () => {
@@ -278,7 +293,7 @@ describe("component pad hover", () => {
     expect(called(calls, "arc", 0, 0, Math.SQRT2, 0, Math.PI * 2)).toBe(true);
     const pointRadius = Math.max(0.5, Math.min(2, Math.SQRT2 * 0.3));
     expect(called(calls, "arc", 0, 0, pointRadius, 0, Math.PI * 2)).toBe(true);
-    expect(strokedWhite(calls)).toBe(true);
+    expect(reticlePainted(calls)).toBe(true);
   });
 
   it("paints the white hover circle with center point over the hovered pad when in trace mode", () => {
@@ -289,7 +304,7 @@ describe("component pad hover", () => {
     expect(called(calls, "arc", 0, 0, Math.SQRT2, 0, Math.PI * 2)).toBe(true);
     const pointRadius = Math.max(0.5, Math.min(2, Math.SQRT2 * 0.3));
     expect(called(calls, "arc", 0, 0, pointRadius, 0, Math.PI * 2)).toBe(true);
-    expect(strokedWhite(calls)).toBe(true);
+    expect(reticlePainted(calls)).toBe(true);
   });
 
   it("prioritizes component pad hover over an enclosing zone and renders reticle", () => {

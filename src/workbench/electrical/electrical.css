@@ -7,6 +7,15 @@
   background: var(--bg);
   color: var(--text);
 }
+.schematic-component-list { width: min(1500px,96vw); max-width: 96vw; height: min(760px,90dvh); display: flex; flex-direction: column; }
+.schematic-component-controls { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; padding: 10px 16px; }
+.schematic-component-controls label { display: flex; gap: 8px; align-items: center; }
+.schematic-component-controls input,.schematic-component-controls select { min-height: 28px; }
+.schematic-component-table { flex: 1; min-height: 0; overflow: auto; padding: 0 16px; }
+.schematic-component-table table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.schematic-component-table th { position: sticky; top: 0; background: var(--surface); text-align: left; z-index: 1; }
+.schematic-component-table th,.schematic-component-table td { padding: 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.schematic-component-table td button + button { margin-left: 6px; }
 .electrical-toolbar {
   display: flex;
   align-items: center;
@@ -375,9 +384,10 @@
   touch-action: none;
   outline: none;
 }
+/* Like the drawing canvases (theme.css), the schematic surface keeps its
+   keyboard input (arrow-key unit moves) without framing the whole area. */
 .schematic-svg:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: -2px;
+  outline: none;
 }
 .schematic-inspector {
   width: 260px;

@@ -2,7 +2,7 @@
 
 PCB RE Studio is a desktop workbench for reverse engineering printed circuit boards from photographs. You load photos of the board, set the real scale, line the photos up, mark the components, draw the copper, name the connections, and export a report, a bill of materials, or a KiCad schematic package.
 
-Everything runs locally and lives inside one portable `.pcbre` project file — nothing is installed as a service and nothing is uploaded.
+Everything runs locally and lives inside one `.pcbrew` working project file, with portable `.pcbre` export — nothing is installed as a service and nothing is uploaded.
 
 ## What you can do
 

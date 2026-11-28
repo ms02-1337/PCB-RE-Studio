@@ -1,20 +1,26 @@
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { ActionIcon } from "../ActionIcon";
 import type { PlacementStore } from "../placement/store";
-import { mergeNets, netElements, newNet, type NetElement } from "./copper";
+import { mergeNets, netElementsByNet, newNet, type NetElement } from "./copper";
 import type { CopperNet, VisualPcb } from "./model";
 import { NetElementsModal } from "./NetElementsModal";
 import "./visual.css";
 
 export function NetsPanel(props: {
   store: PlacementStore;
+  active?: boolean;
   onNavigate: () => void;
 }) {
-  const pcb = props.store.visual.activePcb;
+  const pcb = createMemo((previous: ReturnType<PlacementStore["visual"]["activePcb"]>) =>
+    props.active === false ? previous : props.store.visual.activePcb(), undefined);
   const [search, setSearch] = createSignal("");
   const [name, setName] = createSignal("");
   const [modalNet, setModalNet] = createSignal<CopperNet | null>(null);
   const [targetMap, setTargetMap] = createSignal<Record<string, string>>({});
+  const [renameError, setRenameError] = createSignal<{
+    id: string;
+    message: string;
+  } | null>(null);
 
   const edit = (fn: (p: VisualPcb) => void) => {
     const p = pcb();
@@ -24,7 +30,11 @@ export function NetsPanel(props: {
     props.store.visual.replaceCopper(next.id, next);
   };
 
-  const members = (id: string) => (pcb() ? netElements(pcb()!, id) : []);
+  const membersByNet = createMemo(() => {
+    const p = pcb();
+    return p ? netElementsByNet(p) : new Map<string, NetElement[]>();
+  });
+  const members = (id: string) => membersByNet().get(id) ?? [];
 
   const filteredNets = () => {
     const q = search().trim().toLowerCase();
@@ -225,24 +235,42 @@ export function NetsPanel(props: {
                             aria-label={`Rename ${net.name}`}
                             title="Rename net"
                             value={net.name}
+                            aria-invalid={
+                              renameError()?.id === net.id ? "true" : "false"
+                            }
                             onChange={(e) => {
                               const value = e.currentTarget.value.trim();
-                              if (
-                                value &&
-                                !pcb()?.nets?.some(
-                                  (n) =>
-                                    n.id !== net.id &&
-                                    n.name.toLowerCase() ===
-                                      value.toLowerCase(),
-                                )
-                              ) {
+                              const duplicate = !!pcb()?.nets?.some(
+                                (n) =>
+                                  n.id !== net.id &&
+                                  n.name.toLowerCase() ===
+                                    value.toLowerCase(),
+                              );
+                              if (value && !duplicate) {
+                                setRenameError(null);
                                 edit((p) => {
                                   p.nets!.find((n) => n.id === net.id)!.name =
                                     value;
                                 });
+                              } else {
+                                // Refuse loudly instead of silently dropping
+                                // the edit, and restore the real name so the
+                                // field does not lie about the document.
+                                setRenameError({
+                                  id: net.id,
+                                  message: !value
+                                    ? "A net name cannot be empty."
+                                    : `A net named "${value}" already exists.`,
+                                });
+                                e.currentTarget.value = net.name;
                               }
                             }}
                           />
+                          <Show when={renameError()?.id === net.id}>
+                            <p role="alert" class="ve-value-error">
+                              {renameError()!.message}
+                            </p>
+                          </Show>
                           <button
                             type="button"
                             class="danger"

@@ -17,6 +17,12 @@ export interface ElectricalComponent {
   layerId: string;
   rotation: number;
   scale: number;
+  /** Back-side placement: mirrors the footprint's local X before rotation
+   * (the KiCad convention — front↔back layer changes set it automatically).
+   * Without it, rotation+uniform scale are orientation-preserving and can
+   * never express a mirrored footprint, so asymmetric bottom-side parts
+   * would land with their pads on the wrong copper. Absent = not flipped. */
+  flip?: boolean;
   locked?: boolean;
   markingId?: string;
   terminals: Terminal[];

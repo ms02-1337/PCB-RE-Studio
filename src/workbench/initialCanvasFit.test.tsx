@@ -4,6 +4,7 @@ import { createSignal } from "solid-js";
 import { createPlacementStore } from "./placement/store";
 import { SEED_TYPES, type ProjectDoc } from "./placement/projectDoc";
 import { CanvasStage } from "./placement/CanvasStage";
+import { UPRIGHT } from "./placement/viewOrientation";
 import { VisualCanvas } from "./visual/VisualCanvas";
 import { assetRead } from "../bridge/project";
 import { prepareImage } from "../bridge/imageTiles";
@@ -82,13 +83,23 @@ it("preserves visited PCB views and fits a newly visited PCB", () => {
 it("does not cache Board Mapping's default view while its panel has zero size", () => {
   rect = new DOMRect(); store.addBoard({ asset, name: "Board", width: 1000, height: 800 });
   render(() => <CanvasStage store={store} onAddBoard={() => {}} />);
-  store.setView({ scale: 1, offsetX: 30, offsetY: 30 });
+  store.setView({ scale: 1, offsetX: 30, offsetY: 30, orientation: UPRIGHT });
   rect = new DOMRect(0, 0, 800, 600); resize([], {} as ResizeObserver); flush();
   expect(store.view().scale).toBeCloseTo(0.75, 10);
-  const zoomed = { scale: 2, offsetX: -400, offsetY: 70 }; store.setView(zoomed);
+  const zoomed = { scale: 2, offsetX: -400, offsetY: 70, orientation: UPRIGHT }; store.setView(zoomed);
   rect = new DOMRect(0, 0, 900, 700); resize([], {} as ResizeObserver); expect(store.view()).toEqual(zoomed);
   const first = store.activeMappingTab()!.id; store.addMappingTab(); store.activateMappingTab(first);
   expect(store.view()).toEqual(zoomed);
+});
+it("fits the first picture of a Board Mapping tab that was shown empty at full size", () => {
+  rect = new DOMRect(0, 0, 800, 600);
+  render(() => <CanvasStage store={store} onAddBoard={() => {}} />);
+  expect(store.view().scale).toBe(1); // nothing to fit yet
+  // The empty tab was seen at this size, so its default view is on record -
+  // which must not keep the picture from being fitted.
+  store.addBoard({ asset, name: "Board", width: 1000, height: 800 }); flush();
+  expect(store.view().scale).toBeCloseTo(0.75, 10);
+  expect(store.view().offsetX).toBeCloseTo(25, 10); expect(store.view().offsetY).toBeCloseTo(0, 10);
 });
 it("fits afresh when a project is reopened instead of reusing its previous session camera", async () => {
   addPhotos(); reopenedDoc = structuredClone(store.doc()!); visual(); flush();

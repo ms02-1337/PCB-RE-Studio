@@ -1,0 +1,19 @@
+# ADR 0015: Incremental SQLite working projects
+
+Status: accepted, 2026-11-23. Supersedes ADR 0002 for working storage; retains its portable archive contract.
+
+A measured 959.7 MB project took about 9 seconds per native archive save although its encoded metadata was only 744 KB. Store working projects in `.pcbrew` SQLite databases. Keep `.pcbre` ZIP files readable and writable for portable exchange. New, Import and Save as default to `.pcbrew`; Export copy defaults to `.pcbre`. Opening an archive never silently converts it: Projects offers Save as guidance. Import preserves its source and refuses an existing destination.
+
+Storage version 1 uses SQLite application ID `0x50434257` (PCBW), `user_version=1`, and three tables: `document(id=1,json)` holds the existing KiCad-interned schema-v1 snapshot; `assets(hash,size)` indexes immutable originals; `chunks(hash,ordinal,data)` stores sequential 1 MiB chunks (final chunk may be shorter). Each new original is size-bounded to 8 GiB, streamed, SHA-256 verified and deduplicated. No full-image buffer or binary JSON IPC is introduced. Metadata remains bounded to 16 MiB. Working storage versioning is independent of document schema versioning.
+
+Chunks also store their byte count under `CHECK(size=length(data))`. A covering `chunks_layout(hash,ordinal,size)` index supports structural validation from small headers without traversing the image payload table. A native query-plan regression test enforces that property. Hash verification still streams every new original during insertion; ordinary saves never rehash originals.
+
+Each save uses `BEGIN IMMEDIATE`, inserts only missing originals, updates metadata, and commits with `journal_mode=DELETE` and `synchronous=EXTRA`. Existing asset pages are read only for structural checks and are not rewritten. The frontend keeps newer edits visibly unsaved until their revision commits. Save failures roll back metadata and inserted assets together. SQLite recovers hot journals on the next connection, which requires write access; never delete a rollback journal manually. Do not promise recovery from broken disks, filesystem implementations or hardware that lies about flush completion.
+
+Rollback mode avoids persistent WAL management for a desktop document. Connections are short lived, with a bounded page cache and busy timeout. Readers see immutable chunks; no asset deletion occurs during ordinary saves. A closed working file is self-contained. Use Export copy to take a consistent portable copy while working; close the project before copying the raw database with filesystem tools. SQLite journaling expects a local filesystem with correct locking and flush behavior.
+
+Save as builds, validates and flushes a sibling temporary database before replacement and retains existing working assets for session undo/clipboard references. Import installs a newly built database without clobbering another file and starts a fresh frontend history. Portable exports include only currently referenced originals. Export then import (or import a working file into a fresh working file) compacts retained images; compaction never happens in a normal save. Tile pyramids remain rebuildable external caches.
+
+Asset reads, existence checks, image preparation, asset extraction and HTML export select storage by file header. SQLite metadata loads check identity/version, document validity and referenced chunk structure. ZIP export streams SQLite originals into the unchanged archive layout. There is no automatic in-place legacy migration, no custom ZIP append protocol, and no trace-level event log.
+
+Tests exercise cross-chunk image reads, deduplication, undo retention, import/export equality, no-clobber import, failed insertion rollback, damaged chunks, version rejection, and child-process termination both during actual image insertion and after save acknowledgement. An opt-in benchmark uses only a verified disposable copy of the supplied large project.

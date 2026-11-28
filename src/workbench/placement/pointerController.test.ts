@@ -1,10 +1,12 @@
 import { it, expect, describe } from "vitest";
 import type { Component, Shape } from "./projectDoc";
 import type { World, Draft } from "./pointerController";
+import { UPRIGHT } from "./viewOrientation";
 import {
   MIN_SHAPE_SIZE,
   closePolygon,
   cursorForHandle,
+  handleHit,
   keyDown,
   none,
   pointerDown,
@@ -12,7 +14,7 @@ import {
   pointerUp,
 } from "./pointerController";
 
-const view = { scale: 1, offsetX: 0, offsetY: 0 };
+const view = { scale: 1, offsetX: 0, offsetY: 0, orientation: UPRIGHT };
 
 function component(id: string, shape: Shape, locked = false): Component {
   return {
@@ -38,6 +40,7 @@ function world(overrides: Partial<World> = {}): World {
     tool: "select",
     components: [bigRect, ellipse, triangle, locked],
     selectedId: null,
+    selectedIds: [],
     scale: 1,
     view,
     spaceDown: false,
@@ -47,6 +50,7 @@ function world(overrides: Partial<World> = {}): World {
 
 const at = (x: number, y: number) => ({ boardPoint: { x, y }, screenPoint: { x, y }, button: 0, shift: false });
 const middle = (x: number, y: number) => ({ boardPoint: { x, y }, screenPoint: { x, y }, button: 1, shift: false });
+const shiftAt = (x: number, y: number) => ({ boardPoint: { x, y }, screenPoint: { x, y }, button: 0, shift: true });
 
 describe("draw tools", () => {
   it("commits rects only at the minimum size", () => {
@@ -145,6 +149,55 @@ describe("polygon tool", () => {
     expect(fewer.draft).toMatchObject({ kind: "polygon", points: [{ x: 0, y: 0 }, { x: 10, y: 0 }] });
     const cancelled = keyDown(fewer.draft, "Escape", world({ tool: "polygon" }));
     expect(cancelled.draft.kind).toBe("none");
+  });
+
+  it("keeps the draft alive on pointer-up: release never ends the polygon", () => {
+    // A click (down + up) must leave the draft running with its point placed,
+    // so the rubber line persists between clicks without holding the button.
+    let draft = pointerDown(none, at(0, 0), world({ tool: "polygon" })).draft;
+    const up = pointerUp(draft, at(0, 0), world({ tool: "polygon" }));
+    expect(up.draft).toMatchObject({ kind: "polygon", points: [{ x: 0, y: 0 }] });
+    expect(up.commands).toEqual([]);
+    draft = up.draft;
+    // The surviving draft keeps accumulating vertices on later clicks.
+    draft = pointerDown(draft, at(10, 0), world({ tool: "polygon" })).draft;
+    draft = pointerDown(draft, at(10, 10), world({ tool: "polygon" })).draft;
+    const closed = closePolygon(draft);
+    expect(closed.commands).toEqual([
+      {
+        type: "add",
+        shape: { polygon: { points: [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }] } },
+      },
+    ]);
+  });
+
+  it("closes and commits when clicking back on the first vertex, zone-style", () => {
+    let draft = pointerDown(none, at(0, 0), world({ tool: "polygon" })).draft;
+    draft = pointerDown(draft, at(40, 0), world({ tool: "polygon" })).draft;
+    draft = pointerDown(draft, at(40, 40), world({ tool: "polygon" })).draft;
+    // A click within the 9px screen tolerance of the first vertex closes the
+    // ring; the near-duplicate point is not appended.
+    const closed = pointerDown(draft, at(3, 4), world({ tool: "polygon" }));
+    expect(closed.commands).toEqual([
+      { type: "add", shape: { polygon: { points: [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 40 }] } } },
+    ]);
+    expect(closed.draft.kind).toBe("none");
+    // With fewer than 3 points the same near click just appends a vertex
+    // (and moves the rubber-band anchor to it).
+    let two = pointerDown(none, at(0, 0), world({ tool: "polygon" })).draft;
+    two = pointerDown(two, at(40, 0), world({ tool: "polygon" })).draft;
+    const appended = pointerDown(two, at(2, 1), world({ tool: "polygon" })).draft;
+    expect(appended).toMatchObject({
+      kind: "polygon",
+      points: [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 2, y: 1 }],
+      cursor: { x: 2, y: 1 },
+    });
+    // Beyond the tolerance a later click keeps appending instead of closing.
+    let three = pointerDown(none, at(0, 0), world({ tool: "polygon" })).draft;
+    three = pointerDown(three, at(40, 0), world({ tool: "polygon" })).draft;
+    three = pointerDown(three, at(40, 40), world({ tool: "polygon" })).draft;
+    const grown = pointerDown(three, at(60, 60), world({ tool: "polygon" })).draft;
+    expect(grown).toMatchObject({ kind: "polygon", points: [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 40 }, { x: 60, y: 60 }] });
   });
 });
 
@@ -275,13 +328,112 @@ describe("select tool", () => {
   });
 });
 
+describe("multi-selection interactions", () => {
+  it("shift-click on a selected member toggles it off without starting a drag", () => {
+    const step = pointerDown(none, shiftAt(300, 120), world({ selectedId: "r1", selectedIds: ["r1", "e1"] }));
+    expect(step.commands).toEqual([{ type: "selectToggle", id: "e1" }]);
+    expect(step.draft.kind).toBe("none");
+  });
+
+  it("shift-click on an unselected marking adds it and drags the whole unlocked selection", () => {
+    const step = pointerDown(none, shiftAt(300, 120), world({ selectedId: "r1", selectedIds: ["r1"] }));
+    expect(step.commands).toContainEqual({ type: "selectToggle", id: "e1" });
+    expect(step.commands).toContainEqual({ type: "cursor", cursor: "move" });
+    if (step.draft.kind !== "move") { expect(step.draft.kind).toBe("move"); return; }
+    // Members follow selection order: the reference first, the newly added
+    // grabbed marking last.
+    expect(step.draft.members?.map((member) => member.id)).toEqual(["r1", "e1"]);
+    const moved = pointerMove(step.draft, at(310, 120), world({ selectedIds: ["r1", "e1"] }));
+    expect(moved.previews).toEqual([
+      { rect: { x: 110, y: 100, w: 80, h: 40 } },
+      { ellipse: { cx: 310, cy: 120, rx: 40, ry: 20 } },
+    ]);
+    const up = pointerUp(moved.draft, at(310, 120), world({ selectedIds: ["r1", "e1"] }));
+    expect(up.commands).toEqual([
+      {
+        type: "updateShapes",
+        patches: [
+          { id: "r1", shape: { rect: { x: 110, y: 100, w: 80, h: 40 } } },
+          { id: "e1", shape: { ellipse: { cx: 310, cy: 120, rx: 40, ry: 20 } } },
+        ],
+      },
+    ]);
+  });
+
+  it("shift-adding a locked marking selects it but never moves the group from it", () => {
+    const step = pointerDown(none, shiftAt(25, 25), world({ selectedId: "r1", selectedIds: ["r1"] }));
+    expect(step.commands).toEqual([
+      { type: "selectToggle", id: "l1" },
+      { type: "cursor", cursor: "not-allowed" },
+    ]);
+    expect(step.draft.kind).toBe("lockedDrag");
+  });
+
+  it("a plain click on a selected member keeps the group and moves everyone", () => {
+    const w = world({ selectedId: "r1", selectedIds: ["r1", "e1"] });
+    const step = pointerDown(none, at(300, 120), w);
+    expect(step.commands).not.toContainEqual({ type: "select", id: "e1" });
+    if (step.draft.kind !== "move") { expect(step.draft.kind).toBe("move"); return; }
+    expect(step.draft.members?.map((member) => member.id)).toEqual(["r1", "e1"]);
+    const moved = pointerMove(step.draft, at(320, 130), w);
+    const up = pointerUp(moved.draft, at(320, 130), w);
+    expect(up.commands).toEqual([
+      {
+        type: "updateShapes",
+        patches: [
+          { id: "r1", shape: { rect: { x: 120, y: 110, w: 80, h: 40 } } },
+          { id: "e1", shape: { ellipse: { cx: 320, cy: 130, rx: 40, ry: 20 } } },
+        ],
+      },
+    ]);
+  });
+
+  it("a clean click on a selected member collapses the selection to it", () => {
+    const step = pointerDown(none, at(300, 120), world({ selectedId: "r1", selectedIds: ["r1", "e1"] }));
+    const up = pointerUp(step.draft, at(300, 120), world({ selectedIds: ["r1", "e1"] }));
+    expect(up.commands).toEqual([{ type: "select", id: "e1" }]);
+    expect(up.draft.kind).toBe("none");
+  });
+
+  it("a clean release after a shift-add keeps the newly added member selected", () => {
+    const step = pointerDown(none, shiftAt(300, 120), world({ selectedId: "r1", selectedIds: ["r1"] }));
+    const up = pointerUp(step.draft, at(300, 120), world({ selectedIds: ["r1", "e1"] }));
+    expect(up.commands).toEqual([]);
+    expect(up.draft.kind).toBe("none");
+  });
+
+  it("shift-drag over pictures starts a rubber band and catches intersecting bbox members", () => {
+    const start = pointerDown(none, shiftAt(600, 600), world());
+    expect(start.draft.kind).toBe("rubber");
+    // Escaping the gesture discards it without touching the selection.
+    expect(keyDown(start.draft, "Escape", world()).commands).toEqual([]);
+    expect(keyDown(start.draft, "Escape", world()).draft.kind).toBe("none");
+    const moved = pointerMove(start.draft, at(100, 100), world());
+    if (moved.draft.kind !== "rubber") { expect(moved.draft.kind).toBe("rubber"); return; }
+    expect(moved.draft.current).toEqual({ x: 100, y: 100 });
+    const up = pointerUp(start.draft, at(100, 100), world());
+    // Document order, locked l1 (0..50) stays outside the band.
+    expect(up.commands).toEqual([{ type: "selectMany", ids: ["r1", "e1", "p1"] }]);
+    // A band over nothing keeps the selection untouched.
+    const miss = pointerDown(none, shiftAt(500, 500), world());
+    expect(pointerUp(miss.draft, at(520, 520), world()).commands).toEqual([]);
+  });
+
+  it("offers no resize handles while a multi-selection is active", () => {
+    const multi = world({ selectedId: "r1", selectedIds: ["r1", "e1"] });
+    expect(handleHit(multi, { x: 180, y: 140 })).toBeNull();
+    const single = world({ selectedId: "r1", selectedIds: ["r1"] });
+    expect(handleHit(single, { x: 180, y: 140 })).not.toBeNull();
+  });
+});
+
 describe("panning", () => {
   it("middle-drag pans via view commands", () => {
     const step = pointerDown(none, middle(100, 100), world());
     expect(step.draft.kind).toBe("pan");
     const moved = pointerMove(step.draft, at(140, 90), world());
     expect(moved.commands).toEqual([
-      { type: "view", view: { scale: 1, offsetX: 40, offsetY: -10 } },
+      { type: "view", view: { scale: 1, offsetX: 40, offsetY: -10, orientation: UPRIGHT } },
     ]);
     expect(pointerUp(step.draft, at(140, 90), world()).draft.kind).toBe("none");
   });
@@ -312,7 +464,7 @@ describe("board-transform-aware worlds", () => {
     world({
       selectedId,
       scale: 2,
-      view: { scale: 2, offsetX: 5, offsetY: 7 },
+      view: { scale: 2, offsetX: 5, offsetY: 7, orientation: UPRIGHT },
       imageToScreen: (p) => ({ x: -2 * p.y + 5, y: 2 * p.x + 7 }),
     });
 
@@ -353,5 +505,52 @@ describe("board-transform-aware worlds", () => {
       w,
     );
     expect(step.draft.kind).toBe("vertexDrag");
+  });
+});
+
+describe("view orientation", () => {
+  const TURNED = { turns: 1, mirrored: false };
+  const MIRRORED = { turns: 0, mirrored: true };
+
+  it("reads each resize handle's direction as it appears on screen", () => {
+    // Upright, handle names map 1:1 to cursors.
+    expect(cursorForHandle("n")).toBe("ns-resize");
+    expect(cursorForHandle("e")).toBe("ew-resize");
+    expect(cursorForHandle("sw")).toBe("nesw-resize");
+    expect(cursorForHandle("se")).toBe("nwse-resize");
+    // Turned a quarter clockwise, the east edge lies along the bottom of the
+    // marking; the corners land on the other diagonal.
+    expect(cursorForHandle("e", TURNED)).toBe("ns-resize");
+    expect(cursorForHandle("n", TURNED)).toBe("ew-resize");
+    expect(cursorForHandle("se", TURNED)).toBe("nesw-resize");
+    expect(cursorForHandle("ne", TURNED)).toBe("nwse-resize");
+    // A left/right mirror keeps the axes and swaps the diagonals.
+    expect(cursorForHandle("e", MIRRORED)).toBe("ew-resize");
+    expect(cursorForHandle("n", MIRRORED)).toBe("ns-resize");
+    expect(cursorForHandle("ne", MIRRORED)).toBe("nwse-resize");
+    expect(cursorForHandle("se", MIRRORED)).toBe("nesw-resize");
+  });
+
+  it("hits handles through a turned view without a scene mapper", () => {
+    // Only the view is given: the controller maps scene → screen itself.
+    const w = world({ selectedId: "r1", view: { scale: 2, offsetX: 5, offsetY: 7, orientation: TURNED } });
+    // SE handle of the big rect, scene (180,140) → screen (5 − 280, 7 + 360).
+    const step = pointerDown(
+      none,
+      { boardPoint: { x: -1, y: -1 }, screenPoint: { x: 5 - 2 * 140, y: 7 + 2 * 180 }, button: 0, shift: false },
+      w,
+    );
+    expect(step.draft.kind).toBe("rectResize");
+    // On screen that handle sits at the bottom-left: the sw-ne diagonal.
+    expect(step.commands).toEqual([{ type: "cursor", cursor: "nesw-resize" }]);
+  });
+
+  it("keeps the orientation while panning", () => {
+    const turned = { scale: 1, offsetX: 0, offsetY: 0, orientation: TURNED };
+    const step = pointerDown(none, middle(100, 100), world({ view: turned }));
+    const moved = pointerMove(step.draft, at(140, 90), world({ view: turned }));
+    expect(moved.commands).toEqual([
+      { type: "view", view: { scale: 1, offsetX: 40, offsetY: -10, orientation: TURNED } },
+    ]);
   });
 });

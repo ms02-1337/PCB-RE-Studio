@@ -5,7 +5,8 @@
 import type { Component, Point, Shape } from "./projectDoc";
 import type { Tool } from "./store";
 import type { View } from "./view";
-import { panBy } from "./view";
+import { boardToScreen, panBy } from "./view";
+import { UPRIGHT, applyBasis, orientationBasis, type Orientation } from "./viewOrientation";
 import type { EllipseHandle, RectHandle } from "./geometry";
 import {
   bbox,
@@ -14,6 +15,7 @@ import {
   insertPolygonVertex,
   movePolygonVertex,
   moveShape,
+  normalizeRect,
   polygonIsCommittable,
   rectFromAnchor,
   rectHandlePoints,
@@ -37,13 +39,18 @@ export interface World {
   tool: Tool;
   components: Component[];
   selectedId: string | null;
-  /** Composite screen/board scale (view.scale × board.scale/100); keeps the
-   * hit tolerance in screen px regardless of the board transform. */
+  /** Ordered multi-selection (click order; index 0 = the reference). */
+  selectedIds: string[];
+  /** Composite screen/scene scale (the scene view scale; board scale is
+   * already baked into scene coordinates, so this keeps the hit tolerance
+   * in screen px without a second factor). */
   scale: number;
   view: View;
   spaceDown: boolean;
-  /** Image px → screen px through the board transform; when present it
-   * replaces the plain scale+offset formula (rotated/flipped boards). */
+  /** Scene px → screen px. CanvasStage supplies the view's own mapping;
+   * without it the controller applies the view (orientation, scale, offset)
+   * itself, so the controller and its tests can run without a full scene
+   * provider. */
   imageToScreen?: (point: Point) => Point;
 }
 
@@ -52,15 +59,20 @@ export type Draft =
   | { kind: "rect"; anchor: Point; current: Point; shift: boolean; fixed?: boolean }
   | { kind: "ellipse"; anchor: Point; current: Point; shift: boolean; fixed?: boolean }
   | { kind: "polygon"; points: Point[]; cursor: Point }
-  | { kind: "move"; id: string; original: Shape; startBoard: Point; currentBoard: Point }
+  | { kind: "move"; id: string; original: Shape; startBoard: Point; currentBoard: Point; members?: MoveMember[]; collapse?: boolean }
   | { kind: "rectResize"; id: string; handle: RectHandle; original: Shape }
   | { kind: "ellipseResize"; id: string; handle: EllipseHandle; original: Shape }
   | { kind: "vertexDrag"; id: string; original: Shape; index: number }
+  | { kind: "rubber"; anchor: Point; current: Point }
   | { kind: "pan"; lastScreen: Point; origin: View }
   | { kind: "lockedDrag"; id: string };
 
-/** CSS cursors the controller can request. Direction cursors map 1:1 to
- * handle names because the scene itself never rotates. */
+/** One unlocked participant of a group move (grabbed marking included). */
+export interface MoveMember { id: string; original: Shape }
+
+/** CSS cursors the controller can request. A resize handle's direction
+ * cursor follows the handle as it appears on screen, i.e. after the view
+ * orientation (see cursorForHandle). */
 export type Cursor =
   | "default"
   | "not-allowed"
@@ -73,8 +85,11 @@ export type Cursor =
 
 export type Command =
   | { type: "select"; id: string | null }
+  | { type: "selectToggle"; id: string }
+  | { type: "selectMany"; ids: string[] }
   | { type: "add"; shape: Shape }
   | { type: "updateShape"; id: string; shape: Shape }
+  | { type: "updateShapes"; patches: Array<{ id: string; shape: Shape }> }
   | { type: "view"; view: View }
   | { type: "cursor"; cursor: Cursor };
 
@@ -83,19 +98,31 @@ export interface Step {
   commands: Command[];
   /** Live shape preview while a drag is active. */
   preview?: Shape;
+  /** All live previews for a group gesture (multi-selection move); falls
+   * back to `preview` alone when absent. */
+  previews?: Shape[];
 }
 
 export const none: Draft = { kind: "none" };
 
 const tol = (world: World) => HIT_TOLERANCE / Math.max(world.scale, 0.0001);
 
-/** Direction cursor for a rect/ellipse resize handle in screen axes (corner
- * letters pick the diagonal, single letters the axis). */
-export function cursorForHandle(handle: RectHandle | EllipseHandle): Cursor {
-  const vertical = handle.includes("n") || handle.includes("s");
-  const horizontal = handle.includes("e") || handle.includes("w");
+/** Direction cursor for a rect/ellipse resize handle as it appears on
+ * screen (corner letters pick the diagonal, single letters the axis): the
+ * handle's scene direction is turned by the view orientation first, so an
+ * east handle reads ns-resize in a 90°-turned view and the diagonals swap
+ * under a mirror. */
+export function cursorForHandle(handle: RectHandle | EllipseHandle, orientation: Orientation = UPRIGHT): Cursor {
+  // Unit scene direction of the handle (n = up, e = right), as turned on screen.
+  const direction = applyBasis(
+    orientationBasis(orientation),
+    handle.includes("e") ? 1 : handle.includes("w") ? -1 : 0,
+    handle.includes("s") ? 1 : handle.includes("n") ? -1 : 0,
+  );
+  const horizontal = direction.x !== 0;
+  const vertical = direction.y !== 0;
   if (vertical && horizontal) {
-    return handle === "nw" || handle === "se" ? "nwse-resize" : "nesw-resize";
+    return direction.x === direction.y ? "nwse-resize" : "nesw-resize";
   }
   return vertical ? "ns-resize" : "ew-resize";
 }
@@ -112,13 +139,59 @@ function topHit(world: World, point: Point): Component | undefined {
   return undefined;
 }
 
-function toScreen(world: World, point: Point): Point {
-  if (world.imageToScreen) return world.imageToScreen(point);
-  return { x: point.x * world.scale + world.view.offsetX, y: point.y * world.scale + world.view.offsetY };
+/** Unlocked participants of a group move: every selected marking plus the
+ * grabbed one (it may be freshly shift-added and not in the selection yet).
+ * Undefined when fewer than two would move, so a plain single-move applies. */
+function multiMembers(world: World, grabbedId: string): MoveMember[] | undefined {
+  const ids = world.selectedIds.includes(grabbedId) ? world.selectedIds : [...world.selectedIds, grabbedId];
+  const members = ids
+    .map((id) => world.components.find((component) => component.id === id))
+    .filter((component): component is Component => Boolean(component && !component.locked))
+    .map((component) => ({ id: component.id, original: component.shape }));
+  return members.length > 1 ? members : undefined;
 }
 
-/** Handle hit for the selected, unlocked shape (screen-space radius). */
+/** Builds the move draft for a hit marking: a group move whenever the
+ * multi-selection brings more than one unlocked member, otherwise the
+ * single-move draft (locked hits stay a lockedDrag). `collapse` marks the
+ * plain click on an already-selected member: a clean release then collapses
+ * the selection to it. Shift-added members never collapse. */
+function startMove(world: World, hit: Component, input: PointerInput, commands: Command[], collapse: boolean): Step {
+  if (hit.locked) {
+    return { draft: { kind: "lockedDrag", id: hit.id }, commands: [...commands, { type: "cursor", cursor: "not-allowed" }] };
+  }
+  const members = multiMembers(world, hit.id);
+  return {
+    draft: {
+      kind: "move",
+      id: hit.id,
+      original: hit.shape,
+      startBoard: input.boardPoint,
+      currentBoard: input.boardPoint,
+      ...(members ? { members } : {}),
+      ...(members && collapse ? { collapse: true } : {}),
+    },
+    commands: [...commands, { type: "cursor", cursor: "move" }],
+  };
+}
+
+/** bbox of `shape` intersected by the rubber band (strict inequalities, so a
+ * zero-area band never catches anything). */
+function bandCatches(band: { x: number; y: number; w: number; h: number }, shape: Shape): boolean {
+  const box = bbox(shape);
+  return band.x < box.x + box.w && band.x + band.w > box.x && band.y < box.y + box.h && band.y + band.h > box.y;
+}
+
+function toScreen(world: World, point: Point): Point {
+  if (world.imageToScreen) return world.imageToScreen(point);
+  return boardToScreen(world.view, point);
+}
+
+/** Handle hit for the selected, unlocked shape (screen-space radius).
+ * With a multi-selection no resize handles are offered (they bind to the
+ * single primary selection), so group drags start anywhere on a member. */
 export function handleHit(world: World, screenPoint: Point): Draft | null {
+  if (world.selectedIds.length > 1) return null;
   const component = selected(world);
   if (!component || component.locked) return null;
   const shape = component.shape;
@@ -190,7 +263,18 @@ export function pointerDown(draft: Draft, input: PointerInput, world: World): St
   }
   if (world.tool === "polygon") {
     if (draft.kind === "polygon") {
-      return { draft: { ...draft, points: [...draft.points, input.boardPoint] }, commands };
+      // Zone-style closure (visual-editor parity): clicking back onto the
+      // first vertex — a screen-px tolerance, like the zone tool — commits
+      // the ring instead of adding a near-duplicate vertex.
+      if (
+        draft.points.length >= 3 &&
+        Math.hypot(input.boardPoint.x - draft.points[0].x, input.boardPoint.y - draft.points[0].y) < 9 / world.scale
+      ) {
+        return closePolygon(draft);
+      }
+      // Appending also moves the rubber-band anchor, so the line to the
+      // cursor starts from the vertex just placed.
+      return { draft: { ...draft, points: [...draft.points, input.boardPoint], cursor: input.boardPoint }, commands };
     }
     return { draft: { kind: "polygon", points: [input.boardPoint], cursor: input.boardPoint }, commands };
   }
@@ -202,20 +286,29 @@ export function pointerDown(draft: Draft, input: PointerInput, world: World): St
     // vertices drag freely, so they keep the move cursor.
     const cursor: Cursor =
       handle.kind === "rectResize" || handle.kind === "ellipseResize"
-        ? cursorForHandle(handle.handle)
+        ? cursorForHandle(handle.handle, world.view.orientation)
         : "move";
     return { draft: handle, commands: [{ type: "cursor", cursor }] };
   }
   const hit = topHit(world, input.boardPoint);
+  // Shift over pictures/empty space starts the add-to-selection rubber band;
+  // it never selects or moves the picture (plain drag keeps doing that).
+  if (input.shift && !hit && world.components.length > 0) {
+    return { draft: { kind: "rubber", anchor: input.boardPoint, current: input.boardPoint }, commands };
+  }
   if (hit) {
-    commands.push({ type: "select", id: hit.id });
-    if (hit.locked) {
-      return { draft: { kind: "lockedDrag", id: hit.id }, commands: [...commands, { type: "cursor", cursor: "not-allowed" }] };
+    if (input.shift) {
+      const wasSelected = world.selectedIds.includes(hit.id);
+      commands.push({ type: "selectToggle", id: hit.id });
+      // Removing ends the gesture; adding may start dragging the group.
+      if (wasSelected) return { draft: none, commands };
+      return startMove(world, hit, input, commands, false);
     }
-    return {
-      draft: { kind: "move", id: hit.id, original: hit.shape, startBoard: input.boardPoint, currentBoard: input.boardPoint },
-      commands: [...commands, { type: "cursor", cursor: "move" }],
-    };
+    // A plain click on an already-selected member keeps the group and starts
+    // a group move; a clean click (no movement) collapses the selection.
+    const collapse = world.selectedIds.includes(hit.id);
+    if (!collapse) commands.push({ type: "select", id: hit.id });
+    return startMove(world, hit, input, commands, collapse);
   }
   commands.push({ type: "select", id: null });
   return { draft: none, commands };
@@ -274,7 +367,19 @@ export function pointerMove(draft: Draft, input: PointerInput, _world: World): S
     }
     case "polygon":
       return { draft: { ...draft, cursor: input.boardPoint }, commands };
-    case "move":
+    case "rubber":
+      return { draft: { ...draft, current: input.boardPoint }, commands };
+    case "move": {
+      // currentBoard tracks the live pointer so pointer-up can tell a real
+      // drag from a clean click.
+      const next = { ...draft, currentBoard: input.boardPoint };
+      if (!next.members) return { draft: next, commands, preview: draftShape(next, input) };
+      const dx = input.boardPoint.x - next.startBoard.x;
+      const dy = input.boardPoint.y - next.startBoard.y;
+      const previews = next.members.map((member) => moveShape(member.original, dx, dy));
+      const grabbed = next.members.findIndex((member) => member.id === next.id);
+      return { draft: next, commands, preview: previews[grabbed] ?? previews[0], previews };
+    }
     case "rectResize":
     case "ellipseResize":
     case "vertexDrag":
@@ -290,8 +395,7 @@ export function pointerMove(draft: Draft, input: PointerInput, _world: World): S
   }
 }
 
-export function pointerUp(draft: Draft, input: PointerInput, _world: World): Step {
-  void _world;
+export function pointerUp(draft: Draft, input: PointerInput, world: World): Step {
   const commands: Command[] = [];
   switch (draft.kind) {
     case "rect":
@@ -303,7 +407,33 @@ export function pointerUp(draft: Draft, input: PointerInput, _world: World): Ste
       }
       return { draft: none, commands };
     }
-    case "move":
+    case "move": {
+      if (draft.members) {
+        const moved = draft.currentBoard.x !== draft.startBoard.x || draft.currentBoard.y !== draft.startBoard.y;
+        if (!moved) {
+          // Clean click on a selected member: collapse the selection to it.
+          // (A shift-added member just joins — no collapse, no commit.)
+          return { draft: none, commands: draft.collapse ? [{ type: "select", id: draft.id }] : [] };
+        }
+        const dx = input.boardPoint.x - draft.startBoard.x;
+        const dy = input.boardPoint.y - draft.startBoard.y;
+        const patches = draft.members
+          .map((member) => ({ id: member.id, shape: moveShape(member.original, dx, dy) }))
+          .filter((patch) => shapeIsValid(patch.shape));
+        // One batched command: the stage commits it as a single mutation.
+        if (patches.length > 0) commands.push({ type: "updateShapes", patches });
+        return { draft: none, commands };
+      }
+      const preview = draftShape(draft, input);
+      if (shapeIsValid(preview)) commands.push({ type: "updateShape", id: draft.id, shape: preview! });
+      return { draft: none, commands };
+    }
+    case "rubber": {
+      const band = normalizeRect(draft.anchor, input.boardPoint);
+      const ids = world.components.filter((component) => bandCatches(band, component.shape)).map((component) => component.id);
+      if (ids.length > 0) commands.push({ type: "selectMany", ids });
+      return { draft: none, commands };
+    }
     case "rectResize":
     case "ellipseResize":
     case "vertexDrag": {
@@ -311,6 +441,11 @@ export function pointerUp(draft: Draft, input: PointerInput, _world: World): Ste
       if (shapeIsValid(preview)) commands.push({ type: "updateShape", id: draft.id, shape: preview! });
       return { draft: none, commands };
     }
+    case "polygon":
+      // Click-driven draft: releasing the button must NOT end the polygon.
+      // Vertices land on pointer-down; Enter or double-click commits
+      // (closePolygon), Backspace undoes a point, Escape cancels.
+      return { draft, commands };
     default:
       return { draft: none, commands };
   }

@@ -177,6 +177,7 @@ export function BomEditableCell(props: {
 
 export function BomPanel(props: {
   store: PlacementStore;
+  active?: boolean;
   onNavigate?: (componentId: string) => void;
   onReplace?: (ids: string[]) => void;
 }) {
@@ -185,7 +186,7 @@ export function BomPanel(props: {
   const [modalKey, setModalKey] = createSignal("");
   const [selected, setSelected] = createSignal<string[]>([]);
   const [error, setError] = createSignal("");
-  const rows = createMemo(() =>
+  const rows = createMemo(() => props.active === false ? [] :
     groupBom(
       (props.store.visual.editor()?.pcbs ?? [])
         .filter(

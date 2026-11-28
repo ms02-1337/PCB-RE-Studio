@@ -11,7 +11,10 @@ Everything that leaves PCB RE Studio is written to files you choose. Exports nev
 - One scene per mapping tab, with the positioned photographs (crop, rotation, mirror and scale applied) and the component markings drawn over them.
 - Hover tooltips and a click-to-open **details drawer** with every component field — including any inlined component photos.
 - Datasheet **names and URLs** are listed; attached PDF files are not inlined, only referenced by name.
-- Zoom out / in / 100% controls with a percentage readout; a tab strip switches scenes.
+- Zoom out / in / 100% controls with a percentage readout; a tab strip switches scenes. Scenes are always shown upright: the Board Mapping [view orientation](board-mapping.md#viewing-the-board-from-another-side) is not part of the report.
+- **Pan by dragging** anywhere in the scene with the **left mouse button** (middle or right button works too). A short click still selects a component — the drag only starts once the pointer moves a few pixels. The scene shows a grab-hand cursor.
+
+To keep the file shareable, its pictures are optimized copies: photographs are downscaled to at most 2560 px on the long side and re-encoded (opaque images as JPEG quality 82, images with transparency as PNG), and each unique image is embedded once even if several components share it. The report stays visually faithful, and your project keeps the original files untouched.
 
 The file needs no internet connection and no software beyond a browser, and it follows the reader's dark or light preference. A note on accessibility: the scene tabs in the report are mouse-only — a known limitation.
 

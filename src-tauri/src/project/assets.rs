@@ -117,6 +117,9 @@ pub fn blob_exists(root: &Path, zip_path: &Path, hash: &str) -> ProjectResult<bo
         File::open(staged)?;
         return Ok(true);
     }
+    if super::database::has_header(zip_path) {
+        return super::database::exists(zip_path, hash);
+    }
     let mut archive = zip::ZipArchive::new(File::open(zip_path)?)
         .map_err(|e| ProjectError::corrupt_container(e.to_string()))?;
     let result = match archive.by_name(&format!("blobs/{hash}")) {
@@ -131,6 +134,14 @@ pub fn blob_exists(root: &Path, zip_path: &Path, hash: &str) -> ProjectResult<bo
 pub fn read_from_container(zip_path: &Path, hash: &str) -> Option<Vec<u8>> {
     if !is_valid_hash(hash) {
         return None;
+    }
+    if super::database::has_header(zip_path) {
+        let mut bytes = Vec::new();
+        super::database::AssetReader::open(zip_path, hash)
+            .ok()?
+            .read_to_end(&mut bytes)
+            .ok()?;
+        return Some(bytes);
     }
     let file = File::open(zip_path).ok()?;
     let mut archive = zip::ZipArchive::new(file).ok()?;
@@ -150,6 +161,12 @@ pub fn export_blob(
     if !is_valid_hash(hash) {
         return Err(ProjectError::missing_blob(hash));
     }
+    if open_zip.is_some_and(|open| super::same_file(open, dest)) {
+        return Err(ProjectError::new(
+            "same_path",
+            "Choose a different export destination.",
+        ));
+    }
     let staged = root.join(hash);
     if staged.is_file() {
         fs::copy(&staged, dest).map_err(|error| {
@@ -162,17 +179,15 @@ pub fn export_blob(
         return Ok(());
     }
     if let Some(zip_path) = open_zip {
-        let bytes = read_from_container(zip_path, hash);
-        if let Some(bytes) = bytes {
-            fs::write(dest, bytes).map_err(|error| {
-                ProjectError::with_detail(
-                    "export_failed",
-                    "The asset could not be exported.",
-                    error.to_string(),
-                )
-            })?;
-            return Ok(());
-        }
+        return super::container::with_blob_reader(
+            hash,
+            &super::container::source_for(zip_path),
+            |reader| {
+                let mut file = File::create(dest)?;
+                io::copy(reader, &mut file)?;
+                Ok(())
+            },
+        );
     }
     Err(ProjectError::missing_blob(hash))
 }

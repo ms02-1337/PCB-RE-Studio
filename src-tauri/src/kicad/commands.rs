@@ -1,4 +1,5 @@
 use super::*;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::Manager;
 pub fn strip_verbatim_prefix(path: &str) -> String {
     if let Some(stripped) = path.strip_prefix(r"\\?\UNC\") {
@@ -238,11 +239,6 @@ pub fn kicad_cancel(state: tauri::State<'_, LibraryState>, id: String) -> Projec
     }
     Ok(())
 }
-#[derive(Serialize)]
-pub struct LibraryPage {
-    entries: Vec<LibraryEntry>,
-    total: usize,
-}
 #[tauri::command]
 pub async fn kicad_search(
     app: tauri::AppHandle,
@@ -250,28 +246,20 @@ pub async fn kicad_search(
     query: String,
     offset: usize,
     limit: usize,
-) -> ProjectResult<LibraryPage> {
+    options: Option<search::SearchOptions>,
+) -> ProjectResult<search::LibraryPage> {
     blocking(move || {
         registry(
             &app,
             |r| {
-                let q = query.to_lowercase();
-                let mut entries: Vec<_> = r
-                    .entries
-                    .iter()
-                    .filter(|e| e.kind == kind && e.name.to_lowercase().contains(&q))
-                    .cloned()
-                    .collect();
-                entries.sort_by(|a, b| a.name.cmp(&b.name));
-                let total = entries.len();
-                Ok(LibraryPage {
-                    entries: entries
-                        .into_iter()
-                        .skip(offset)
-                        .take(limit.min(500))
-                        .collect(),
-                    total,
-                })
+                search::search(
+                    &r.entries,
+                    &kind,
+                    &query,
+                    offset,
+                    limit,
+                    &options.unwrap_or_default(),
+                )
             },
             false,
         )
@@ -325,13 +313,23 @@ pub async fn kicad_definitions(app: tauri::AppHandle) -> ProjectResult<Vec<Compo
 #[tauri::command]
 pub async fn kicad_save_definition(
     app: tauri::AppHandle,
-    definition: ComponentDefinition,
+    mut definition: ComponentDefinition,
 ) -> ProjectResult<()> {
     blocking(move || {
         validate_definition(&definition)?;
+        let now = unix_millis();
         registry(
             &app,
             |r| {
+                // The added date is the library's own bookkeeping: a re-save
+                // keeps the original date, an incoming date (carried from a
+                // project file) comes next, and a first save stamps now.
+                let existing = r
+                    .definitions
+                    .iter()
+                    .find(|d| d.id == definition.id)
+                    .and_then(|d| d.created_at);
+                definition.created_at = resolve_created_at(existing, definition.created_at, now);
                 r.definitions.retain(|d| d.id != definition.id);
                 r.definitions.push(definition);
                 Ok(())
@@ -340,6 +338,23 @@ pub async fn kicad_save_definition(
         )
     })
     .await
+}
+
+/// Resolves the added-date stamp: the library's existing date wins over an
+/// incoming date, and a first save falls back to the current time.
+fn resolve_created_at(
+    existing: Option<u64>,
+    incoming: Option<u64>,
+    now: Option<u64>,
+) -> Option<u64> {
+    existing.or(incoming).or(now)
+}
+
+fn unix_millis() -> Option<u64> {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
 }
 #[tauri::command]
 pub async fn kicad_delete_definition(app: tauri::AppHandle, id: String) -> ProjectResult<()> {
@@ -357,17 +372,77 @@ pub async fn kicad_delete_definition(app: tauri::AppHandle, id: String) -> Proje
 }
 /// Copies downloaded .kicad_mod/.kicad_sym files into the app-managed local
 /// library and indexes them; per-file failures are reported per outcome.
+/// `names` optionally carries one user-chosen import name per path.
 #[tauri::command]
 pub async fn kicad_import_files(
     app: tauri::AppHandle,
     paths: Vec<String>,
+    names: Option<Vec<String>>,
 ) -> ProjectResult<Vec<import::ImportOutcome>> {
     blocking(move || {
         let root = app
             .path()
             .app_data_dir()
             .map_err(|e| sexpr::error(&e.to_string()))?;
-        registry(&app, |r| import::import_files(&root, r, &paths), true)
+        let names = names.unwrap_or_default();
+        registry(
+            &app,
+            |r| import::import_files(&root, r, &paths, &names),
+            true,
+        )
+    })
+    .await
+}
+
+/// Preview payload for a picked-but-not-yet-imported file: the parsed
+/// footprint, or the first symbol plus the total symbol count.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewFile {
+    pub footprint: Option<Footprint>,
+    pub symbol: Option<Symbol>,
+    pub symbol_count: usize,
+}
+
+/// Parses one picked library file for the import dialog preview. Reads
+/// nothing into the local library and locks no registry state.
+#[tauri::command]
+pub async fn kicad_preview_import_file(path: String) -> ProjectResult<PreviewFile> {
+    blocking(move || {
+        let file = PathBuf::from(&path);
+        if !file.is_absolute() {
+            return Err(ProjectError::invalid_path());
+        }
+        let file = file
+            .canonicalize()
+            .map_err(|e| sexpr::error(&format!("Import file is unreadable: {e}")))?;
+        if !file.is_file() {
+            return Err(sexpr::error("Import path is not a file."));
+        }
+        let extension = file.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if extension != "kicad_mod" && extension != "kicad_sym" {
+            return Err(sexpr::error(
+                "Only .kicad_mod and .kicad_sym files can be imported.",
+            ));
+        }
+        let raw = read(&file)?;
+        if extension == "kicad_mod" {
+            return Ok(PreviewFile {
+                footprint: Some(parser::footprint(&raw, "preview")?),
+                symbol: None,
+                symbol_count: 0,
+            });
+        }
+        let names = import::symbol_names_within_limit(&raw)?;
+        let symbol = match names.first() {
+            Some(name) => Some(parser::symbol(&raw, name, "preview")?),
+            None => None,
+        };
+        Ok(PreviewFile {
+            footprint: None,
+            symbol,
+            symbol_count: names.len(),
+        })
     })
     .await
 }
@@ -455,5 +530,18 @@ mod tests {
             strip_verbatim_prefix(r"/usr/share/kicad"),
             r"/usr/share/kicad"
         );
+    }
+
+    #[test]
+    fn save_definition_resolves_added_date() {
+        let now = Some(1_700_000_000_000u64);
+        // First save: no library entry and no incoming date, so now is stamped.
+        assert_eq!(resolve_created_at(None, None, now), now);
+        // Re-save: the library's original date beats both incoming and now.
+        assert_eq!(resolve_created_at(Some(5), Some(9), now), Some(5));
+        // New id carrying a date (e.g. interned from a project file): keep it.
+        assert_eq!(resolve_created_at(None, Some(7), now), Some(7));
+        // Unavailable clock leaves the date unset rather than failing the save.
+        assert_eq!(resolve_created_at(None, None, None), None);
     }
 }

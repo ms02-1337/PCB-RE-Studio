@@ -176,6 +176,30 @@ describe("NetsPanel", () => {
     expect(screen.getByRole("button", { name: /CLK_OUT/i })).toBeDefined();
   });
 
+  it("explains refused renames and restores the field, then accepts valid ones", () => {
+    render(() => <NetsPanel store={store} onNavigate={onNavigate} />);
+    const input = screen.getByLabelText("Rename GND") as HTMLInputElement;
+    // Duplicate (case-insensitive): refused loudly, document untouched.
+    fireEvent.change(input, { target: { value: "vcc_3v3" } });
+    expect(store.visual.activePcb()?.nets?.map((n) => n.name)).toEqual([
+      "GND",
+      "VCC_3V3",
+    ]);
+    expect(screen.getByRole("alert").textContent).toContain(
+      'A net named "vcc_3v3" already exists.',
+    );
+    expect(input.value).toBe("GND");
+    // Empty: also refused, with its own reason.
+    fireEvent.change(input, { target: { value: "   " } });
+    expect(screen.getByRole("alert").textContent).toContain(
+      "A net name cannot be empty.",
+    );
+    // A valid rename clears the error and lands.
+    fireEvent.change(input, { target: { value: "AGND" } });
+    expect(store.visual.activePcb()?.nets?.[0].name).toBe("AGND");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it("filters nets using the search input", () => {
     render(() => <NetsPanel store={store} onNavigate={onNavigate} />);
 

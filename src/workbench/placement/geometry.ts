@@ -68,6 +68,50 @@ export function center(shape: Shape): Point {
   return { x: box.x + box.w / 2, y: box.y + box.h / 2 };
 }
 
+export type ShapeKind = "rect" | "ellipse" | "polygon";
+
+/** Parametric shape family: rect (Rect/Square tools) and ellipse
+ * (Ellipse/Circle tools) have independent w/h extents a size match can copy;
+ * polygon outlines do not, so they never join size matching. */
+export function shapeKind(shape: Shape): ShapeKind {
+  if ("rect" in shape) return "rect";
+  if ("ellipse" in shape) return "ellipse";
+  return "polygon";
+}
+
+/** Which extents a size match copies from the reference to every target. */
+export type SizeMatchMode = "both" | "width" | "height";
+
+/** Resize one rect/ellipse about its OWN center so it keeps its position
+ * while taking the reference extents (width/height; ellipses store the
+ * half-extents rx/ry). Polygons return null: their outline is not
+ * parametric and must stay untouched. */
+export function matchShapeSize(
+  shape: Shape,
+  width: number,
+  height: number,
+  mode: SizeMatchMode,
+): Shape | null {
+  if ("rect" in shape) {
+    const w = mode === "height" ? shape.rect.w : width;
+    const h = mode === "width" ? shape.rect.h : height;
+    return {
+      rect: {
+        x: shape.rect.x + (shape.rect.w - w) / 2,
+        y: shape.rect.y + (shape.rect.h - h) / 2,
+        w,
+        h,
+      },
+    };
+  }
+  if ("ellipse" in shape) {
+    const rx = mode === "height" ? shape.ellipse.rx : width / 2;
+    const ry = mode === "width" ? shape.ellipse.ry : height / 2;
+    return { ellipse: { cx: shape.ellipse.cx, cy: shape.ellipse.cy, rx, ry } };
+  }
+  return null;
+}
+
 export function moveShape(shape: Shape, dx: number, dy: number): Shape {
   if ("rect" in shape) {
     return { rect: { ...shape.rect, x: shape.rect.x + dx, y: shape.rect.y + dy } };
@@ -311,6 +355,40 @@ export function resizeEllipse(
 
 export function movePolygonVertex(points: Point[], index: number, point: Point): Point[] {
   return points.map((existing, i) => (i === index ? { ...point } : existing));
+}
+
+// ---------------------------------------------------------------------------
+// Multi-selection alignment. "Vertical" modes (left/center/right) line shapes
+// up on a shared X (their left edge, horizontal center, or right edge lands on
+// the target); "Horizontal" modes (top/middle/bottom) share Y. All pure bbox
+// math so rect, ellipse and polygon markings behave identically.
+// ---------------------------------------------------------------------------
+
+export type AlignMode = "left" | "hcenter" | "right" | "top" | "vcenter" | "bottom";
+
+/** Axis a mode aligns on: X for the vertical trio, Y for the horizontal one. */
+export function alignAxis(mode: AlignMode): "x" | "y" {
+  return mode === "left" || mode === "hcenter" || mode === "right" ? "x" : "y";
+}
+
+/** The reference shape's bbox edge/center a mode aligns to (target value). */
+export function alignReference(shape: Shape, mode: AlignMode): number {
+  const box = bbox(shape);
+  return alignAxis(mode) === "x"
+    ? mode === "left" ? box.x : mode === "right" ? box.x + box.w : box.x + box.w / 2
+    : mode === "top" ? box.y : mode === "bottom" ? box.y + box.h : box.y + box.h / 2;
+}
+
+/** Signed translation that moves `shape` so its mode-picked bbox edge/center
+ * lands exactly on `target` (the other axis stays put). */
+export function alignOffset(shape: Shape, target: number, mode: AlignMode): { dx: number; dy: number } {
+  const box = bbox(shape);
+  if (alignAxis(mode) === "x") {
+    const edge = mode === "left" ? box.x : mode === "right" ? box.x + box.w : box.x + box.w / 2;
+    return { dx: target - edge, dy: 0 };
+  }
+  const edge = mode === "top" ? box.y : mode === "bottom" ? box.y + box.h : box.y + box.h / 2;
+  return { dx: 0, dy: target - edge };
 }
 
 /** A commit-safe polygon has >= 3 points with no duplicates. */

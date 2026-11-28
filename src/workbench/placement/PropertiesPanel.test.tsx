@@ -26,6 +26,7 @@ vi.mock("../../bridge/project", () => ({
   projectClose: vi.fn(async () => null),
   projectExportCopy: vi.fn(),
   projectExportHtml: vi.fn(),
+  projectRevealPath: vi.fn(),
   projectDelete: vi.fn(),
   assetImport: mocks.assetImport,
   assetImportClipboardImage: mocks.assetImportClipboardImage,
@@ -336,6 +337,54 @@ it("flags duplicate refdes inline", async () => {
   expect(screen.getByText(/already used/i)).toBeTruthy();
 });
 
+it("does not flag a refdes shared only across different tabs", async () => {
+  const doc = seededDoc();
+  doc.components.push(
+    {
+      id: "c1",
+      boardId: "b1",
+      refdes: "U1",
+      typeId: "ic",
+      shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
+      status: "identified",
+      locked: false,
+      coordinateSpace: "scene",
+      mappingTabId: "t1",
+    },
+    {
+      id: "c2",
+      boardId: "b1",
+      refdes: "U1",
+      typeId: "ic",
+      shape: { rect: { x: 40, y: 0, w: 10, h: 10 } },
+      status: "identified",
+      locked: false,
+      coordinateSpace: "scene",
+      mappingTabId: "t2",
+    },
+  );
+  const store = await makeStore(doc, "c2");
+  panel(store);
+  // One part photographed on two tabs: no duplicate warning, no save block.
+  expect(screen.queryByText(/already used/i)).toBeNull();
+});
+
+it("flags a blank component ID inline", async () => {
+  const doc = seededDoc();
+  doc.components.push({
+    id: "c1",
+    boardId: "b1",
+    refdes: "",
+    typeId: "ic",
+    shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
+    status: "identified",
+    locked: false,
+  });
+  const store = await makeStore(doc, "c1");
+  panel(store);
+  expect(screen.getByText(/has no component ID/i)).toBeTruthy();
+});
+
 it("typing keeps the same form and input DOM nodes (no per-keystroke rebuild)", async () => {
   const doc = seededDoc();
   doc.components.push({
@@ -600,8 +649,11 @@ it("falls back to pasting the copied element when the OS clipboard has no image"
   );
   expect(store.copyComponent("c1")).toBe(true);
   expect(fireEvent.keyDown(document.body, { key: "v", ctrlKey: true })).toBe(false);
-  await waitFor(() => expect(store.doc()!.components).toHaveLength(2));
-  const copy = store.doc()!.components[1];
+  // The fallback arms the pending paste ghost; nothing commits until placed.
+  await waitFor(() => expect(store.pendingPlacement()).not.toBeNull());
+  expect(store.doc()!.components).toHaveLength(1);
+  const pasted = store.commitComponentPlacement({ x: 5, y: 5 });
+  const copy = store.doc()!.components.find((component) => component.id === pasted)!;
   expect(copy.refdes).toBe("U2");
   expect(copy.locked).toBe(false);
   expect(store.selectedId()).toBe(copy.id);
@@ -619,8 +671,9 @@ it("element-pastes with a locked selection once the OS clipboard has no image", 
   expect(store.copyComponent("c1")).toBe(true);
   store.updateComponent("c1", { locked: true });
   fireEvent.keyDown(document.body, { key: "v", ctrlKey: true });
-  await waitFor(() => expect(store.doc()!.components).toHaveLength(2));
-  expect(store.doc()!.components[1].locked).toBe(false);
+  await waitFor(() => expect(store.pendingPlacement()).not.toBeNull());
+  const pasted = store.commitComponentPlacement({ x: 5, y: 5 });
+  expect(store.doc()!.components.find((component) => component.id === pasted)!.locked).toBe(false);
 });
 
 it("reports unknown clipboard failures without element paste fallback", async () => {

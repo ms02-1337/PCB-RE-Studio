@@ -3,6 +3,7 @@ pub mod commands;
 mod counts;
 pub mod import;
 pub mod parser;
+pub mod search;
 pub mod sexpr;
 pub mod types;
 use crate::project::error::{ProjectError, ProjectResult};
@@ -401,12 +402,22 @@ pub fn validate_pcb(pcb: &crate::project::schema::VisualPcb, errors: &mut Vec<St
         if let Err(e) = validate_definition(&c.definition) {
             errors.push(e.to_string());
         }
+        // Mirrors TS terminalNumbers: NPTH mounts AND unplated drilled pads
+        // (mounting holes without plating) carry no electrical terminal.
         let pads: std::collections::HashSet<_> = c
             .definition
             .footprint
             .pads
             .iter()
-            .filter(|p| !p.number.is_empty() && p.pad_type.as_deref() != Some("np_thru_hole"))
+            .filter(|p| {
+                !p.number.is_empty()
+                    && p.pad_type.as_deref() != Some("np_thru_hole")
+                    && (p.plated
+                        || !p
+                            .drill
+                            .as_ref()
+                            .is_some_and(|d| d.width > 0. || d.height > 0.))
+            })
             .map(|p| p.number.as_str())
             .collect();
         let mut terminals = std::collections::HashSet::new();

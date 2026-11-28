@@ -131,8 +131,10 @@ fn version(root: &Expr) -> ProjectResult<()> {
 pub fn footprint(raw: &str, source: &str) -> ProjectResult<Footprint> {
     let root = sexpr::parse(raw)?;
     version(&root)?;
-    if root.tag() != "footprint" {
-        return Err(sexpr::error("Expected modern .kicad_mod footprint."));
+    // KiCad 5-era libraries root at (module ...); the grammar for pads and
+    // graphics is otherwise identical, so both roots parse identically.
+    if !matches!(root.tag(), "footprint" | "module") {
+        return Err(sexpr::error("Expected a .kicad_mod footprint."));
     }
     checked_numbers(&root)?;
     let mut pads = vec![];
@@ -263,6 +265,29 @@ pub fn symbol(raw: &str, name: &str, source: &str) -> ProjectResult<Symbol> {
         Ok(result)
     }
     let chain = inherit(name, &entries, &mut stack)?;
+    fn pin(g: &Expr) -> Pin {
+        let at = g.child("at");
+        Pin {
+            number: g.child("number").map_or("", |n| n.val(1)).into(),
+            name: g.child("name").map_or("", |n| n.val(1)).into(),
+            x: at.map_or(0., |a| a.num(1)),
+            y: at.map_or(0., |a| a.num(2)),
+            rotation: at.map_or(0., |a| a.num(3)),
+            length: g.child("length").map_or(2.54, |l| l.num(1)),
+            electrical_type: g.val(1).into(),
+            hidden: g.list().iter().any(|a| a.atom() == "hide")
+                || g.child("hide").is_some_and(|h| h.val(1) != "no"),
+        }
+    }
+    fn gather<'a>(items: impl Iterator<Item = &'a Expr>, group: &mut SymbolUnit) {
+        for g in items {
+            if g.tag() == "pin" {
+                group.pins.push(pin(g));
+            } else if let Some(graphic) = graphic(g) {
+                group.graphics.push(graphic);
+            }
+        }
+    }
     let mut reference = "U".to_string();
     let mut groups: HashMap<(u32, u32), SymbolUnit> = HashMap::new();
     for item in &chain {
@@ -270,35 +295,29 @@ pub fn symbol(raw: &str, name: &str, source: &str) -> ProjectResult<Symbol> {
             if c.tag() == "property" && c.val(1) == "Reference" {
                 reference = c.val(2).into();
             }
-            if c.tag() != "symbol" {
-                continue;
-            }
-            let parts: Vec<_> = c.val(1).rsplitn(3, '_').collect();
-            let unit = parts.get(1).and_then(|n| n.parse().ok()).unwrap_or(1);
-            let style = parts.first().and_then(|n| n.parse().ok()).unwrap_or(1);
-            let group = groups.entry((unit, style)).or_insert(SymbolUnit {
-                unit,
-                body_style: style,
-                pins: vec![],
-                graphics: vec![],
-            });
-            for g in c.list().iter().skip(2) {
-                if g.tag() == "pin" {
-                    let at = g.child("at");
-                    group.pins.push(Pin {
-                        number: g.child("number").map_or("", |n| n.val(1)).into(),
-                        name: g.child("name").map_or("", |n| n.val(1)).into(),
-                        x: at.map_or(0., |a| a.num(1)),
-                        y: at.map_or(0., |a| a.num(2)),
-                        rotation: at.map_or(0., |a| a.num(3)),
-                        length: g.child("length").map_or(2.54, |l| l.num(1)),
-                        electrical_type: g.val(1).into(),
-                        hidden: g.list().iter().any(|a| a.atom() == "hide")
-                            || g.child("hide").is_some_and(|h| h.val(1) != "no"),
-                    });
-                } else if let Some(graphic) = graphic(g) {
-                    group.graphics.push(graphic);
-                }
+            if c.tag() == "symbol" {
+                let parts: Vec<_> = c.val(1).rsplitn(3, '_').collect();
+                let unit = parts.get(1).and_then(|n| n.parse().ok()).unwrap_or(1);
+                let style = parts.first().and_then(|n| n.parse().ok()).unwrap_or(1);
+                let group = groups.entry((unit, style)).or_insert(SymbolUnit {
+                    unit,
+                    body_style: style,
+                    pins: vec![],
+                    graphics: vec![],
+                });
+                gather(c.list().iter().skip(2), group);
+            } else if c.tag() == "pin" || graphic(c).is_some() {
+                // SamacSys-style generators place pins and graphics directly
+                // on the parent symbol with no unit sub-symbols; route them
+                // to the (0,0) group so they apply to every unit and style
+                // instead of being silently dropped.
+                let group = groups.entry((0, 0)).or_insert(SymbolUnit {
+                    unit: 0,
+                    body_style: 0,
+                    pins: vec![],
+                    graphics: vec![],
+                });
+                gather(std::iter::once(c), group);
             }
         }
     }
@@ -376,6 +395,29 @@ mod tests {
         let s=symbol(r#"(kicad_symbol_lib (symbol "base" (property "Reference" "U") (symbol "base_1_1" (pin input line (at 0 0 0) (length 2) (name "A") (number "1"))) (symbol "base_2_1" (pin output line (at 5 0 180) (number "2")))) (symbol "child" (extends "base")))"#,"child","test").unwrap();
         assert_eq!(s.units.len(), 2);
         assert_eq!(s.units[1].pins[0].number, "2");
+    }
+    #[test]
+    fn legacy_module_footprint_parses() {
+        let f = footprint(
+            r#"(module "SOP65P640X110-14N" (layer F.Cu) (attr smd)
+            (pad 1 smd rect (at -2.938 -1.95 90) (size 0.45 1.475) (layers F.Cu F.Paste F.Mask)))"#,
+            "test",
+        )
+        .unwrap();
+        assert_eq!(f.name, "SOP65P640X110-14N");
+        assert_eq!(f.pads.len(), 1);
+        assert_eq!(f.pads[0].number, "1");
+        assert_eq!(f.pads[0].rotation, 90.);
+    }
+    #[test]
+    fn parent_level_pins_form_common_unit() {
+        let s=symbol(r#"(kicad_symbol_lib (symbol "74HC08PW" (property "Reference" "IC") (rectangle (start 5.08 2.54) (end 20.32 -17.78)) (pin passive line (at 0 0 0) (length 5.08) (name "1A") (number "1")) (pin passive line (at 25.4 0 180) (length 5.08) (name "VCC") (number "14"))))"#,"74HC08PW","test").unwrap();
+        assert_eq!(s.reference, "IC");
+        assert_eq!(s.units.len(), 1);
+        assert_eq!(s.units[0].unit, 1);
+        assert_eq!(s.units[0].pins.len(), 2);
+        assert_eq!(s.units[0].pins[1].number, "14");
+        assert_eq!(s.units[0].graphics.len(), 1);
     }
     #[test]
     fn rejects_cycle_and_deep() {

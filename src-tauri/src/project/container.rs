@@ -24,6 +24,38 @@ pub enum BlobSource {
     StagedFile(PathBuf),
     /// An entry inside the currently open project's container.
     ZipEntry(PathBuf),
+    /// Immutable chunks in a SQLite working project.
+    Database(PathBuf),
+}
+
+/// Runs a streaming consumer while its ZIP archive / SQLite connection lives.
+pub fn with_blob_reader<T>(
+    hash: &str,
+    source: &BlobSource,
+    consume: impl FnOnce(&mut dyn Read) -> ProjectResult<T>,
+) -> ProjectResult<T> {
+    match source {
+        BlobSource::StagedFile(path) => {
+            consume(&mut File::open(path).map_err(|_| ProjectError::missing_blob(hash))?)
+        }
+        BlobSource::Database(path) => consume(&mut super::database::AssetReader::open(path, hash)?),
+        BlobSource::ZipEntry(path) => {
+            let mut archive = zip::ZipArchive::new(File::open(path)?)
+                .map_err(|error| ProjectError::corrupt_container(error.to_string()))?;
+            let mut entry = archive
+                .by_name(&format!("{BLOB_DIR}/{hash}"))
+                .map_err(|_| ProjectError::missing_blob(hash))?;
+            consume(&mut entry)
+        }
+    }
+}
+
+pub fn source_for(path: &Path) -> BlobSource {
+    if super::database::has_header(path) {
+        BlobSource::Database(path.to_path_buf())
+    } else {
+        BlobSource::ZipEntry(path.to_path_buf())
+    }
 }
 
 /// Writes `project.json` plus every blob to `target` atomically: the archive is
@@ -93,10 +125,19 @@ fn write_container_file(
     for (hash, source) in blobs {
         let name = format!("{BLOB_DIR}/{hash}");
         match source {
+            BlobSource::Database(_) => {
+                writer
+                    .start_file(name.as_str(), blob_options.large_file(true))
+                    .map_err(zip_write_error)?;
+                with_blob_reader(hash, source, |reader| {
+                    io::copy(reader, &mut writer)?;
+                    Ok(())
+                })?;
+            }
             BlobSource::StagedFile(path) => {
                 let mut file = File::open(path).map_err(|_| ProjectError::missing_blob(hash))?;
                 writer
-                    .start_file(name.as_str(), blob_options)
+                    .start_file(name.as_str(), blob_options.large_file(true))
                     .map_err(zip_write_error)?;
                 io::copy(&mut file, &mut writer).map_err(|error| {
                     ProjectError::save_failed(format!("could not write blob {hash}: {error}"))
@@ -124,7 +165,7 @@ fn zip_write_error(error: zip::result::ZipError) -> ProjectError {
 
 /// Generates `<target name>.<8 lowercase hex>.tmp` next to the target,
 /// avoiding collisions with existing files.
-fn unique_temp_path(target: &Path, directory: &Path) -> PathBuf {
+pub(super) fn unique_temp_path(target: &Path, directory: &Path) -> PathBuf {
     for _ in 0..64 {
         let mut hasher = Sha256::new();
         hasher.update(
@@ -414,6 +455,7 @@ mod tests {
             board_id: "board-1".to_string(),
             refdes: "U1".to_string(),
             type_id: "ic".to_string(),
+            type_description: None,
             shape: crate::project::schema::Shape::Rect {
                 x: 0.0,
                 y: 0.0,

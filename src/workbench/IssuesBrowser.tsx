@@ -8,7 +8,9 @@ import {
 } from "solid-js";
 import type { PlacementStore } from "./placement/store";
 import {
-  collectPcbIssues,
+  collectAssetIssues,
+  collectMappingIssues,
+  createPcbIssueCollector,
   issueCategories,
   type IssueReveal,
   type ProjectIssue,
@@ -24,8 +26,22 @@ export function IssuesBrowser(props: {
   const [severity, setSeverity] = createSignal("");
   const [expanded, setExpanded] = createSignal<string[]>([]);
   const [notice, setNotice] = createSignal("");
+  // Dangling-asset rows, populated by the probe scan below (empty until the
+  // dialog has been opened at least once).
+  const [assetIssues, setAssetIssues] = createSignal<ProjectIssue[]>([]);
   const pcbs = () => props.store.visual.editor()?.pcbs ?? [];
-  const issues = createMemo(() => pcbs().flatMap(collectPcbIssues));
+  // Visual PCB issues plus Board Mapping doc issues (duplicate refdes - the
+  // same set that blocks saving). Mapping issues stay hidden while a specific
+  // PCB filter is selected: they belong to no PCB.
+  const mappingIssues = createMemo(() =>
+    props.store.doc() ? collectMappingIssues(props.store.doc()!) : [],
+  );
+  const collectPcbs = createPcbIssueCollector();
+  const issues = createMemo(() => [
+    ...(props.store.electrical?.enabled ? pcbs().flatMap(p=>props.store.electrical.diagnostics()[p.id]?.data.issues??[]) : collectPcbs(pcbs())),
+    ...mappingIssues(),
+    ...assetIssues(),
+  ]);
   const filtered = createMemo(() =>
     issues().filter(
       (i) =>
@@ -42,14 +58,38 @@ export function IssuesBrowser(props: {
     setSeverity("");
     setExpanded([]);
     setNotice("");
+    setAssetIssues([]);
+  });
+  // The dangling-asset probe runs each time the dialog opens: the dialog is
+  // modal, so the committed doc cannot change while results are on screen.
+  // Stores without probeAssets (unit-test harnesses) simply skip the scan.
+  let assetScan = 0;
+  createEffect(() => {
+    if (!open()) return;
+    const session = props.store.projectSession();
+    const probe = props.store.probeAssets;
+    if (!probe) return;
+    const token = ++assetScan;
+    void probe()
+      .then((usages) => {
+        if (token !== assetScan || session !== props.store.projectSession()) return;
+        const doc = props.store.doc();
+        if (!doc) return;
+        setAssetIssues(collectAssetIssues(doc, usages));
+      })
+      .catch(() => undefined);
   });
   const close = () => {
     setOpen(false);
     button?.focus();
   };
   const reveal = (issue: ProjectIssue) => {
+    if (props.store.electrical?.enabled && issue.target && props.store.electrical.diagnostics()[issue.pcbId]?.revision !== props.store.electrical.version()) {
+      setNotice("Updating electrical checks. Try again when the checks finish.");
+      return;
+    }
     const current = issues().find((i) => i.id === issue.id);
-    if (!current?.target) {
+    if (!current?.target && !current?.mapping) {
       setNotice(
         "This issue no longer has a canvas location. The list has been refreshed.",
       );
@@ -186,8 +226,9 @@ export function IssuesBrowser(props: {
                                 <strong>{i.pcbName}</strong>
                                 <p>{i.message}</p>
                               </div>
-                              <Show when={i.target}>
+                              <Show when={i.target || i.mapping}>
                                 <button
+                                  disabled={Boolean(props.store.electrical?.enabled && i.target && props.store.electrical.diagnostics()[i.pcbId]?.revision !== props.store.electrical.version())}
                                   onClick={() => reveal(i)}
                                   aria-label={`Show on canvas: ${i.message}`}
                                 >
@@ -219,6 +260,7 @@ export function IssuesBrowser(props: {
       <button
         ref={button}
         class="issues-button"
+        classList={{ "issues-button--found": issues().length > 0 }}
         disabled={!props.store.doc()}
         aria-haspopup="dialog"
         onClick={() => {
@@ -227,6 +269,7 @@ export function IssuesBrowser(props: {
         }}
       >
         Issues ({issues().length})
+        <Show when={props.store.electrical?.enabled && pcbs().some(p=>props.store.electrical.diagnostics()[p.id]?.revision!==props.store.electrical.version())}> · Updating</Show>
       </button>
       <Show when={open()}>
         <Dialog />

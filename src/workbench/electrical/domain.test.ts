@@ -1,4 +1,4 @@
-﻿import { describe, it, expect } from "vitest";
+import { describe, it, expect } from "vitest";
 import { padCopperContains, padContours } from "./padGeometry";
 import {
   drawFootprint,
@@ -7,6 +7,8 @@ import {
   footprintBounds,
   componentProximities,
   componentWorldBounds,
+  localPoint,
+  padPoint,
   replacementBoards,
   ensureSchematic,
   terminalNumbers,
@@ -58,6 +60,25 @@ describe("electrical components", () => {
     expect(padCopperContains(pad, { x: 1.9, y: 0.9 })).toBe(false);
     expect(padCopperContains(pad, { x: 1, y: 0.9 })).toBe(true);
     expect(padContours(pad)[0].length).toBeGreaterThan(30);
+  });
+  it("bases custom pads without an anchor on the pad rect, like KiCad", () => {
+    const custom: KPad = {
+      ...pad,
+      shape: "custom",
+      width: 2,
+      height: 2,
+    };
+    // The implicit anchor is the rect base: copper covers (-1,-1)..(1,1) —
+    // not a zero-radius circle, which would erase the base copper entirely.
+    expect(padCopperContains(custom, { x: 0.9, y: 0.9 })).toBe(true);
+    expect(padCopperContains(custom, { x: 1.1, y: 0 })).toBe(false);
+    // An explicit circle anchor keeps KiCad's other behavior.
+    const circled = {
+      ...custom,
+      anchor: "circle" as const,
+    };
+    expect(padCopperContains(circled, { x: 0.9, y: 0.9 })).toBe(false);
+    expect(padCopperContains(circled, { x: 0.7, y: 0 })).toBe(true);
   });
   it("excludes slotted holes from copper and excludes NPTH terminals", () => {
     const hole = {
@@ -117,6 +138,64 @@ describe("electrical components", () => {
     mergeNets(p, ["a", "b"], "a");
     expect(c.terminals[0].netId).toBe("a");
   });
+  it("mirrors flipped components across pads, hit tests and bounds", () => {
+    const p = board(),
+      c = createInstance(p, definition, { x: 0, y: 0 }, "front");
+    c.flip = true;
+    // Pad 2 sits at local (10,0); flip mirrors local X before rotation, so
+    // with none it lands at (-10,0) — the back-side view of the footprint.
+    expect(padPoint(c, { x: 10, y: 0 }, 1)).toEqual({ x: -10, y: 0 });
+    // The world-space hit test inverts the same term: the mirrored pad
+    // position maps back onto the pad's true local coordinates.
+    expect(localPoint(c, { x: -10, y: 0 }, 1)).toEqual({ x: 10, y: 0 });
+    // Extent boxes mirror with the geometry: the flipped AABB is exactly
+    // the unflipped one reflected across the component origin.
+    const flat = createInstance(p, definition, { x: 0, y: 0 }, "front");
+    const u = componentWorldBounds(flat, 1)!;
+    const b = componentWorldBounds(c, 1)!;
+    expect(b.minX).toBeCloseTo(-u.maxX, 9);
+    expect(b.maxX).toBeCloseTo(-u.minX, 9);
+    // Rotation applies after the mirror: local (10,0) at 90° lands at
+    // (0,-10), not (0,10) — the order flip-then-rotate is what KiCad uses.
+    c.rotation = 90;
+    const q = padPoint(c, { x: 10, y: 0 }, 1);
+    expect(q.x).toBeCloseTo(0, 9);
+    expect(q.y).toBeCloseTo(-10, 9);
+  });
+  it("connects copper at the mirrored pad position of a flipped component", () => {
+    const p = board(),
+      c = createInstance(p, definition, { x: 0, y: 0 }, "front");
+    c.flip = true;
+    p.components = [c];
+    p.traces = [
+      {
+        id: "mirror",
+        layerId: "front",
+        points: [
+          { x: -12, y: 0 },
+          { x: -8, y: 0 },
+        ],
+        width: 0.3,
+      },
+      {
+        id: "ghost",
+        layerId: "front",
+        points: [
+          { x: 8, y: 0 },
+          { x: 12, y: 0 },
+        ],
+        width: 0.3,
+      },
+    ];
+    // Pad 2 (local x=10) sits at world x=-10 when flipped: copper there
+    // joins its net; the un-mirrored spot touches nothing.
+    expect(connected(p, ["mirror"]).some((e) => "padTerminal" in e)).toBe(
+      true,
+    );
+    expect(connected(p, ["ghost"]).some((e) => "padTerminal" in e)).toBe(
+      false,
+    );
+  });
   it("creates all schematic units exactly once", () => {
     const p = board(),
       d = structuredClone(definition);
@@ -165,6 +244,36 @@ it("excludes a small conductor entirely inside a plated drill opening", () => {
   expect(connected(p, ["inside-hole"]).some((c) => "padTerminal" in c)).toBe(
     false,
   );
+});
+it("prunes mid-wire connections anchors whose terminal disappears on replacement", () => {
+  const p = board();
+  p.components = [createInstance(p, definition, { x: 0, y: 0 }, "front")];
+  const c = p.components[0];
+  p.schematic = {
+    units: [{ id: "u1", componentId: c.id, unit: 1, x: 0, y: 0, rotation: 0 }],
+    wires: [
+      {
+        id: "w1",
+        points: [
+          { x: 0, y: 0 },
+          { x: 10, y: 0 },
+        ],
+        connections: [
+          { componentId: c.id, terminal: "1" },
+          { componentId: c.id, terminal: "2" },
+        ],
+      },
+    ],
+    labels: [],
+  };
+  const smaller = structuredClone(definition);
+  smaller.footprint.pads = [definition.footprint.pads[0]]; // terminal "2" gone
+  const { boards } = replacementBoards([p], [c.id], smaller);
+  const wire = boards[0].schematic!.wires.find((w) => w.id === "w1");
+  // The wire survives; only the anchor to the vanished terminal is filtered —
+  // native save rejects dangling anchors of every kind, connections included.
+  expect(wire).toBeDefined();
+  expect(wire!.connections).toEqual([{ componentId: c.id, terminal: "1" }]);
 });
 it("prepares replacements across PCBs without mutating originals or dropping matching net assignments", () => {
   const a = board(),
@@ -220,6 +329,34 @@ it("preserves inherited footprint opacity for every pad and restores the context
   expect(ctx.globalAlpha).toBe(0.5);
 });
 
+it.each(["front", "back"])("shows only drilled plated pads opposite the assigned %s side", assigned => {
+  const comp = createInstance(board(), definition, {x:0,y:0}, assigned);
+  comp.definition.footprint.graphics = [{kind:"line",points:[{x:0,y:0},{x:5,y:5}],width:.1,fill:false}];
+  comp.definition.footprint.pads = [
+    {...pad,number:"1",plated:true,drill:{width:.5,height:.5,x:0,y:0}},
+    {...pad,number:"2",plated:false},
+    {...pad,number:"3",plated:false,drill:{width:.5,height:.5,x:0,y:0}},
+  ];
+  const draw = (layer:string) => {
+    const fills:string[]=[],texts:string[]=[],lines:unknown[]=[];
+    const state:Record<string,unknown>={globalAlpha:1};
+    state.fill=()=>fills.push(state.fillStyle as string);
+    state.fillText=(text:string)=>texts.push(text);
+    state.stroke=()=>lines.push(state.strokeStyle);
+    const ctx=new Proxy(state,{get:(target,key)=>target[key as string]??(()=>{})}) as unknown as CanvasRenderingContext2D;
+    drawFootprint(ctx,comp,1,"yellow",undefined,false,number=>number,true,false,layer);
+    return {fills,texts,lines};
+  };
+  const opposite=draw(assigned==="front"?"back":"front");
+  expect(opposite.fills).toEqual(["1"]);
+  expect(opposite.texts).toEqual([]);
+  expect(opposite.lines).toEqual([]);
+  const ownSide=draw(assigned);
+  expect(ownSide.fills).toEqual(["1","2","3"]);
+  expect(ownSide.texts).toContain(comp.reference);
+  expect(ownSide.lines.length).toBeGreaterThan(0);
+});
+
 it("colors pads with their assigned net color while unassigned pads keep default color", () => {
   const padFills: string[] = [];
   const state: Record<string, unknown> = { fillStyle: "yellow" };
@@ -230,6 +367,23 @@ it("colors pads with their assigned net color while unassigned pads keep default
   const comp = createInstance(board(), definition, { x: 0, y: 0 }, "front");
   drawFootprint(ctx, comp, 1, "#ffcd11", undefined, false, (pad) => pad === "1" ? "#00e5ff" : undefined);
   expect(padFills).toEqual(["#00e5ff", "#ffcd11"]);
+});
+
+it("styles unassigned pads black with a thin white border when unassignedPadStyle is set", () => {
+  const padFills: string[] = [];
+  const whiteBorders: number[] = [];
+  const state: Record<string, unknown> = { fillStyle: "yellow", strokeStyle: "grey", lineWidth: 0 };
+  state.save = () => {};
+  state.restore = () => {};
+  state.fill = () => padFills.push(state.fillStyle as string);
+  state.stroke = () => {
+    if (state.strokeStyle === "#ffffff") whiteBorders.push(state.lineWidth as number);
+  };
+  const ctx = new Proxy(state, { get: (target, key) => target[key as string] ?? (() => {}) }) as unknown as CanvasRenderingContext2D;
+  const comp = createInstance(board(), definition, { x: 0, y: 0 }, "front");
+  drawFootprint(ctx, comp, 1, "#ffcd11", undefined, false, undefined, true, true);
+  expect(padFills).toEqual(["#000000", "#000000"]);
+  expect(whiteBorders).toEqual([1.5, 1.5]);
 });
 
 function fakeCtx() {
@@ -244,15 +398,18 @@ function fakeCtx() {
   return { ctx, texts };
 }
 
-it("computes footprint bounds from graphics and pad extents, ignoring KiCad placeholders", () => {
+it("computes footprint bounds from graphics and pad extents, ignoring all text annotations", () => {
   const d = structuredClone(definition);
   d.footprint.graphics = [
     { kind: "line", points: [{ x: 12, y: 0 }, { x: 12, y: 3 }], width: 0.15, fill: false },
     { kind: "text", points: [{ x: 100, y: 100 }], width: 0.15, fill: false, text: "${REFERENCE}" },
     { kind: "text", points: [{ x: -5, y: 0 }], width: 0.15, fill: false, text: "220nF" },
+    { kind: "text", points: [{ x: 6.315, y: 4.012 }], width: 0.15, fill: false, text: "SOP65P775X265-14N" },
   ];
   const b = footprintBounds(d.footprint)!;
-  expect(b.minX).toBeCloseTo(-5);
+  // Reference/value anchors sit outside the courtyard by convention; the
+  // extents (and the dashed overlap box built on them) track body and pads.
+  expect(b.minX).toBeCloseTo(-2.236);
   expect(b.maxX).toBeCloseTo(12.236);
   expect(b.minY).toBeCloseTo(-2.236);
   expect(b.maxY).toBeCloseTo(3);
@@ -268,6 +425,31 @@ it("never paints KiCad field placeholder text but keeps real annotations", () =>
     { kind: "text", points: [{ x: 3, y: 4 }], width: 0.15, fill: false, text: "220nF" },
   ]);
   expect(texts).toEqual([{ text: "220nF", x: 3, y: 4 }]);
+});
+
+it("treats the fp_text reference stub REF** as a placeholder", () => {
+  const { ctx, texts } = fakeCtx();
+  drawGraphics(ctx, [
+    { kind: "text", points: [{ x: 1, y: 2 }], width: 0.15, fill: false, text: "REF**" },
+    { kind: "text", points: [{ x: 3, y: 4 }], width: 0.15, fill: false, text: "REF*" },
+    { kind: "text", points: [{ x: 5, y: 6 }], width: 0.15, fill: false, text: "REF" },
+  ]);
+  expect(texts.map((t) => t.text)).toEqual(["REF"]);
+});
+
+it("hides the reference and footprint text when labels are turned off", () => {
+  const d = structuredClone(definition);
+  d.footprint.graphics = [
+    { kind: "text", points: [{ x: 6.315, y: 4 }], width: 0.15, fill: false, text: "SOP65P775X265-14N" },
+  ];
+  const comp = createInstance(board(), d, { x: 0, y: 0 }, "front");
+  const hidden = fakeCtx();
+  drawFootprint(hidden.ctx, comp, 1, "yellow", undefined, false, undefined, false);
+  expect(hidden.texts).toEqual([]);
+  const shown = fakeCtx();
+  drawFootprint(shown.ctx, comp, 1, "yellow");
+  expect(shown.texts.map((t) => t.text)).toContain("U1");
+  expect(shown.texts.map((t) => t.text)).toContain("SOP65P775X265-14N");
 });
 
 it("draws the reference centered above the top edge of the footprint extents without pad numbers", () => {

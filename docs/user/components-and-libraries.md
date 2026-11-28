@@ -52,7 +52,7 @@ Finish with **Save** to store the component as a saved local definition, or **Pl
 Placing requires the PCB to be **calibrated**, so the footprint lands at true size. After clicking **Place**:
 
 1. The dialog closes and the canvas gets focus; a translucent footprint ghost follows the cursor.
-2. Press **R** to rotate it.
+2. Press **R** to rotate it, **F** to mirror it (for a part seen from the back side).
 3. Click to drop it, or press **Escape** to cancel.
 
 <!-- TODO(capture): the placement ghost following the cursor over a photograph, mid-placement. -->
@@ -67,8 +67,8 @@ Select a placed component to edit it in the Selection details panel:
 
 - **Reference**, **Value** and **Part name**.
 - **Footprint** and **Symbol** — with a **Change footprint / symbol** action that opens a replacement review (below).
-- **Layer** — front or back copper.
-- **Rotation** and **uniform scale**.
+- **Layer** — front or back copper. Switching sides mirrors the footprint automatically (a back-side part is seen through the board); the **Mirror** toggle flips it manually. Either change re-pins any trace endpoints anchored to the part's pads.
+- **Rotation**, **uniform scale** and **Mirror**.
 - **Terminals** — the pad table assigns each numbered terminal a **Net** or **NC**. Pad nets use the same filterable combobox as vias: typing filters the matching nets and **Enter** or **+** creates a new net with an unknown name. Confirming an assignment on an NC pin asks to clear the NC flag; marking a connected pin NC asks to detach the net.
 - **Board Mapping link** — optionally link the component to its marking in the Board Mapping tab.
 
@@ -76,7 +76,7 @@ Select a placed component to edit it in the Selection details panel:
 
 With the canvas focused and the Select tool active, **Ctrl/Cmd+C** copies the selected component and **Ctrl/Cmd+V** pastes a duplicate one undo step away:
 
-- The copy gets the next free reference (`U1` → `U2`) and sits offset by 12 px down-right; rotation, scale, layer, value and part name carry over.
+- The copy gets the next free reference (`U1` → `U2`) and sits offset by 12 px down-right; rotation, scale, mirroring, layer, value and part name carry over.
 - It is never locked, loses the Board Mapping link (one marking links one component), and its terminals start fresh — same pin numbers and NC pins as the definition, but **no nets**: a pasted part does not silently join the original's nets.
 
 <!-- TODO(capture): the component inspector with the terminal/pin table showing nets and NC checkboxes. -->

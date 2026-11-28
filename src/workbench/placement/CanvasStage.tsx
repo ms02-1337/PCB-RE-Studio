@@ -3,9 +3,11 @@
 // pointerController; the store is written once per gesture on pointer-up.
 // The picture is drawn inside the view ∘ board-transform context (crop →
 // rotate → flip → scale), while overlays are drawn in screen space via
-// imageToScreen.
+// imageToScreen. The view may turn or mirror the whole scene for viewing
+// (docs/decisions/0016-board-mapping-view-orientation.md); every pointer,
+// drawing and fit path goes through the view helpers, so they all follow.
 
-import { Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from "solid-js";
 import { ActionIcon } from "../ActionIcon";
 import type { Board, Component, Point, Shape } from "./projectDoc";
 import { UNASSIGNED_TYPE_ID } from "./projectDoc";
@@ -22,8 +24,19 @@ import {
   imageToScreenMatrix,
   visibleImageRect,
 } from "./boardTransform";
-import { WHEEL_ZOOM_FACTOR, scaleTo100, zoomAtPoint, type View } from "./view";
+import {
+  WHEEL_ZOOM_FACTOR,
+  boardToScreen,
+  scaleTo100,
+  screenDirectionToBoard,
+  screenToBoard,
+  viewMatrix,
+  zoomAtPoint,
+  type View,
+} from "./view";
 import { fitScene, hitSceneImage, labelFontSize } from "./sceneGeometry";
+import { UPRIGHT, VIEW_TURN_KEYS, isUpright, orientationMenuItems, sameOrientation } from "./viewOrientation";
+import { withOhms } from "./resistance";
 import { setHoverSummary } from "./hoverInfo";
 import { assetRead } from "../../bridge/project";
 
@@ -60,13 +73,20 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
   /** Live crop-drag rectangle in image px (UI state; the store is written
    * only on pointer-up via setCropDraft, then once more on Apply). */
   const [cropDragRect, setCropDragRect] = createSignal<{ x: number; y: number; w: number; h: number } | null>(null);
+  /** Cursor position (scene coords) while a paste ghost is pending: the
+   * ghost rides the mouse until a click commits or Escape cancels. */
+  const [ghostCursor, setGhostCursor] = createSignal<Point | null>(null);
 
+  /** Picture-drag draft in scene px: `start` is where the picture was
+   * grabbed, `origin`/`current` its scene position before and now, so the
+   * picture follows the pointer in any view orientation. */
   let imageDrag: { id: string; start: Point; origin: Point; current: Point } | null = null;
   const displayedBoard = (image: Board): Board => imageDrag?.id === image.id
     ? { ...image, sceneX: imageDrag.current.x, sceneY: imageDrag.current.y } : image;
   let draft: controller.Draft = controller.none;
   let cropDrag: { anchor: Point; current: Point } | null = null;
-  let previewShape: Shape | undefined;
+  /** Live drag previews (single draft or every group-move member). */
+  let previewShapes: Shape[] = [];
   let dirty = true;
   let raf = 0;
 
@@ -86,13 +106,29 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     imageDrag = null;
     cropDrag = null;
     draft = controller.none;
-    previewShape = undefined;
+    previewShapes = [];
     setCropDragRect(null);
     setReadout(null);
     setHoverId(null);
     setTooltip(null);
     setMenu(null);
     setHoverSummary(null);
+    // A pending ghost belongs to the scene it was armed in.
+    if (untrack(() => store.pendingPlacement())) store.cancelComponentPlacement();
+  });
+  // Arming a paste ghost takes over the canvas: any in-progress gesture is
+  // discarded so the next click places the copy.
+  createEffect(() => {
+    if (!store.pendingPlacement()) return;
+    draft = controller.none;
+    previewShapes = [];
+    cropDrag = null;
+    imageDrag = null;
+    setCropDragRect(null);
+    setReadout(null);
+    setHoverId(null);
+    setTooltip(null);
+    markDirty();
   });
   createEffect(() => {
     store.showComponents();
@@ -107,6 +143,14 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
   // ids keep entries from different sessions/projects from colliding.
   const tabViews = new Map<string, View>();
   const initializedTabs = new Set<string>();
+  /** Tabs whose entry is the view of a scene that has pictures. A tab seen
+   * only without any keeps whatever zoom/pan it carried over, and that view
+   * must not stand in for the fit of the tab's first picture. */
+  const sceneTabs = new Set<string>();
+  /** The last picture set each tab was seen with. A tab emptied by deleting
+   * its last picture resumes the view it had when exactly those pictures
+   * return (Undo); any other first picture fits afresh. */
+  const sceneKeys = new Map<string, string>();
   let liveIdentity: string | undefined;
   createEffect(() => {
     const identity = sceneIdentity();
@@ -114,13 +158,14 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     if (identity === liveIdentity && initializedTabs.has(identity)) tabViews.set(identity, current);
     liveIdentity = identity;
   });
-  /** Composite screen scale: view.scale × board.scale/100 (rotation and
-   * flips never change lengths). */
+  /** Composite screen scale: the scene view scale alone — board scale,
+   * rotation and flips are already baked into scene coordinates, so nothing
+   * else changes lengths on screen. */
   const compositeScale = () => view().scale;
   const fitScale = () => {
     const viewport = size();
     if (viewport.width === 0) return 1;
-    return fitScene(viewport, store.sceneBoards(), Number.POSITIVE_INFINITY, sceneComponents()).scale;
+    return fitScene(viewport, store.sceneBoards(), view().orientation, Number.POSITIVE_INFINITY, sceneComponents()).scale;
   };
   const boardComponents = () => sceneComponents();
 
@@ -204,43 +249,92 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     }
     // Markings form a scene overlay independent of all picture transforms.
     if (store.showComponents()) {
-      context.setTransform(dpr * currentView.scale, 0, 0, dpr * currentView.scale, dpr * currentView.offsetX, dpr * currentView.offsetY);
+      setSceneTransform(context, currentView, dpr);
+      const selection = store.selectedIds();
       for (const component of sceneComponents()) {
         drawShape(context, component.shape, colorOf(component), {
-          hovered: hoverId() === component.id, selected: store.selectedId() === component.id,
+          hovered: hoverId() === component.id,
+          selected: selection[0] === component.id,
+          coSelected: selection.length > 1 && selection.includes(component.id),
           scale: currentView.scale, dashed: component.locked,
         });
       }
-      if (previewShape) drawShape(context, previewShape, ACCENT, {
-        hovered: false, selected: false, scale: currentView.scale, dashed: draft.kind === "polygon",
-      });
+      for (const preview of previewShapes) {
+        drawShape(context, preview, ACCENT, {
+          hovered: false, selected: false, scale: currentView.scale, dashed: draft.kind === "polygon",
+        });
+      }
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const transform = (point: Point) => ({ x: point.x * currentView.scale + currentView.offsetX, y: point.y * currentView.scale + currentView.offsetY });
-      if (draft.kind === "polygon") {
-        const a = transform(draft.points[draft.points.length - 1]);
-        const b = transform(draft.cursor);
+      const transform = (point: Point) => boardToScreen(currentView, point);
+      if (draft.kind === "rubber") {
+        // Shift+drag add-to-selection band; the scene rect as it appears on
+        // screen (still axis-aligned: the view only turns by quarter turns).
+        const band = geo.normalizeRect(draft.anchor, draft.current);
+        const onScreen = screenBounds([
+          { x: band.x, y: band.y },
+          { x: band.x + band.w, y: band.y },
+          { x: band.x + band.w, y: band.y + band.h },
+          { x: band.x, y: band.y + band.h },
+        ].map(transform));
+        context.fillStyle = withAlpha(ACCENT, 0.08);
+        context.fillRect(onScreen.x, onScreen.y, onScreen.w, onScreen.h);
         context.strokeStyle = withAlpha(ACCENT, 0.9); context.lineWidth = 1;
-        context.beginPath(); context.moveTo(a.x, a.y); context.lineTo(b.x, b.y); context.stroke();
+        context.setLineDash([4, 3]);
+        context.strokeRect(onScreen.x, onScreen.y, onScreen.w, onScreen.h);
+        context.setLineDash([]);
       }
       for (const component of sceneComponents()) {
         drawLabel(context, component, colorOf(component), transform);
         if (component.locked) drawPadlock(context, component.shape, transform);
       }
       const selected = sceneComponents().find((component) => component.id === store.selectedId());
-      if (selected && !selected.locked) drawHandles(context, selected.shape, transform);
-    } else if (previewShape) {
-      context.setTransform(dpr * currentView.scale, 0, 0, dpr * currentView.scale, dpr * currentView.offsetX, dpr * currentView.offsetY);
-      drawShape(context, previewShape, ACCENT, {
-        hovered: false, selected: false, scale: currentView.scale, dashed: draft.kind === "polygon",
-      });
-      context.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const transform = (point: Point) => ({ x: point.x * currentView.scale + currentView.offsetX, y: point.y * currentView.scale + currentView.offsetY });
-      if (draft.kind === "polygon") {
-        const a = transform(draft.points[draft.points.length - 1]);
-        const b = transform(draft.cursor);
-        context.strokeStyle = withAlpha(ACCENT, 0.9); context.lineWidth = 1;
-        context.beginPath(); context.moveTo(a.x, a.y); context.lineTo(b.x, b.y); context.stroke();
+      if (selection.length === 1 && selected && !selected.locked) drawHandles(context, selected.shape, transform);
+    } else if (previewShapes.length > 0) {
+      setSceneTransform(context, currentView, dpr);
+      for (const preview of previewShapes) {
+        drawShape(context, preview, ACCENT, {
+          hovered: false, selected: false, scale: currentView.scale, dashed: draft.kind === "polygon",
+        });
       }
+      context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    // In-progress polygon draft, zone-style (visual-editor parity): every
+    // placed segment plus the rubber band to the cursor, a translucent fill
+    // preview of the closed ring, and a dot on each placed vertex — drawn in
+    // its own pass so it shows whether or not markings are visible.
+    if (draft.kind === "polygon" && draft.points.length > 0) {
+      setSceneTransform(context, currentView, dpr);
+      context.beginPath();
+      [...draft.points, draft.cursor].forEach((q, i) => (i ? context.lineTo(q.x, q.y) : context.moveTo(q.x, q.y)));
+      context.closePath();
+      context.fillStyle = withAlpha(ACCENT, 0.22);
+      context.fill();
+      context.strokeStyle = withAlpha(ACCENT, 0.9);
+      context.lineWidth = 1.5 / currentView.scale;
+      context.setLineDash([5 / currentView.scale, 4 / currentView.scale]);
+      context.stroke();
+      context.setLineDash([]);
+      context.fillStyle = withAlpha(ACCENT, 0.9);
+      for (const q of draft.points) {
+        context.beginPath();
+        context.arc(q.x, q.y, 3.5 / currentView.scale, 0, Math.PI * 2);
+        context.fill();
+      }
+      context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    // Pending paste ghost: the copied marking rides the cursor translucent
+    // (centered on it) until a click commits or Escape cancels.
+    const pending = store.pendingPlacement();
+    const ghostAt = ghostCursor();
+    if (pending && ghostAt) {
+      const box = geo.bbox(pending.shape);
+      setSceneTransform(context, currentView, dpr);
+      context.globalAlpha = 0.55;
+      drawShape(context, geo.moveShape(pending.shape, ghostAt.x - (box.x + box.w / 2), ghostAt.y - (box.y + box.h / 2)), colorOf(pending), {
+        hovered: false, selected: false, scale: currentView.scale, dashed: true,
+      });
+      context.globalAlpha = 1;
+      context.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
   };
 
@@ -295,24 +389,54 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
   };
 
   let fittedScene = "";
+  /** The tab (session:tabId) the last fit or restore below ran for. */
+  let fittedTab: string | undefined;
   const fitIfNewBoard = () => {
     const images = store.sceneBoards();
     const viewport = size();
     if (viewport.width === 0 || viewport.height === 0) return;
-    const key = store.projectSession() + ":" + store.activeMappingTab()?.id + ":" + images.map((image) => image.id).join(",");
-    if (fittedScene === key) return;
-    fittedScene = key;
+    const identity = sceneIdentity();
+    const key = identity + ":" + images.map((image) => image.id).join(",");
     if (!images.length && !sceneComponents().length) {
-      initializedTabs.add(sceneIdentity());
-      tabViews.set(sceneIdentity(), store.view());
+      // Nothing to fit. Zoom and pan carry over from the tab being left, as
+      // they always did, but a tab keeps its own orientation: upright when
+      // it is first seen - never the orientation of the tab being left - and
+      // its own again on every later visit. Only entering the tab acts (the
+      // scene key alone cannot tell a revisit from a resize), and the view
+      // is read untracked: this effect must not follow zoom, pan or turns.
+      if (identity !== fittedTab) {
+        const orientation = initializedTabs.has(identity) ? tabViews.get(identity)?.orientation ?? UPRIGHT : UPRIGHT;
+        untrack(() => {
+          if (!sameOrientation(store.view().orientation, orientation)) store.setView({ ...store.view(), orientation });
+        });
+      }
+      // Without pictures the view is no longer a scene's: the next picture
+      // fits afresh instead of resuming it.
+      sceneTabs.delete(identity);
+      initializedTabs.add(identity);
+      untrack(() => tabViews.set(identity, store.view()));
+      fittedTab = identity;
+      fittedScene = key;
       return;
     }
-    // A scene seen before resumes its saved zoom/pan; only a never-fitted
-    // scene (first visit, or its board set changed) fits fresh.
-    const saved = tabViews.get(store.projectSession() + ":" + (store.activeMappingTab()?.id ?? ""));
-    store.setView(saved ?? fitScene(viewport, images, undefined, sceneComponents()));
-    initializedTabs.add(sceneIdentity());
-    tabViews.set(sceneIdentity(), store.view());
+    // A scene seen with its pictures keeps its view: returning to the tab
+    // resumes the zoom/pan/orientation it was left in, and so does a change
+    // of its picture set (adding one never disturbs the user's zoom).
+    if (fittedScene === key) return;
+    fittedScene = key;
+    fittedTab = identity;
+    // Anything else fits fresh: a first visit, or the first pictures of a
+    // tab seen so far only without any - unless its own last pictures return
+    // (Undo after deleting them), which resumes the view they had. Upright,
+    // unless the tab was visited and has an orientation of its own; never in
+    // the orientation of the tab being left.
+    const resumed = sceneTabs.has(identity) || sceneKeys.get(identity) === key;
+    const saved = resumed ? tabViews.get(identity) : undefined;
+    store.setView(saved ?? fitScene(viewport, images, initializedTabs.has(identity) ? store.view().orientation : UPRIGHT, undefined, sceneComponents()));
+    initializedTabs.add(identity);
+    sceneTabs.add(identity);
+    sceneKeys.set(identity, key);
+    tabViews.set(identity, store.view());
   };
 
   onMount(() => {
@@ -395,17 +519,14 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
   const baselineCursor = () =>
     store.tool() === "pan" ? "grab" : store.tool() === "select" ? "default" : "crosshair";
 
-  /** Screen px → image px: undo the view math, then invert the board
-   * transform. Falls back to display px when no board exists. */
+  /** Screen px → scene px ("board" here means scene: hit tests and drafts
+   * work in scene coordinates). Undoes the view - orientation, scale and
+   * offset - so drawing and selecting land where the pointer is in any
+   * orientation. */
   const localPoint = (event: PointerEvent | WheelEvent | MouseEvent): { board: Point; screen: Point } => {
     const rect = canvas!.getBoundingClientRect();
     const screen = { x: event.clientX - rect.left, y: event.clientY - rect.top };
-    const currentView = view();
-    const display = {
-      x: (screen.x - currentView.offsetX) / currentView.scale,
-      y: (screen.y - currentView.offsetY) / currentView.scale,
-    };
-    return { screen, board: display };
+    return { screen, board: screenToBoard(view(), screen) };
   };
 
   const world = (): controller.World => {
@@ -415,10 +536,11 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       tool: store.tool(),
       components: show ? boardComponents() : [],
       selectedId: show ? store.selectedId() : null,
+      selectedIds: show ? store.selectedIds() : [],
       scale: compositeScale(),
       view: currentView,
       spaceDown: spaceDown(),
-      imageToScreen: (p) => ({ x: p.x * currentView.scale + currentView.offsetX, y: p.y * currentView.scale + currentView.offsetY }),
+      imageToScreen: (p) => boardToScreen(currentView, p),
     };
   };
 
@@ -430,6 +552,12 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
         // with the select tool selects the board picture instead.
         if (command.id !== null) store.setBoardSelected(false);
         else if (store.tool() === "select") store.setBoardSelected(false);
+      } else if (command.type === "selectToggle") {
+        store.toggleSelected(command.id);
+      } else if (command.type === "selectMany") {
+        store.selectMany(command.ids);
+      } else if (command.type === "updateShapes") {
+        store.updateComponentShapes(command.patches);
       } else if (command.type === "view") store.setView(command.view);
       else if (command.type === "cursor") setCursor(command.cursor);
       else if (command.type === "updateShape") store.updateComponent(command.id, { shape: command.shape });
@@ -465,6 +593,17 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     canvas?.focus();
     setMenu(null);
     const point = localPoint(event);
+    // A pending paste ghost is modal: any plain left click places the copy
+    // with its center at the cursor (Escape cancels). Pan gestures — Space
+    // drag, middle button, the pan tool — still work while pending.
+    if (store.pendingPlacement() && event.button === 0 && !spaceDown() && store.tool() !== "pan") {
+      store.commitComponentPlacement(point.board);
+      setGhostCursor(null);
+      setCursor(baselineCursor());
+      setHoverSummary(null);
+      markDirty();
+      return;
+    }
     if (event.button === 0 && !spaceDown() && store.tool() !== "pan" && draft.kind === "none") {
       const hit = hitSceneImage(store.sceneBoards(), point.board);
       const componentHit = store.showComponents()
@@ -472,14 +611,16 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
         : undefined;
       // A selected component's resize handles retain priority over image dragging.
       const nearHandle = store.showComponents() ? controller.handleHit(world(), point.screen) : null;
-      if (store.tool() === "select" && !componentHit && !nearHandle) {
+      // Shift belongs to the multi-selection (toggle-click / rubber band): it
+      // never selects or moves the board picture.
+      if (store.tool() === "select" && !componentHit && !nearHandle && !event.shiftKey) {
         store.setSelectedId(null); store.setBoardSelected(Boolean(hit));
         if (!hit) { markDirty(); return; }
         if (hit.id !== board()?.id) store.activateBoard(hit.id);
         store.setBoardSelected(true);
         if (!hit.locked) {
           const origin = { x: hit.sceneX ?? 0, y: hit.sceneY ?? 0 };
-          imageDrag = { id: hit.id, start: point.screen, origin, current: origin };
+          imageDrag = { id: hit.id, start: point.board, origin, current: origin };
           canvas?.setPointerCapture(event.pointerId); setCursor("move");
         }
         setHoverId(null); setTooltip(null); markDirty(); return;
@@ -516,15 +657,17 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       setHoverId(null);
       setTooltip(null);
     }
-    previewShape = undefined;
+    previewShapes = [];
     markDirty();
   };
 
   /** Hover lookup at a scene point (no active drag): topmost component hit,
    * the one-line status-bar summary, and the Select-tool cursor - a handle of
    * the selected unlocked shape wins with its direction cursor, then an
-   * unlocked component or picture reads "move", a locked one
-   * "not-allowed", otherwise the tool baseline. */
+   * unlocked component or picture reads "move", a locked component
+   * "not-allowed", and a locked picture falls through to the tool baseline
+   * (a locked backdrop is passive and must not read as forbidden), otherwise
+   * the tool baseline. */
   const hoverState = (point: { board: Point; screen: Point }): {
     component?: Component;
     summary: string | null;
@@ -540,16 +683,19 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       const handle = controller.handleHit(world(), point.screen);
       if (handle) {
         cursor = handle.kind === "rectResize" || handle.kind === "ellipseResize"
-          ? controller.cursorForHandle(handle.handle)
+          ? controller.cursorForHandle(handle.handle, view().orientation)
           : "move";
       } else if (component) {
         cursor = component.locked ? "not-allowed" : "move";
-      } else if (picture) {
-        cursor = picture.locked ? "not-allowed" : "move";
+      } else if (picture && !picture.locked) {
+        // Unlocked pictures drag, so they read "move". A locked backdrop
+        // image stays a passive reference: hover keeps the tool baseline
+        // cursor instead of the forbidding "not-allowed".
+        cursor = "move";
       }
     }
     const summary = component
-      ? [component.refdes, typeChip(component).name, component.partNumber || component.value || component.marking]
+      ? [component.refdes, typeChip(component).name, component.partNumber || withOhms(typeChip(component).name, component.value) || component.marking]
           .filter(Boolean)
           .join(" · ")
       : picture?.name ?? null;
@@ -559,7 +705,8 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
   const onPointerMove = (event: PointerEvent) => {
     const point = localPoint(event);
     if (imageDrag) {
-      imageDrag.current = { x: imageDrag.origin.x + (point.screen.x - imageDrag.start.x) / view().scale, y: imageDrag.origin.y + (point.screen.y - imageDrag.start.y) / view().scale };
+      // Scene-space deltas: the picture follows the pointer in any orientation.
+      imageDrag.current = { x: imageDrag.origin.x + point.board.x - imageDrag.start.x, y: imageDrag.origin.y + point.board.y - imageDrag.start.y };
       markDirty(); return;
     }
     if (cropDrag) {
@@ -571,6 +718,17 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       return;
     }
     if (draft.kind === "none") {
+      // Pending paste ghost: track the cursor, hint in the status bar, and
+      // suppress hover feedback — every interaction is about placing.
+      if (store.pendingPlacement()) {
+        setGhostCursor(point.board);
+        setCursor("copy");
+        setHoverId(null);
+        setTooltip(null);
+        setHoverSummary("Click to place the pasted component — Escape cancels");
+        markDirty();
+        return;
+      }
       const hover = hoverState(point);
       setHoverId(hover.component?.id ?? null);
       setTooltip(hover.component ? { x: event.clientX, y: event.clientY, component: hover.component } : null);
@@ -586,10 +744,10 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       shift: event.shiftKey,
     }, world());
     draft = step.draft;
-    previewShape = step.preview;
+    previewShapes = step.previews ?? (step.preview ? [step.preview] : []);
     apply(step.commands);
     if (draft.kind === "rect" || draft.kind === "ellipse") {
-      const box = previewShape ? geo.bbox(previewShape) : null;
+      const box = previewShapes[0] ? geo.bbox(previewShapes[0]) : null;
       if (box) {
         setReadout({
           x: event.clientX + 16,
@@ -629,8 +787,10 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       button: event.button,
       shift: event.shiftKey,
     }, world());
-    draft = controller.none;
-    previewShape = undefined;
+    // Adopt the step's draft: every drag gesture ends here, but a click-driven
+    // polygon draft survives pointer-up until Enter/double-click commits it.
+    draft = step.draft;
+    previewShapes = [];
     setReadout(null);
     apply(step.commands);
     markDirty();
@@ -640,7 +800,7 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     const step = controller.closePolygon(draft);
     if (step.draft.kind === "none" && draft.kind === "polygon") {
       draft = step.draft;
-      previewShape = undefined;
+      previewShapes = [];
       apply(step.commands);
       markDirty();
     }
@@ -651,7 +811,7 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     if (viewport.width === 0) return false;
     // Zoom/fit work against the DISPLAYED (transformed) board size.
     if (event.key === "0") {
-      store.setView(fitScene(viewport, store.sceneBoards(), undefined, sceneComponents()));
+      store.setView(fitScene(viewport, store.sceneBoards(), view().orientation, undefined, sceneComponents()));
       return true;
     }
     if (event.key === "1") {
@@ -674,7 +834,7 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       const key = event.key.toLowerCase();
       if (key === "z" || key === "y") {
         event.preventDefault();
-        imageDrag = null; cropDrag = null; draft = controller.none; previewShape = undefined; setCropDragRect(null);
+        imageDrag = null; cropDrag = null; draft = controller.none; previewShapes = []; setCropDragRect(null);
         if (key === "y" || event.shiftKey) store.redo(); else store.undo();
         markDirty();
       } else if (key === "d") {
@@ -695,6 +855,17 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       setSpaceDown(true);
       return;
     }
+    // Shift + R/L/H/V turns or flips the view, never the scene content, and
+    // never falls through to the plain letter's tool or ghost shortcut. A
+    // gesture in progress keeps its view: a drag's scene anchor and the pan
+    // draft's view snapshot must keep matching the view they started in. A
+    // click-driven polygon draft only stores scene points, so it may turn.
+    const turnOp = event.shiftKey && !event.altKey ? VIEW_TURN_KEYS[event.key.toLowerCase()] : undefined;
+    if (turnOp) {
+      event.preventDefault();
+      if ((draft.kind === "none" || draft.kind === "polygon") && !imageDrag && !cropDrag) store.turnView(turnOp);
+      return;
+    }
     const tools: Record<string, Tool> = {
       v: "select",
       r: "rect",
@@ -705,8 +876,30 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       h: "pan",
       c: "crop",
     };
+    // A pending paste ghost is modal: R rotates it 90° clockwise about its
+    // own center, so it keeps riding the cursor at the same spot.
+    if (store.pendingPlacement() && event.key.toLowerCase() === "r") {
+      event.preventDefault();
+      store.rotatePendingPlacement();
+      markDirty();
+      return;
+    }
     const tool = tools[event.key.toLowerCase()];
     if (tool) {
+      // R with a selection rotates every unlocked member 90° clockwise
+      // (one mutate, one undo entry) instead of switching to the rect tool;
+      // a locked-only selection is read-only, so R is a no-op there.
+      if (event.key.toLowerCase() === "r" && store.selectedIds().length > 0) {
+        const selected = sceneComponents().filter((component) =>
+          store.selectedIds().includes(component.id) && !component.locked);
+        if (selected.length === 0) return;
+        event.preventDefault();
+        store.updateComponentShapes(selected.map((component) => ({
+          id: component.id,
+          shape: geo.rotateShape(component.shape, "cw"),
+        })));
+        return;
+      }
       store.setTool(tool);
       return;
     }
@@ -715,21 +908,38 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       const step = controller.keyDown(draft, event.key, world());
       draft = step.draft;
       apply(step.commands);
+      // Escape discards the polygon and leaves the tool (Enter commits and
+      // applies already returns to Select; Backspace keeps drawing).
+      if (event.key === "Escape") store.setTool("select");
       markDirty();
       return;
     }
     if (event.key === "Escape") {
       event.preventDefault();
+      // Every discard below lands on Select: a canceled placement or gesture
+      // must not leave a drawing/crop tool armed (mirrors the commit path,
+      // which returns to Select after adding the shape).
+      if (store.pendingPlacement()) {
+        store.cancelComponentPlacement();
+        setGhostCursor(null);
+        setCursor(baselineCursor());
+        setHoverSummary(null);
+        store.setTool("select");
+        markDirty();
+        return;
+      }
       if (imageDrag) { imageDrag = null; setCursor("default"); markDirty(); return; }
       if (cropDrag) {
         // A crop drag in progress: discard it without committing a draft.
         cropDrag = null;
         setCropDragRect(null);
+        store.setTool("select");
         markDirty();
         return;
       }
       if (store.cropDraft()) {
         store.cancelCrop();
+        store.setTool("select");
         markDirty();
         return;
       }
@@ -739,23 +949,31 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       // Escape also clears the board-picture selection (after apply, which
       // may have re-selected the board for an emptied component selection).
       if (store.boardSelected()) store.setBoardSelected(false);
+      if (store.tool() !== "select") store.setTool("select");
       markDirty();
       return;
     }
     if ((event.key === "Delete" || event.key === "Backspace") && draft.kind === "none") {
       event.preventDefault();
-      const selected = store.selectedComponent();
-      if (selected && !selected.locked) store.deleteComponent(selected.id);
+      const ids = store.selectedIds();
+      if (ids.length > 0) store.deleteComponents(ids);
       return;
     }
     if (event.key.startsWith("Arrow") && draft.kind === "none") {
-      const selected = store.selectedComponent();
-      if (!selected || selected.locked) return;
+      const movable = sceneComponents().filter((component) =>
+        store.selectedIds().includes(component.id) && !component.locked);
+      if (movable.length === 0) return;
       event.preventDefault();
       const distance = event.shiftKey ? 10 : 1;
-      const dx = event.key === "ArrowLeft" ? -distance : event.key === "ArrowRight" ? distance : 0;
-      const dy = event.key === "ArrowUp" ? -distance : event.key === "ArrowDown" ? distance : 0;
-      store.updateComponent(selected.id, { shape: geo.moveShape(selected.shape, dx, dy) });
+      // The arrow's direction on screen, as a direction in the scene.
+      const direction = screenDirectionToBoard(
+        view(),
+        event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0,
+        event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0,
+      );
+      const dx = direction.x * distance;
+      const dy = direction.y * distance;
+      store.updateComponentShapes(movable.map((component) => ({ id: component.id, shape: geo.moveShape(component.shape, dx, dy) })));
       return;
     }
     if (zoomKeys(event)) event.preventDefault();
@@ -775,11 +993,95 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     store.setView(zoomAtPoint(view(), point.screen, factor, fitScale()));
   };
 
+  /** The Align submenu for a multi-selection: Vertical shares X (left /
+   * center / right edges), Horizontal shares Y (top / center / bottom) —
+   * everything moves to the FIRST selected element. Disabled when no
+   * non-reference member can move. */
+  const alignMenuItem = (selection: string[], components: Component[]): MenuItem => {
+    const movable = selection.some((id, index) =>
+      index > 0 && !components.find((component) => component.id === id)?.locked);
+    return {
+      label: "Align",
+      disabled: !movable,
+      reason: "No unlocked elements to align",
+      children: [
+        {
+          label: "Vertical",
+          children: [
+            { label: "Left", run: () => store.alignSelected("left") },
+            { label: "Center", run: () => store.alignSelected("hcenter") },
+            { label: "Right", run: () => store.alignSelected("right") },
+          ],
+        },
+        {
+          label: "Horizontal",
+          children: [
+            { label: "Top", run: () => store.alignSelected("top") },
+            { label: "Center", run: () => store.alignSelected("vcenter") },
+            { label: "Bottom", run: () => store.alignSelected("bottom") },
+          ],
+        },
+      ],
+    };
+  };
+
+  /** The Match size submenu for a multi-selection: every other member takes
+   * the FIRST selected element's extents (rect/square: width & height;
+   * ellipse/circle: the matching radii), resized about each member's own
+   * center. Rectangles/squares match only rectangles/squares, circles/
+   * ellipses only circles/ellipses; polygons and mixed selections cannot. */
+  const matchSizeMenuItem = (selection: string[], components: Component[]): MenuItem => {
+    const members = selection
+      .map((id) => components.find((component) => component.id === id))
+      .filter((component): component is Component => Boolean(component));
+    const kinds = members.map((member) => geo.shapeKind(member.shape));
+    // A polygon anywhere rules matching out first; then rect/ellipse mixing;
+    // finally every other member being locked.
+    const hasPolygon = kinds.includes("polygon");
+    const uniform = kinds.length > 0 && kinds.every((kind) => kind === kinds[0]);
+    const resizable = selection.some((id, index) =>
+      index > 0 && !components.find((component) => component.id === id)?.locked);
+    const reason = hasPolygon
+      ? "Polygons cannot match sizes"
+      : !uniform
+        ? "Selection mixes rectangles and ellipses"
+        : "No unlocked elements to resize";
+    return {
+      label: "Match size",
+      disabled: hasPolygon || !uniform || !resizable,
+      reason,
+      children: [
+        { label: "Both", run: () => store.matchSelectedSizes("both") },
+        { label: "Width", run: () => store.matchSelectedSizes("width") },
+        { label: "Height", run: () => store.matchSelectedSizes("height") },
+      ],
+    };
+  };
+
   const menuItems = (): MenuItem[] => {
     const point = menu();
     const components = store.showComponents() ? boardComponents() : [];
     if (!point) return [];
     const hit = [...components].reverse().find((component) => geo.shapeHit(component.shape, localBoardPoint(point), controller.HIT_TOLERANCE / compositeScale()));
+    // Only scene members count: stale ids (deleted / other tab) never enable
+    // the multi-selection actions.
+    const selection = store.selectedIds().filter((id) => components.some((component) => component.id === id));
+    const multi = selection.length >= 2;
+    if (hit && multi && selection.includes(hit.id)) {
+      // Right-clicking a member of the multi-selection: selection menu.
+      const anyMovable = selection.some((id) => !components.find((component) => component.id === id)?.locked);
+      return [
+        alignMenuItem(selection, components),
+        matchSizeMenuItem(selection, components),
+        {
+          label: "Delete selected",
+          shortcut: "Del",
+          disabled: !anyMovable,
+          reason: "All selected elements are locked",
+          run: () => store.deleteComponents(selection),
+        },
+      ];
+    }
     if (hit) {
       const selected = store.selectedId() === hit.id;
       const items: MenuItem[] = [
@@ -808,7 +1110,7 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
           shortcut: "Ctrl+V",
           disabled: !store.canPasteComponent(),
           reason: "Copy a component first",
-          run: () => store.pasteComponent(),
+          run: () => store.armComponentPaste(),
         },
       ];
       if (!selected) items.unshift({ label: "Select", run: () => store.setSelectedId(hit.id) });
@@ -821,29 +1123,54 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       });
       return items;
     }
-    return [
+    const canvasItems: MenuItem[] = [
       { label: "Add board image…", run: props.onAddBoard },
       {
         label: "Paste",
         shortcut: "Ctrl+V",
         disabled: !store.canPasteComponent(),
         reason: "Copy a component first",
-        run: () => store.pasteComponent(),
+        run: () => store.armComponentPaste(),
       },
-      { label: "Fit to view", shortcut: "0", run: () => size().width && store.setView(fitScene(size(), store.sceneBoards(), undefined, sceneComponents())) },
+      { label: "Fit to view", shortcut: "0", run: () => size().width && store.setView(fitScene(size(), store.sceneBoards(), view().orientation, undefined, sceneComponents())) },
       { label: "Zoom 100%", shortcut: "1", run: () => size().width && store.setView(scaleTo100(view(), size(), fitScale())) },
+      {
+        label: "View orientation",
+        children: orientationMenuItems({
+          turn: (op) => store.turnView(op),
+          reset: () => store.resetViewOrientation(),
+          upright: isUpright(view().orientation),
+        }),
+      },
     ];
+    // Right-clicking a picture (no component under it): offer the picture's
+    // own stacking commands. hitSceneImage honors crop/rotations and returns
+    // the topmost picture, matching what the user sees at that point.
+    const picture = hitSceneImage(store.sceneBoards(), localBoardPoint(point));
+    if (picture && !multi)
+      canvasItems.push(
+        {
+          label: `Bring "${picture.name}" to front`,
+          disabled: picture.locked,
+          reason: "Picture is locked",
+          run: () => store.bringBoardToFront(picture.id),
+        },
+        {
+          label: `Send "${picture.name}" to back`,
+          disabled: picture.locked,
+          reason: "Picture is locked",
+          run: () => store.sendBoardToBack(picture.id),
+        },
+      );
+    return multi
+      ? [alignMenuItem(selection, components), matchSizeMenuItem(selection, components), ...canvasItems]
+      : canvasItems;
   };
 
   const localBoardPoint = (point: { x: number; y: number }): Point => {
     const rect = canvas?.getBoundingClientRect() ?? new DOMRect();
     const screen = { x: point.x - rect.left, y: point.y - rect.top };
-    const currentView = view();
-    const display = {
-      x: (screen.x - currentView.offsetX) / currentView.scale,
-      y: (screen.y - currentView.offsetY) / currentView.scale,
-    };
-    return display;
+    return screenToBoard(view(), screen);
   };
 
   /** Screen-space position for the crop Apply/Cancel chips: anchored at the
@@ -852,11 +1179,27 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
     const active = board();
     const viewport = size();
     if (!active) return { left: 8, top: 8 };
-    const corner = imageToScreen(view(), active, { x: rect.x + rect.w, y: rect.y + rect.h });
+    // The pending rect's bottom-right corner as seen on screen: a turned view
+    // puts the image-space corner somewhere else.
+    const onScreen = screenBounds([
+      { x: rect.x, y: rect.y },
+      { x: rect.x + rect.w, y: rect.y },
+      { x: rect.x + rect.w, y: rect.y + rect.h },
+      { x: rect.x, y: rect.y + rect.h },
+    ].map((point) => imageToScreen(view(), active, point)));
+    const corner = { x: onScreen.x + onScreen.w, y: onScreen.y + onScreen.h };
     return {
       left: Math.max(4, Math.min(corner.x - 8, viewport.width - 120)),
       top: Math.max(4, Math.min(corner.y + 6, viewport.height - 34)),
     };
+  };
+
+  /** Inline style of the crop chips. Called from the JSX so the position is
+   * recomputed whenever the view (zoom, pan, turn) or the canvas size changes
+   * under a pending crop, not only when the draft appears. */
+  const cropChipStyle = (rect: { x: number; y: number; w: number; h: number }) => {
+    const pos = cropChipPosition(rect);
+    return { left: `${pos.left}px`, top: `${pos.top}px` };
   };
 
   const typeChip = (component: Component) => {
@@ -875,7 +1218,7 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
-        onPointerCancel={() => { imageDrag = null; cropDrag = null; draft = controller.none; previewShape = undefined; setCropDragRect(null); setReadout(null); setHoverSummary(null); setCursor(baselineCursor()); markDirty(); }}
+        onPointerCancel={() => { imageDrag = null; cropDrag = null; draft = controller.none; previewShapes = []; setCropDragRect(null); setReadout(null); setHoverSummary(null); setCursor(baselineCursor()); markDirty(); }}
         onPointerLeave={() => {
           // Leaving the canvas drops every hover affordance; an active drag
           // (pointer capture) must keep its own cursor and state.
@@ -913,7 +1256,7 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
                 <span class="tip-dot" style={{ background: chip.color }} aria-hidden="true" />
                 {chip.name}
               </span>
-              <span>{info.partNumber || info.value || "-"}</span>
+              <span>{info.partNumber || withOhms(chip.name, info.value) || "-"}</span>
               <Show when={info.marking}>
                 <span class="tip-marking">Marking: {info.marking}</span>
               </Show>
@@ -933,12 +1276,11 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
       </Show>
       <Show when={store.cropDraft()} keyed>
         {(rect) => {
-          const pos = cropChipPosition(rect);
           const locked = board()?.locked ?? false;
           return (
             <div
               class="pl-crop-chips"
-              style={{ left: `${pos.left}px`, top: `${pos.top}px` }}
+              style={cropChipStyle(rect)}
               data-testid="crop-chips"
             >
               <button
@@ -982,11 +1324,27 @@ export function CanvasStage(props: { store: PlacementStore; onAddBoard: () => vo
   );
 }
 
+/** Screen-space axis-aligned bounds of already transformed points. */
+function screenBounds(points: Point[]): { x: number; y: number; w: number; h: number } {
+  const xs = points.map((point) => point.x);
+  const ys = points.map((point) => point.y);
+  const x = Math.min(...xs);
+  const y = Math.min(...ys);
+  return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+}
+
+/** ctx transform for drawing in scene px: the view's orientation, scale and
+ * offset, multiplied by the device pixel ratio. */
+function setSceneTransform(context: CanvasRenderingContext2D, view: View, dpr: number): void {
+  const matrix = viewMatrix(view);
+  context.setTransform(dpr * matrix.a, dpr * matrix.b, dpr * matrix.c, dpr * matrix.d, dpr * matrix.e, dpr * matrix.f);
+}
+
 function drawShape(
   context: CanvasRenderingContext2D,
   shape: Shape,
   color: string,
-  options: { hovered: boolean; selected: boolean; scale: number; dashed?: boolean },
+  options: { hovered: boolean; selected: boolean; coSelected?: boolean; scale: number; dashed?: boolean },
 ): void {
   const alpha = options.hovered ? 0.32 : 0.22;
   context.fillStyle = withAlpha(color, alpha);
@@ -1006,12 +1364,19 @@ function drawShape(
   }
   context.fill();
   context.stroke();
+  const box = geo.bbox(shape);
+  const pad = 2 / options.scale;
   if (options.selected) {
-    const pad = 2 / options.scale;
     context.strokeStyle = ACCENT;
     context.lineWidth = 1.5 / options.scale;
     context.setLineDash([]);
-    const box = geo.bbox(shape);
+    context.strokeRect(box.x - pad, box.y - pad, box.w + pad * 2, box.h + pad * 2);
+  } else if (options.coSelected) {
+    // Non-reference member of a multi-selection: dimmer dashed accent box, so
+    // the first-selected alignment reference stays visually distinct.
+    context.strokeStyle = withAlpha(ACCENT, 0.55);
+    context.lineWidth = 1 / options.scale;
+    context.setLineDash([4 / options.scale, 3 / options.scale]);
     context.strokeRect(box.x - pad, box.y - pad, box.w + pad * 2, box.h + pad * 2);
   }
   context.setLineDash([]);
@@ -1060,7 +1425,15 @@ function drawPadlock(
   transform: (point: Point) => Point,
 ): void {
   const box = geo.bbox(shape);
-  const corner = transform({ x: box.x + box.w, y: box.y });
+  // Top-right corner as seen on screen: a turned or mirrored view would
+  // otherwise park the padlock at another corner of the marking.
+  const onScreen = screenBounds([
+    { x: box.x, y: box.y },
+    { x: box.x + box.w, y: box.y },
+    { x: box.x + box.w, y: box.y + box.h },
+    { x: box.x, y: box.y + box.h },
+  ].map(transform));
+  const corner = { x: onScreen.x + onScreen.w, y: onScreen.y };
   // Vector padlock (screen px): shackle arc + body rect, stroked twice -
   // a dark halo pass for contrast on any board, then the light glyph -
   // matching the stroke-line style of the titlebar icons.

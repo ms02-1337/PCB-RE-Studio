@@ -97,6 +97,11 @@ export function projectExportHtml(html: string, path: string): Promise<number> {
   return call("project_export_html", { html, path }, "The HTML export could not be written.");
 }
 
+/** Reveals a file in the OS file manager (read-only system convenience). */
+export function projectRevealPath(path: string): Promise<null> {
+  return call("reveal_path", { path }, "The file location could not be opened.");
+}
+
 /** Deletes the open container file and closes the project. */
 export function projectDelete(): Promise<null> {
   return call("project_delete", {}, "The project could not be deleted.");

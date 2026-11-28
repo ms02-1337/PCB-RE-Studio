@@ -1,4 +1,8 @@
 import { createVisualActions } from "../visual/actions";
+import { createElectricalService, type WorkerPort } from "../electrical/background/service";
+import { diff } from "../electrical/background/patch";
+import { electricalPcb } from "../electrical/background/protocol";
+import { jsonEqual } from "../jsonEqual";
 import { initialVisualEditor } from "../visual/model";
 // Placement store: document slice, UI slice, and the autosave scheduler
 // (2s debounce, promise-chain queue so saves never overlap, trailing save,
@@ -10,14 +14,18 @@ import { initialVisualEditor } from "../visual/model";
 // so nothing is lost by surprise. Successful loads record recent projects.
 
 import { createSignal, getOwner, onCleanup } from "solid-js";
-import type { AssetInfo, Board, Component, ComponentType, ProjectDoc, Shape } from "./projectDoc";
+import type { AssetInfo, Board, Component, ComponentType, Point, ProjectDoc, Shape } from "./projectDoc";
 import { normalizeMappingTabs, UNASSIGNED_TYPE_ID } from "./projectDoc";
-import { moveShape } from "./geometry";
+import { moveShape, alignOffset, alignReference, bbox, matchShapeSize, rotateShape, shapeKind, type AlignMode, type SizeMatchMode } from "./geometry";
 import { nextRefdes, duplicateRefdes, refdesNumber } from "./refdes";
 import { displaySize, effectiveBoardTransform } from "./boardTransform";
 import { buildProjectHtml } from "./htmlExport";
+import { collectAssetUsages, type AssetUsage } from "../issues";
 import type { View } from "./view";
+import { reorientScene } from "./sceneGeometry";
+import { UPRIGHT, turn, type ViewTurn } from "./viewOrientation";
 import type { LoadedProject, SaveResult } from "../../bridge/project";
+import type { ComponentDefinition } from "../../bridge/kicad";
 import { ProjectBridgeError } from "../../bridge/project";
 import * as bridge from "../../bridge/project";
 import { assetExists, assetImageInfo, type ImageInfo } from "../../bridge/imageTiles";
@@ -32,6 +40,16 @@ export const MAX_AUTOSAVE_DELAY_MS = 60000;
 export type Tool = "select" | "rect" | "ellipse" | "square" | "circle" | "polygon" | "pan" | "crop";
 export type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
 
+/** Clickable companion for a status message, rendered by the save badge
+ * until the next status change replaces both. Used by export flows to
+ * offer "Show in folder" for the file that was just written. */
+export interface StatusAction {
+  label: string;
+  /** Tooltip (usually the full path). */
+  title?: string;
+  run: () => Promise<void>;
+}
+
 export interface PlacementBridge {
   newProject: (path: string, name: string) => Promise<LoadedProject>;
   openProject: (path: string) => Promise<LoadedProject>;
@@ -40,6 +58,9 @@ export interface PlacementBridge {
   saveAs: (doc: ProjectDoc, path: string) => Promise<SaveResult>;
   close: () => Promise<null>;
   exportHtml: (html: string, path: string) => Promise<unknown>;
+  /** Reveals a file in the OS file manager; used by the export
+   * notification's "Show in folder" action. */
+  revealPath: (path: string) => Promise<null>;
   projectExportCopy: (doc: ProjectDoc, path: string) => Promise<SaveResult>;
   projectDelete: () => Promise<null>;
 }
@@ -74,6 +95,7 @@ function defaultBridge(): PlacementBridge {
     saveAs: bridge.projectSaveAs,
     close: bridge.projectClose,
     exportHtml: bridge.projectExportHtml,
+    revealPath: bridge.projectRevealPath,
     projectExportCopy: bridge.projectExportCopy,
     projectDelete: bridge.projectDelete,
   };
@@ -112,6 +134,17 @@ function isValidationError(error: unknown): boolean {
   return error instanceof ProjectBridgeError && error.code === "invalid_data";
 }
 
+/** A confirmation the UI shows through the app's own modal (ConfirmDialog)
+ * and answers with the store's answerConfirmation. */
+export interface ConfirmationRequest {
+  /** Dialog title, e.g. "Delete project?". */
+  title: string;
+  /** Question shown in the dialog body. */
+  message: string;
+  /** Label of the accepting button, e.g. "Delete". */
+  confirmLabel: string;
+}
+
 /** "Saved HH:MM:SS" clock text from a savedAt timestamp (or now). */
 export function clockText(savedAt?: string): string {
   const date = savedAt ? new Date(savedAt) : new Date();
@@ -124,24 +157,37 @@ export function clockText(savedAt?: string): string {
 export function createPlacementStore(
   deps: Partial<PlacementBridge> = {},
   assets: PlacementAssets = defaultAssets,
+  worker?: () => WorkerPort,
 ) {
   const api: PlacementBridge = { ...defaultBridge(), ...deps };
   const [doc, setDoc] = createSignal<ProjectDoc | null>(null);
   const [projectPath, setProjectPath] = createSignal<string | null>(null);
   const [projectSession, setProjectSession] = createSignal(0);
   const [saveState, setSaveState] = createSignal<SaveState>("idle");
-  const [statusMessage, setStatusMessage] = createSignal("Ready");
+  const [statusMessage, setStatusMessageSignal] = createSignal("Ready");
+  const [statusAction, setStatusAction] = createSignal<StatusAction | null>(null);
+  /** Sets the status text; an optional action renders as a clickable button
+   * in the save badge. Every call without an action clears any previous
+   * one, so a click can never outlive its message. */
+  function setStatusMessage(message: string, action?: StatusAction) {
+    setStatusMessageSignal(message);
+    setStatusAction(action ?? null);
+  }
   const [panelError, setPanelError] = createSignal("");
   const [tool, setTool] = createSignal<Tool>("select");
-  const [selectedId, setSelectedId] = createSignal<string | null>(null);
+  // Ordered multi-selection (click order); index 0 is the PRIMARY selection -
+  // the alignment reference the Properties panel and resize handles bind to.
+  const [selectedIds, setSelectedIds] = createSignal<string[]>([]);
+  const selectedId = () => selectedIds()[0] ?? null;
   const [boardSelected, setBoardSelected] = createSignal(false);
-  const [view, setView] = createSignal<View>({ scale: 1, offsetX: 0, offsetY: 0 });
+  const [view, setView] = createSignal<View>({ scale: 1, offsetX: 0, offsetY: 0, orientation: UPRIGHT });
   const [typeManagerOpen, setTypeManagerOpen] = createSignal(false);
+  const [componentListOpen, setComponentListOpen] = createSignal(false);
   const [drawTypeId, setDrawTypeId] = createSignal<string>(UNASSIGNED_TYPE_ID);
   const [viewport, setViewport] = createSignal({ width: 0, height: 0 });
   const [showComponents, setShowComponentsRaw] = createSignal(true);
   const setShowComponents = (value: boolean) => {
-    if (!value && selectedId()) setSelectedId(null);
+    if (!value && selectedId()) setSelectedIds([]);
     setShowComponentsRaw(value);
   };
   const toggleShowComponents = () => setShowComponents(!showComponents());
@@ -223,6 +269,7 @@ export function createPlacementStore(
 
   async function runSave(job: () => Promise<SaveResult>, rememberPath: boolean): Promise<void> {
     await serializeSave(async () => {
+      if (!doc()) return;
       saving = true;
       pendingSave = false;
       // The snapshot below includes every mutation made so far; anything that
@@ -235,13 +282,20 @@ export function createPlacementStore(
         const result = await job();
         dirty = mutationCount > snapshotCount;
         if (rememberPath) setProjectPath(result.path);
-        setSaveState("saved");
-        setStatusMessage(`Saved ${clockText(result.savedAt)}`);
+        setSaveState(dirty ? "dirty" : "saved");
+        setStatusMessage(dirty ? "Unsaved changes" : `Saved ${clockText(result.savedAt)}`);
       } catch (error) {
         dirty = true;
         retryable = !isValidationError(error);
         setSaveState("error");
-        setStatusMessage(`Save failed: ${errorMessage(error)}`);
+        // Typed backend errors carry the concrete reason (e.g. which
+        // validation rule failed, which blob is missing) - surface it so the
+        // status bar explains the refusal instead of naming a category.
+        const detail =
+          error instanceof ProjectBridgeError && error.detail
+            ? ` (${error.detail.slice(0, 200)})`
+            : "";
+        setStatusMessage(`Save failed: ${errorMessage(error)}${detail}`);
       } finally {
         saving = false;
         if (retryable && (dirty || pendingSave) && autosaveSettings.enabled) scheduleAutosave();
@@ -253,18 +307,55 @@ export function createPlacementStore(
    * queue, so requests run sequentially instead of overlapping. */
   async function saveNow(): Promise<void> {
     if (!doc()) return;
+    const session = projectSession();
+    if (electrical.queue().length && !await electrical.flush()) return;
+    if (session !== projectSession()) return;
     await runSave(() => api.save(doc()!), false);
   }
 
-  /** Manual save with the UI-side duplicate-refdes guard. */
+  /** Manual save with the UI-side refdes guards, mirroring the backend
+   * validator: no blank component IDs, no duplicates. */
   async function requestSave(): Promise<void> {
     if (!doc()) return;
+    const blank = doc()!.components.filter((component) => !component.refdes.trim()).length;
+    if (blank > 0) {
+      setSaveState("error");
+      setStatusMessage(`Save blocked: ${blank} marking${blank === 1 ? " has" : "s have"} no component ID - see Issues`);
+      return;
+    }
     if (duplicateRefdesSet().size > 0) {
       setSaveState("error");
-      setStatusMessage("Save blocked: fix duplicate refdes values first");
+      setStatusMessage("Save blocked: fix duplicate refdes values first - see Issues");
       return;
     }
     await saveNow();
+  }
+
+  /** Read-only dangling-asset probe for the Issues browser: checks every
+   * referenced hash through the same staging-then-container lookup the
+   * backend save performs, so a failure here predicts exactly which asset
+   * the next save would refuse. A browser preview has no backend - universal
+   * preview failures mean "unknown", never "dangling". */
+  async function probeAssets(): Promise<AssetUsage[]> {
+    const current = doc();
+    const readAsset = async (hash: string) => {
+      if (assets.checkAsset) {
+        if (!await assets.checkAsset(hash)) throw new ProjectBridgeError("missing_blob", "A referenced project asset is missing.");
+      } else await assets.readAsset(hash);
+    };
+    if (!current || !projectPath() || !readAsset) return [];
+    const usages = collectAssetUsages(current);
+    const probes = await Promise.allSettled(usages.map((usage) => readAsset(usage.hash)));
+    const allPreview =
+      probes.length > 0 &&
+      probes.every(
+        (probe) =>
+          probe.status === "rejected" &&
+          probe.reason instanceof ProjectBridgeError &&
+          probe.reason.code === "preview_unavailable",
+      );
+    if (allPreview) return [];
+    return usages.filter((_, index) => probes[index].status === "rejected");
   }
 
   /** Runs a dialog-backed flow, surfacing failures through `panelError`. */
@@ -293,10 +384,36 @@ export function createPlacementStore(
     return window.confirm(`This project has unsaved changes.${detail} Discard them and continue?`);
   }
 
+  /** The confirmation currently awaiting an answer through the app's
+   * modal; null when no flow is asking. */
+  const [pendingConfirmation, setPendingConfirmation] =
+    createSignal<ConfirmationRequest | null>(null);
+  let answerPending: ((accepted: boolean) => void) | null = null;
+
+  /** Asks through the in-app confirmation modal (ConfirmDialog), so the
+   * prompt keeps the app's theme, keyboard focus and focus restoration
+   * instead of depending on the webview's native dialog. Resolves once the
+   * UI answers; a second prompt while one is pending declines the first. */
+  function confirmInApp(request: ConfirmationRequest): Promise<boolean> {
+    answerPending?.(false);
+    return new Promise<boolean>((resolve) => {
+      answerPending = resolve;
+      setPendingConfirmation(request);
+    });
+  }
+
+  /** Delivers the UI's answer to the waiting flow and clears the modal. */
+  function answerConfirmation(accepted: boolean): void {
+    const answer = answerPending;
+    answerPending = null;
+    setPendingConfirmation(null);
+    answer?.(accepted);
+  }
+
   const newProjectFlow = () =>
     guarded(async () => {
       if (!confirmDiscardChanges()) return;
-      const path = await pickProjectSave("Untitled.pcbre");
+      const path = await pickProjectSave("Untitled.pcbrew");
       if (!path) return;
       await newProject(path, fileBaseName(path));
     });
@@ -314,6 +431,7 @@ export function createPlacementStore(
    * state, and cancellation leaves the current project active. */
   const importProjectFlow = () =>
     guarded(async () => {
+      if (electrical.queue().length && !await electrical.flush()) return;
       await saveChain;
       if (dirty) {
         if (!window.confirm("This project has unsaved changes. Save them before importing another project?")) {
@@ -327,20 +445,32 @@ export function createPlacementStore(
       }
       const source = await pickProjectImportSource();
       if (!source) return;
-      const destination = await pickProjectSave(`${fileBaseName(source)}-copy.pcbre`);
+      const destination = await pickProjectSave(`${fileBaseName(source)}-copy.pcbrew`);
       if (!destination) return;
-      const loaded = await api.importProjectCopy(source, destination);
-      resetFor(loaded);
-      setSaveState("idle");
-      setStatusMessage("Ready");
-      addRecent(loaded.path, loaded.doc.name);
+      if (!await finishElectricalBeforeLeave()) return;
+      try {
+      await serializeSave(async () => {
+        const previousMessage = statusMessage();
+        setStatusMessage("Importing project and verifying original images…");
+        try {
+          const loaded = await api.importProjectCopy(source, destination);
+          resetFor(loaded);
+          setSaveState("idle");
+          setStatusMessage("Ready");
+          addRecent(loaded.path, loaded.doc.name);
+        } catch (error) {
+          setStatusMessage(dirty ? "Unsaved changes" : previousMessage);
+          throw error;
+        }
+      });
+      } finally { electrical.release(); }
     });
 
   const saveAsFlow = () =>
     guarded(async () => {
       const current = doc();
       if (!current) return;
-      const path = await pickProjectSave(`${current.name}.pcbre`);
+      const path = await pickProjectSave(`${current.name}.pcbrew`);
       if (!path) return;
       await saveProjectAs(path);
     });
@@ -373,16 +503,35 @@ export function createPlacementStore(
     });
 
   /** Exports a standalone HTML report. Never touches saveState/dirty - the
-   * document did not change, so the transient status message is enough. */
+   * document did not change, so the transient status message is enough.
+   * Success attaches a "Show in folder" action that reveals the written
+   * file in the OS file manager; the action lives exactly as long as this
+   * status message does. */
   const exportHtmlFlow = () =>
     guarded(async () => {
+      if (electrical.queue().length && !await electrical.flush()) return;
+      if (!doc()) return;
+      const path = await pickHtmlExportPath(`${doc()!.name}.html`);
+      if (!path) return;
+      // The dialog await can span an autosave that swaps the document
+      // object; build from what is current NOW, not a pre-dialog snapshot.
       const current = doc();
       if (!current) return;
-      const path = await pickHtmlExportPath(`${current.name}.html`);
-      if (!path) return;
       const html = buildProjectHtml(current);
       await api.exportHtml(html, path);
-      setStatusMessage(`HTML exported to ${path}`);
+      setStatusMessage(`HTML exported to ${path}`, {
+        label: "Show in folder",
+        title: path,
+        run: async () => {
+          try {
+            await api.revealPath(path);
+          } catch (error) {
+            setStatusMessage(
+              `Could not open the file location: ${errorMessage(error)}`,
+            );
+          }
+        },
+      });
     });
 
   /** Saves a standalone copy of the current document under a chosen path.
@@ -390,19 +539,23 @@ export function createPlacementStore(
    * as they were (the document did not change). */
   const exportCopyFlow = () =>
     guarded(async () => {
+      if (electrical.queue().length && !await electrical.flush()) return;
+      if (!doc()) return;
+      const path = await pickProjectSave(`${doc()!.name}-copy.pcbre`);
+      if (!path) return;
+      // Same staleness guard as exportHtmlFlow: copy the post-dialog doc.
       const current = doc();
       if (!current) return;
-      const path = await pickProjectSave(`${current.name}-copy.pcbre`);
-      if (!path) return;
       await api.projectExportCopy(current, path);
       setStatusMessage(`Project copy exported to ${path}`);
     });
 
   /** Permanently deletes the open project file. Unsaved work is flushed
-   * first (nothing is lost by surprise); a declined confirm, a failed
+   * first (nothing is lost by surprise); a declined confirmation, a failed
    * flush, or a failed delete keeps the project open. */
   const deleteProjectFlow = () =>
     guarded(async () => {
+      if (electrical.queue().length && !await electrical.flush()) return;
       const target = projectPath();
       if (!doc() || !target) return;
       // Mirror closeProject: let any in-flight save settle before deciding.
@@ -415,17 +568,22 @@ export function createPlacementStore(
           return;
         }
       }
-      const message =
-        `Permanently delete ${target} from disk?` +
-        (wasDirty ? " Unsaved changes were saved first." : "") +
-        " This cannot be undone.";
-      if (!window.confirm(message)) return;
-      await api.projectDelete();
-      // Forget the file before resetting: the Projects tab remounts its
-      // recent list as the document clears, and it must not see a deleted
-      // file. Rust already cleared staged assets along with the container.
-      removeRecent(target);
-      clearProjectState();
+      const accepted = await confirmInApp({
+        title: "Delete project?",
+        message:
+          `Permanently delete ${target} from disk?` +
+          (wasDirty ? " Unsaved changes were saved first." : "") +
+          " This cannot be undone.",
+        confirmLabel: "Delete",
+      });
+      if (!accepted) return;
+      await serializeSave(async () => {
+        if (projectPath() !== target) return;
+        await api.projectDelete();
+        // Forget the file before the Projects recent list remounts.
+        removeRecent(target);
+        clearProjectState();
+      });
     });
 
   /** Opens a recent project by path. Unsaved work is flushed first -
@@ -433,6 +591,7 @@ export function createPlacementStore(
    * current project open (openProject only resets on success). */
   const openRecentFlow = (path: string) =>
     guarded(async () => {
+      if (electrical.queue().length && !await electrical.flush()) return;
       await saveChain;
       if (dirty) {
         if (!window.confirm(`This project has unsaved changes. Save them and open ${path}?`)) {
@@ -448,10 +607,26 @@ export function createPlacementStore(
     });
 
   /** Component selection clears the board-picture selection; an explicit null
-   * (empty-canvas click handled by the canvas) can reselect the board. */
+   * (empty-canvas click handled by the canvas) can reselect the board.
+   * Selecting one element collapses any multi-selection. */
   function selectComponent(id: string | null): void {
-    setSelectedId(id);
+    setSelectedIds(id ? [id] : []);
     if (id !== null) setBoardSelected(false);
+  }
+
+  /** Shift+click toggle: appends to the selection (click order preserved, so
+   * the reference stays first) or removes. The board-picture selection yields. */
+  function toggleSelected(id: string): void {
+    setSelectedIds((current) => (current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id]));
+    setBoardSelected(false);
+  }
+
+  /** Rubber-band commit: catches `ids` (document order) and appends the ones
+   * not already selected; whoever was selected first stays the reference. */
+  function selectMany(ids: string[]): void {
+    if (ids.length === 0) return;
+    setSelectedIds((current) => [...current, ...ids.filter((id) => !current.includes(id))]);
+    setBoardSelected(false);
   }
 
   function mutate(change: (draft: ProjectDoc) => void): void {
@@ -459,26 +634,83 @@ export function createPlacementStore(
     if (!current) return;
     const next: ProjectDoc = JSON.parse(JSON.stringify(current)) as ProjectDoc;
     change(next);
-    const markingIds=new Set(next.components.map(c=>c.id));for(const pcb of next.visualEditor?.pcbs??[])for(const c of pcb.components??[])if(c.markingId&&!markingIds.has(c.markingId))delete c.markingId;
-    if (JSON.stringify(next) === JSON.stringify(current)) return;
+    commitMutation(current,next);
+  }
+
+  // Only complete PCB snapshot replacements use this draft. Their callbacks
+  // replace PCB fields and synchronize marking metadata; geometry stays owned
+  // by the submitted snapshot, while unrelated project branches stay shared.
+  function mutateVisualSnapshots(change: (draft: ProjectDoc) => void): void {
+    const current = doc();
+    if (!current) return;
+    const next: ProjectDoc = {
+      ...current,
+      components: current.components.map((c) => ({ ...c })),
+      ...(current.visualEditor
+        ? {
+            visualEditor: {
+              ...current.visualEditor,
+              pcbs: current.visualEditor.pcbs.map((p) => ({ ...p })),
+            },
+          }
+        : {}),
+    };
+    change(next);
+    next.components = next.components.map((c, i) =>
+      jsonEqual(c, current.components[i]) ? current.components[i] : c,
+    );
+    if (next.visualEditor)
+      next.visualEditor.pcbs = next.visualEditor.pcbs.map((p, i) =>
+        jsonEqual(p, current.visualEditor?.pcbs[i])
+          ? current.visualEditor!.pcbs[i]
+          : p,
+      );
+    commitMutation(current, next);
+  }
+
+  function commitMutation(current: ProjectDoc, next: ProjectDoc): void {
+    const markingIds = new Set(next.components.map((c) => c.id));
+    if (next.visualEditor) {
+      const pcbs = next.visualEditor.pcbs.map((p) => {
+        if (
+          !p.components?.some((c) => c.markingId && !markingIds.has(c.markingId))
+        )
+          return p;
+        return {
+          ...p,
+          components: p.components.map((c) => {
+            if (!c.markingId || markingIds.has(c.markingId)) return c;
+            const clean = { ...c };
+            delete clean.markingId;
+            return clean;
+          }),
+        };
+      });
+      next.visualEditor = { ...next.visualEditor, pcbs };
+    }
+    if (jsonEqual(next, current)) return;
     // Asset GC runs on save. History never resurrects blobs that may have
     // been collected: crossing an asset-reference boundary clears history.
     if (assetReferences(next) !== assetReferences(current)) clearHistory();
-    else { undoStack.push(current); if (undoStack.length > HISTORY_LIMIT) undoStack.shift(); redoStack.length = 0; refreshHistory(); }
+    else {
+      undoStack.push(current);
+      if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
+      redoStack.length = 0;
+      refreshHistory();
+    }
     setDoc(next);
     markDirty();
   }
-
   function restoreHistory(from: ProjectDoc[], to: ProjectDoc[]): void {
     const current = doc(), previous = from.pop();
     if (!current || !previous) return;
     to.push(current);
     setDoc(previous);
-    setSelectedId(null); setBoardSelected(false); setCropDraft(null);
+    setSelectedIds([]); setBoardSelected(false); setCropDraft(null);
     refreshHistory(); markDirty();
   }
-  const undo = () => restoreHistory(undoStack, redoStack);
-  const redo = () => restoreHistory(redoStack, undoStack);
+  const undo = () => electrical.queue().length ? electrical.cancel() : restoreHistory(undoStack, redoStack);
+  const redo = () => { if (!electrical.queue().length) restoreHistory(redoStack, undoStack); };
 
   /** Project metadata edits. Names are trimmed and cannot be emptied; the
    * description is capped client-side (Rust stays the authority). A
@@ -507,31 +739,56 @@ export function createPlacementStore(
     doc()?.components.find((component) => component.id === id);
 
   async function newProject(path: string, name: string): Promise<void> {
-    const loaded = await api.newProject(path, name);
-    resetFor(loaded);
-    setStatusMessage(`Saved ${clockText()}`);
-    setSaveState("saved");
-    addRecent(loaded.path, loaded.doc.name);
+    if (!await finishElectricalBeforeLeave()) return;
+    try {
+    await serializeSave(async () => {
+      const loaded = await api.newProject(path, name);
+      resetFor(loaded);
+      setStatusMessage(`Saved ${clockText()}`);
+      setSaveState("saved");
+      addRecent(loaded.path, loaded.doc.name);
+    });
+    } finally { electrical.release(); }
   }
 
   async function openProject(path: string): Promise<void> {
-    const loaded = await api.openProject(path);
-    resetFor(loaded);
-    setSaveState("idle");
-    setStatusMessage("Ready");
-    addRecent(loaded.path, loaded.doc.name);
+    if (!await finishElectricalBeforeLeave()) return;
+    try {
+    await serializeSave(async () => {
+      const loaded = await api.openProject(path);
+      resetFor(loaded);
+      setSaveState("idle");
+      setStatusMessage("Ready");
+      addRecent(loaded.path, loaded.doc.name);
+    });
+    } finally { electrical.release(); }
   }
 
   function resetFor(loaded: LoadedProject): void {
+    answerConfirmation(false); // a prompt about the previous project is moot
     clearHistory();
     componentClipboard = null; // a copied marking never crosses projects
+    setPendingPlacement(null);
     setProjectSession((session) => session + 1);
     clearTimer();
     dirty = false;
     pendingSave = false;
-    setDoc(normalizeMappingTabs({ ...loaded.doc, visualEditor: loaded.doc.visualEditor ?? initialVisualEditor() }));
+    const visualEditor = loaded.doc.visualEditor ?? initialVisualEditor();
+    // Native hydration can return identical snapshots as separate JS objects.
+    // Intern them once on open so both workers reuse geometry across placements.
+    const definitions = new Map<string,ComponentDefinition>();
+    const pcbs = visualEditor.pcbs.map(pcb => {
+      if (!pcb.components?.length) return pcb;
+      return { ...pcb, components: pcb.components.map(component => {
+        const key = JSON.stringify(component.definition);
+        const shared = definitions.get(key);
+        if (!shared) { definitions.set(key,component.definition); return component; }
+        return shared === component.definition ? component : { ...component, definition: shared };
+      }) };
+    });
+    setDoc(normalizeMappingTabs({ ...loaded.doc, visualEditor: { ...visualEditor, pcbs } }));
     setProjectPath(loaded.path);
-    setSelectedId(null);
+    setSelectedIds([]);
     setBoardSelected(false);
     setTool("select");
     setCropDraft(null);
@@ -542,28 +799,36 @@ export function createPlacementStore(
    * in-flight save so saves never overlap. A successful save-as records the
    * new target as the most recent project. */
   async function saveProjectAs(path: string): Promise<void> {
-    const current = doc();
-    if (!current) return;
-    const snapshot: ProjectDoc = { ...current, name: fileBaseName(path) };
-    await runSave(() => api.saveAs(snapshot, path), true);
+    if (!doc()) return;
+    if (electrical.queue().length && !await electrical.flush()) return;
+    let current: ProjectDoc | null = null;
+    let snapshot: ProjectDoc | null = null;
+    await runSave(() => {
+      // Capture inside the queue, alongside runSave's revision count.
+      current = doc()!;
+      snapshot = { ...current, name: fileBaseName(path) };
+      return api.saveAs(snapshot, path);
+    }, true);
     // Adopt the renamed doc only if nothing mutated while the save ran.
-    if (doc() === current) setDoc(snapshot);
+    if (saveState() !== "error" && doc() === current && snapshot) setDoc(snapshot);
     const savedPath = projectPath();
-    if (saveState() !== "error" && savedPath) addRecent(savedPath, snapshot.name);
+    if (saveState() !== "error" && savedPath === path) addRecent(savedPath, fileBaseName(path));
   }
 
   /** Full reset after the Rust side closed/cleared the project: document,
    * path, selection, tool, pending crop, and the save pipeline go idle. */
   function clearProjectState(): void {
+    answerConfirmation(false); // a prompt about the closed project is moot
     clearHistory();
     componentClipboard = null;
+    setPendingPlacement(null);
     setProjectSession((session) => session + 1);
     clearTimer();
     dirty = false;
     pendingSave = false;
     setDoc(null);
     setProjectPath(null);
-    setSelectedId(null);
+    setSelectedIds([]);
     setBoardSelected(false);
     setTool("select");
     setCropDraft(null);
@@ -572,12 +837,27 @@ export function createPlacementStore(
   }
 
   async function closeProject(): Promise<void> {
+    if (!await finishElectricalBeforeLeave()) return;
+    try {
     // Let any in-flight (or queued) save settle before deciding; a pending
     // autosave timer is cancelled below and would no-op without a doc anyway.
-    await saveChain;
-    if (doc() && !confirmDiscardChanges()) return;
-    await api.close();
-    clearProjectState();
+    await serializeSave(async () => {
+      if (doc() && !confirmDiscardChanges()) return;
+      await api.close();
+      clearProjectState();
+    });
+    } finally { electrical.release(); }
+  }
+
+  async function finishElectricalBeforeLeave(forceSave = false): Promise<boolean> {
+    const hadPending = forceSave || electrical.queue().length > 0;
+    if (!await electrical.flush(true)) { electrical.release(); return false; }
+    if (hadPending) {
+      await saveChain;
+      if (dirty) await saveNow();
+      if (dirty || saveState() === "error") { electrical.release(); return false; }
+    }
+    return true;
   }
 
   function registerAsset(asset: AssetInfo): void {
@@ -605,7 +885,7 @@ export function createPlacementStore(
       tab?.boardIds.push(id);
       draft.activeBoardId = id;
     });
-    setSelectedId(null);
+    setSelectedIds([]);
     setBoardSelected(false);
   }
 
@@ -658,13 +938,16 @@ export function createPlacementStore(
   }
 
   /** Quarter-turn rotation (`quarters × 90°`, e.g. ±1) wrapping into
-   * [0, 360); exact-integer results when starting from whole degrees.
+   * [0, 360). The result rounds to one decimal like rotateBoardBy, so a
+   * board carrying a noisy imported rotation (e.g. 27.333°) snaps back to
+   * a clean 117.3 instead of accumulating float residue.
    * Transform field only; locked boards are rejected by updateBoard. */
   function rotateBoard(id: string, quarters: number): void {
     const current = doc()?.boards.find((entry) => entry.id === id);
     if (!current) return;
     const rotation = effectiveBoardTransform(current).rotation;
-    const next = (((rotation + quarters * 90) % 360) + 360) % 360;
+    const wrapped = (((rotation + quarters * 90) % 360) + 360) % 360;
+    const next = (Math.round(wrapped * 10) / 10) % 360;
     updateBoard(id, { rotation: next });
   }
 
@@ -695,6 +978,26 @@ export function createPlacementStore(
     updateBoard(id, { scale: clamp(Math.round(percent), 10, 800) });
   }
 
+  /** Clears the board's crop, restoring the full picture (the crop tool
+   * can only ever set one; this is the only way back to uncropped). */
+  function clearBoardCrop(id: string): void {
+    updateBoard(id, { crop: undefined });
+  }
+
+  /** Scene picture stacking: pictures draw in board order, last on top.
+   * Locked pictures stay put (read-only like every other transform). */
+  function reorderBoard(id: string, toFront: boolean): void {
+    const current = doc()?.boards.find((entry) => entry.id === id);
+    if (!current || current.locked) return;
+    mutate((draft) => {
+      const board = draft.boards.find((entry) => entry.id === id);
+      if (!board) return;
+      draft.boards = draft.boards.filter((entry) => entry.id !== id);
+      if (toFront) draft.boards.push(board);
+      else draft.boards.unshift(board);
+    });
+  }
+
   function deleteBoard(id: string): void {
     mutate((draft) => {
       draft.boards = draft.boards.filter((board) => board.id !== id);
@@ -704,9 +1007,11 @@ export function createPlacementStore(
         draft.activeBoardId = draft.mappingTabs?.find((tab) => tab.id === draft.activeMappingTabId)?.boardIds[0];
       }
     });
-    setSelectedId(null);
+    setSelectedIds([]);
     setBoardSelected(false);
     setCropDraft(null);
+    // A paste ghost aimed at the emptied scene has no board left to land on.
+    if (!sceneBoards().length) setPendingPlacement(null);
   }
 
   function activateBoard(id: string): void {
@@ -715,7 +1020,7 @@ export function createPlacementStore(
     mutate((draft) => {
       draft.activeBoardId = id;
     });
-    setSelectedId(null);
+    setSelectedIds([]);
     setBoardSelected(false);
     // The pending crop targeted the previously active board; without this it
     // would silently apply to the newly activated one.
@@ -733,10 +1038,20 @@ export function createPlacementStore(
     });
   };
   const sceneComponents = () => doc()?.components.filter((component) => component.mappingTabId === activeMappingTab()?.id) ?? [];
+  /** View-only orientation changes (docs/decisions/0016-board-mapping-view-orientation.md):
+   * like zoom and pan they touch neither the document, the undo history nor
+   * the save state, and each tab keeps its own through the per-tab view memory. */
+  function turnView(op: ViewTurn): void {
+    setView(reorientScene(view(), viewport(), sceneBoards(), sceneComponents(), turn(view().orientation, op)));
+  }
+  function resetViewOrientation(): void {
+    setView(reorientScene(view(), viewport(), sceneBoards(), sceneComponents(), UPRIGHT));
+  }
   function clearSceneSelection(): void {
-    setSelectedId(null);
+    setSelectedIds([]);
     setBoardSelected(false);
     setCropDraft(null);
+    setPendingPlacement(null); // a pending ghost belongs to its scene
     setTool("select");
   }
   function addMappingTab(): void {
@@ -850,7 +1165,7 @@ export function createPlacementStore(
       copy.shape = moveShape(original.shape, 12, 12);
       draft.components.push(copy);
     });
-    setSelectedId(newId);
+    setSelectedIds([newId]);
     return newId;
   }
 
@@ -862,6 +1177,11 @@ export function createPlacementStore(
 
   /** Internal clipboard: one copied component marking. */
   let componentClipboard: Component | null = null;
+
+  /** Pending paste: the copied marking rides the cursor as a transparent
+   * ghost (the canvas draws it); a click commits it where clicked, Escape
+   * cancels. Reactive so the canvas repaints the ghost. */
+  const [pendingPlacement, setPendingPlacement] = createSignal<Component | null>(null);
 
   /** Stashes a deep clone of the component as the paste source. Copying a
    * locked component is allowed (read-only); the paste always comes out
@@ -879,38 +1199,69 @@ export function createPlacementStore(
     return componentClipboard !== null && sceneBoards().length > 0;
   }
 
-  /** Pastes the clipboard marking into the ACTIVE scene: fresh id and refdes,
-   * unlocked, offset +12/+12 like Ctrl+D, one undo entry, and the copy is
-   * selected. Pasting into a different mapping tab re-targets the marking to
-   * that tab (its active board, else its first board). Null when there is
-   * nothing to paste or no board in the active scene. */
-  function pasteComponent(): string | null {
-    const source = componentClipboard;
+  /** Arms the clipboard marking as a pending paste: it rides the cursor as a
+   * transparent ghost and a click commits it where clicked. False when there
+   * is nothing to paste or the ACTIVE scene has no board image. Re-arming
+   * replaces any pending ghost. */
+  function armComponentPaste(): boolean {
+    if (!canPasteComponent()) return false;
+    const copy = JSON.parse(JSON.stringify(componentClipboard)) as Component;
+    copy.locked = false;
+    setPendingPlacement(copy);
+    return true;
+  }
+
+  /** Drops the pending paste ghost without committing anything. */
+  function cancelComponentPlacement(): void {
+    setPendingPlacement(null);
+  }
+
+  /** Rotates the pending paste ghost 90° clockwise about its own center, so
+   * it keeps riding the cursor at the same spot. False when nothing is
+   * pending. */
+  function rotatePendingPlacement(): boolean {
+    const ghost = pendingPlacement();
+    if (!ghost) return false;
+    setPendingPlacement({ ...ghost, shape: rotateShape(ghost.shape, "cw") });
+    return true;
+  }
+
+  /** Commits the pending paste ghost with its shape CENTER at `center`
+   * (scene coordinates): fresh id and refdes, unlocked, retargeted to the
+   * ACTIVE tab (its active board, else its first board), one undo entry, and
+   * the copy is selected. Null when nothing is pending or the active scene
+   * has no board. */
+  function commitComponentPlacement(center: Point): string | null {
+    const ghost = pendingPlacement();
     const current = doc();
-    if (!source || !current || !canPasteComponent()) return null;
-    const type = current.types.find((entry) => entry.id === source.typeId);
+    if (!ghost || !current) return null;
+    const type = current.types.find((entry) => entry.id === ghost.typeId);
     const refdes = nextRefdes(type?.prefix ?? "X", current.components);
     const newId = uid("c");
     mutate((draft) => {
       const tab = draft.mappingTabs?.find((entry) => entry.id === draft.activeMappingTabId);
       const boardIds = tab?.boardIds ?? [];
-      const boardId = boardIds.includes(source.boardId)
-        ? source.boardId
+      const boardId = boardIds.includes(ghost.boardId)
+        ? ghost.boardId
         : draft.activeBoardId && boardIds.includes(draft.activeBoardId)
           ? draft.activeBoardId
           : boardIds[0];
       if (!boardId) return;
-      const copy = JSON.parse(JSON.stringify(source)) as Component;
+      const copy = JSON.parse(JSON.stringify(ghost)) as Component;
       copy.id = newId;
       copy.refdes = refdes;
       copy.locked = false;
-      copy.shape = moveShape(copy.shape, 12, 12);
+      // The ghost was drawn with its center on the cursor: commit exactly
+      // there instead of the old fixed +12/+12 offset.
+      const box = bbox(copy.shape);
+      copy.shape = moveShape(copy.shape, center.x - (box.x + box.w / 2), center.y - (box.y + box.h / 2));
       copy.boardId = boardId;
       copy.mappingTabId = draft.activeMappingTabId;
       draft.components.push(copy);
     });
     if (!findComponent(newId)) return null; // mutate no-op guard tripped
-    setSelectedId(newId);
+    setPendingPlacement(null);
+    setSelectedIds([newId]);
     return newId;
   }
 
@@ -921,7 +1272,86 @@ export function createPlacementStore(
       draft.components = draft.components.filter((component) => component.id !== id);
       for(const pcb of draft.visualEditor?.pcbs??[])for(const c of pcb.components??[])if(c.markingId===id)delete c.markingId;
     });
-    if (selectedId() === id) setSelectedId(null);
+    if (selectedIds().includes(id)) setSelectedIds((selection) => selection.filter((entry) => entry !== id));
+  }
+
+  /** Multi-selection delete: unlocked members only, ONE mutate (one undo
+   * entry), visual-editor marking links pruned like the single delete.
+   * Locked members survive and stay selected. */
+  function deleteComponents(ids: string[]): void {
+    const targets = new Set(ids.filter((id) => {
+      const component = findComponent(id);
+      return Boolean(component && !component.locked);
+    }));
+    if (targets.size === 0) return;
+    mutate((draft) => {
+      draft.components = draft.components.filter((component) => !targets.has(component.id));
+      for (const pcb of draft.visualEditor?.pcbs ?? []) for (const c of pcb.components ?? []) if (c.markingId && targets.has(c.markingId)) delete c.markingId;
+    });
+    setSelectedIds((selection) => selection.filter((id) => !targets.has(id)));
+  }
+
+  /** Batch shape commit for group gestures (multi-drag, arrow-key nudge):
+   * ONE mutate so undo steps one gesture no matter how many shapes moved.
+   * Locked members are skipped. */
+  function updateComponentShapes(patches: Array<{ id: string; shape: Shape }>): void {
+    if (patches.length === 0) return;
+    mutate((draft) => {
+      for (const patch of patches) {
+        const component = draft.components.find((entry) => entry.id === patch.id);
+        if (!component || component.locked) continue;
+        component.shape = patch.shape;
+      }
+    });
+  }
+
+  /** Aligns every other UNLOCKED selected marking to the FIRST selected
+   * element (the reference): its bbox edge/center provides the target.
+   * Vertical: left/horizontal-center/right (shared X); Horizontal:
+   * top/middle/bottom (shared Y). One mutate → one undo entry; the
+   * selection survives so vertical and horizontal can be chained. Locked
+   * members never move; a locked reference is fine (it stays put). */
+  function alignSelected(mode: AlignMode): void {
+    const ids = selectedIds();
+    if (ids.length < 2) return;
+    const reference = findComponent(ids[0]);
+    if (!reference) return;
+    const target = alignReference(reference.shape, mode);
+    mutate((draft) => {
+      for (const id of ids.slice(1)) {
+        const component = draft.components.find((entry) => entry.id === id);
+        if (!component || component.locked) continue;
+        const { dx, dy } = alignOffset(component.shape, target, mode);
+        if (dx === 0 && dy === 0) continue;
+        component.shape = moveShape(component.shape, dx, dy);
+      }
+    });
+  }
+
+  /** Matches the size of every other UNLOCKED selected rect/ellipse marking
+   * to the FIRST selected element (the reference, same convention as
+   * alignSelected): its bbox extents are copied, each target resized about
+   * its own center so nothing moves. One mutate → one undo entry; the
+   * selection survives so matches and alignment can be chained. Locked
+   * members never resize (a locked reference is fine), and any member whose
+   * shape kind differs from the reference — or a polygon anywhere — is
+   * skipped defensively; the menu screens this, the store stays robust. */
+  function matchSelectedSizes(mode: SizeMatchMode): void {
+    const ids = selectedIds();
+    if (ids.length < 2) return;
+    const reference = findComponent(ids[0]);
+    if (!reference) return;
+    const kind = shapeKind(reference.shape);
+    if (kind === "polygon") return;
+    const size = bbox(reference.shape);
+    mutate((draft) => {
+      for (const id of ids.slice(1)) {
+        const component = draft.components.find((entry) => entry.id === id);
+        if (!component || component.locked || shapeKind(component.shape) !== kind) continue;
+        const next = matchShapeSize(component.shape, size.w, size.h, mode);
+        if (next) component.shape = next;
+      }
+    });
   }
 
   function bringToFront(id: string): void {
@@ -979,11 +1409,55 @@ export function createPlacementStore(
     const current = doc();
     return current ? duplicateRefdes(current.components) : new Set<string>();
   };
+  /** Tab-scoped duplicate rule for one marking: true when another marking on
+   * the SAME mapping tab shares its exact refdes (the same ID on another tab
+   * is the same part in another photo, never a conflict). */
+  const refdesClashes = (component: Component | null | undefined): boolean => {
+    const current = doc();
+    if (!current || !component || !component.refdes.trim()) return false;
+    const tab = component.mappingTabId ?? "";
+    return current.components.some((other) =>
+      other.id !== component.id &&
+      other.refdes === component.refdes &&
+      (other.mappingTabId ?? "") === tab,
+    );
+  };
   const typeById = (id: string) => doc()?.types.find((type) => type.id === id);
   const componentCount = (boardId: string) =>
     doc()?.components.filter((component) => component.boardId === boardId).length ?? 0;
 
-  const visual = createVisualActions(doc, mutate);
+  const visual = createVisualActions(doc, mutate, mutateVisualSnapshots);
+  const replaceValidatedPcb = visual.replacePcb;
+  const replaceValidatedPcbs = visual.replacePcbs;
+  const electrical = createElectricalService({
+    boards: () => doc()?.visualEditor?.pcbs ?? [], session: projectSession,
+    commit: pcb => replaceValidatedPcb(pcb), commitMany: replaceValidatedPcbs, status: setStatusMessage, worker,
+  });
+  const committedActivePcb = visual.activePcb;
+  visual.activePcb = () => {
+    const pcb = committedActivePcb();
+    return electrical.enabled && pcb ? electrical.preview(pcb.id) ?? pcb : pcb;
+  };
+  if (electrical.enabled) {
+    visual.replacePcbs = values => {
+      if(!values.length)return;
+      electrical.enqueue(values[0].id,{kind:"batch",edits:values.flatMap(next=>{
+        const previous=visual.editor()?.pcbs.find(p=>p.id===next.id);
+        if (!previous) return [];
+        const definitions = new Map(previous.components?.map(c=>[c.id,c.definition]));
+        const seeds = (next.components??[]).filter(c=>!jsonEqual(definitions.get(c.id),c.definition)).flatMap(c=>c.terminals.map(t=>`${c.id}:${t.number}`));
+        return [{pcbId:next.id,edit:{kind:"geometry" as const,changes:diff(electricalPcb(previous),electricalPcb(next)),seeds,component:true,adopt:true,auto:false}}];
+      })},"Edit components");
+    };
+    visual.replacePcb = next => {
+      const previous=electrical.preview(next.id);
+      if(previous)electrical.edit(previous,next,[],true,false);
+    };
+    visual.replaceCopper = (id,value) => {
+      const previous=electrical.preview(id);
+      if(previous)electrical.edit(previous,{...previous,...value},[],true,false);
+    };
+  }
   const [visualLoadingMessage, setVisualLoadingMessage] = createSignal<string | null>(null);
   const addVisualImageFlow = (explicitPaths?: string[]) => guarded(async () => {
     const session = projectSession();
@@ -1022,19 +1496,24 @@ export function createPlacementStore(
     }
   });
   return {
-    visual, addVisualImageFlow, visualLoadingMessage,
-    undo, redo, canUndo, canRedo, sceneComponents,
+    visual, electrical, finishElectricalBeforeLeave, addVisualImageFlow, visualLoadingMessage,
+    undo, redo, canUndo: () => electrical.queue().length > 0 || canUndo(), canRedo: () => !electrical.queue().length && canRedo(), sceneComponents,
     doc,
     projectPath,
     projectSession,
     saveState,
     statusMessage,
+    statusAction,
     panelError,
+    pendingConfirmation,
+    answerConfirmation,
     tool,
     selectedId,
+    selectedIds,
     boardSelected,
     view,
     typeManagerOpen,
+    componentListOpen,
     drawTypeId,
     viewport,
     showComponents,
@@ -1070,13 +1549,26 @@ export function createPlacementStore(
     rotateBoardBy,
     flipBoard,
     setBoardScale,
+    clearBoardCrop,
+    bringBoardToFront: (id: string) => reorderBoard(id, true),
+    sendBoardToBack: (id: string) => reorderBoard(id, false),
     addComponent,
     updateComponent,
+    updateComponentShapes,
     duplicateComponent,
     copyComponent,
     canPasteComponent,
-    pasteComponent,
+    pendingPlacement,
+    armComponentPaste,
+    cancelComponentPlacement,
+    rotatePendingPlacement,
+    commitComponentPlacement,
     deleteComponent,
+    deleteComponents,
+    alignSelected,
+    matchSelectedSizes,
+    toggleSelected,
+    selectMany,
     bringToFront,
     sendToBack,
     addType,
@@ -1087,7 +1579,10 @@ export function createPlacementStore(
     setSelectedId: selectComponent,
     setBoardSelected,
     setView,
+    turnView,
+    resetViewOrientation,
     setTypeManagerOpen,
+    setComponentListOpen,
     setDrawTypeId,
     setViewport,
     setCropDraft,
@@ -1101,9 +1596,11 @@ export function createPlacementStore(
     renameMappingTab,
     deleteMappingTab,
     duplicateRefdesSet,
+    refdesClashes,
+    probeAssets,
     typeById,
     componentCount,
-    dispose: clearTimer,
+    dispose: () => { clearTimer(); electrical.dispose(); },
   };
 }
 

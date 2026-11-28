@@ -6,7 +6,9 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 
 const PREVIEW_MESSAGE = "File pickers are available in the desktop app.";
 
-const PROJECT_FILTERS = [{ name: "PCB RE Studio project", extensions: ["pcbre"] }];
+const PROJECT_FILTERS = [{ name: "PCB RE Studio projects", extensions: ["pcbrew", "pcbre"] }];
+const WORKING_FILTERS = [{ name: "PCB RE Studio working project", extensions: ["pcbrew"] }];
+const ARCHIVE_FILTERS = [{ name: "PCB RE Studio portable archive", extensions: ["pcbre"] }];
 const IMAGE_FILTERS = [{ name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "bmp"] }];
 const DATASHEET_FILTERS = [{ name: "Datasheets", extensions: ["pdf"] }];
 const HTML_FILTERS = [{ name: "HTML document", extensions: ["html"] }];
@@ -69,8 +71,8 @@ export function pickProjectImportSource(): Promise<string | null> {
   return pickOpen(PROJECT_FILTERS);
 }
 
-export function pickProjectSave(defaultName = "Untitled.pcbre"): Promise<string | null> {
-  return pickSave(defaultName, PROJECT_FILTERS);
+export function pickProjectSave(defaultName = "Untitled.pcbrew"): Promise<string | null> {
+  return pickSave(defaultName, /\.pcbre$/i.test(defaultName) ? ARCHIVE_FILTERS : WORKING_FILTERS);
 }
 
 export function pickImageImport(): Promise<string | null> {

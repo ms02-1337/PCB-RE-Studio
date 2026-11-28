@@ -1,15 +1,19 @@
 // Standalone HTML report builder (pure): renders a .pcbre document as one
 // self-contained HTML file. Every user-derived string passes through
-// escapeHtml; image blobs are referenced ONLY via `@@ASSET:<hash>.<ext>@@`
-// tokens (see assetToken), which the Rust writer replaces with base64 data
-// URIs. The embedded script is tiny, dependency-free vanilla JS because the
-// file opens from file:// in the user's browser, outside the app CSP.
+// escapeHtml; image blobs are referenced ONLY via `<img data-asset>` plus
+// one `@@ASSET:<hash>.<ext>@@` token per UNIQUE hash in a JSON registry
+// script (see assetToken/buildProjectHtml), which the Rust writer replaces
+// with base64 data URIs - the startup script distributes each single-copy
+// URI to its images. The embedded script is tiny, dependency-free vanilla
+// JS because the file opens from file:// in the user's browser, outside
+// the app CSP.
 
 import type { Board, Component, CropRect, ProjectDoc, Shape } from "./projectDoc";
 import { normalizeMappingTabs, UNASSIGNED_TYPE_ID } from "./projectDoc";
 import { labelColor } from "./color";
 import { sceneBounds, labelFontSize } from "./sceneGeometry";
 import { displaySize } from "./boardTransform";
+import { withOhms } from "./resistance";
 import type { BBox } from "./geometry";
 
 export function escapeHtml(value: string): string {
@@ -21,12 +25,24 @@ export function escapeHtml(value: string): string {
     .replace(/'/g, "&#39;");
 }
 
+/** The lowercase image extension of a stored asset filename, defaulting to
+ * `png` when the name has no usable extension. */
+export function assetExt(name: string): string {
+  const dot = name.lastIndexOf(".");
+  const ext = (dot >= 0 ? name.slice(dot + 1) : "").toLowerCase();
+  return ext || "png";
+}
+
 /** The one place asset tokens are built: `@@ASSET:<hash>.<ext>@@`. The
  * extension comes from the stored asset filename. */
 export function assetToken(hash: string, name: string): string {
-  const dot = name.lastIndexOf(".");
-  const ext = (dot >= 0 ? name.slice(dot + 1) : "").toLowerCase();
-  return `@@ASSET:${hash}.${ext || "png"}@@`;
+  return `@@ASSET:${hash}.${assetExt(name)}@@`;
+}
+
+/** The registry key for an asset: `<hash>.<ext>`. `<img data-asset>` points
+ * at it; the Rust writer replaces the matching registry token. */
+function assetKey(hash: string, name: string): string {
+  return `${hash}.${assetExt(name)}`;
 }
 
 function esc(value: string | undefined): string {
@@ -91,7 +107,7 @@ function componentSvg(doc: ProjectDoc, index: number, component: Component): str
   const halo = text === "#111827" ? "#f9fafb" : "#111827";
   const center = { x: box.x + box.w / 2, y: box.y + box.h / 2 };
   const fontSize = labelFontSize(box.w, box.h, component.refdes.length);
-  const part = component.partNumber || component.value || "";
+  const part = component.partNumber || withOhms(type.name, component.value) || "";
   return `      <g class="comp" data-index="${index}" tabindex="0" role="button"
          data-refdes="${esc(component.refdes)}" data-type="${esc(type.name)}"
          data-part="${esc(part)}" data-marking="${esc(component.marking ?? "")}">
@@ -103,7 +119,12 @@ function componentSvg(doc: ProjectDoc, index: number, component: Component): str
 function componentDetails(doc: ProjectDoc, index: number, component: Component): string {
   const type = typeOf(doc, component.typeId);
   const photoHashes = [...new Set(component.imageHashes ?? (component.imageHash ? [component.imageHash] : []))];
-  const photo = photoHashes.map((hash) => `<button type="button" class="photo-open" aria-label="Enlarge photo of ${esc(component.refdes)}"><img class="photo" src="${assetToken(hash, doc.assets[hash]?.name ?? "photo.png")}" alt="Photo of ${esc(component.refdes)}" /></button>`).join("\n");
+  const photo = photoHashes
+    .map(
+      (hash) =>
+        `<button type="button" class="photo-open" aria-label="Enlarge photo of ${esc(component.refdes)}"><img class="photo" data-asset="${assetKey(hash, doc.assets[hash]?.name ?? "photo.png")}" alt="Photo of ${esc(component.refdes)}" /></button>`,
+    )
+    .join("\n");
   const datasheet = component.datasheetUrl
     ? isHttpUrl(component.datasheetUrl)
       ? `<a href="${esc(component.datasheetUrl)}" target="_blank" rel="noreferrer">${esc(component.datasheetUrl)}</a>`
@@ -119,7 +140,7 @@ function componentDetails(doc: ProjectDoc, index: number, component: Component):
       </dl>
       <table>
         ${field("Part number", component.partNumber)}
-        ${field("Value", component.value)}
+        ${field("Value", withOhms(type.name, component.value))}
         ${field("Marking", component.marking)}
         ${field("Package", component.pkg)}
         ${field("Manufacturer", component.manufacturer)}
@@ -143,12 +164,12 @@ function boardSection(doc: ProjectDoc, board: Board, boardIndex: number, left: n
   // its scaled AABB fills the frame for any θ.
   const transform = `scale(${num(factor)}) scaleX(${flipX}) scaleY(${flipY}) rotate(${num(board.rotation ?? 0)}deg)`;
   const asset = doc.assets[board.assetHash];
-  const imgToken = assetToken(board.assetHash, asset?.name ?? "board.png");
+  const assetName = asset?.name ?? "board.png";
   return `  <article class="scene-image" data-image="${boardIndex}" aria-label="${esc(board.name)}" style="left:${num(left)}px;top:${num(top)}px">
     <div class="frame" style="width:${num(frameWidth)}px;height:${num(frameHeight)}px">
       <div class="clip" style="left:calc(50% - ${crop.w / 2}px);top:calc(50% - ${crop.h / 2}px);width:${crop.w}px;height:${crop.h}px;transform:${transform}">
         <div class="inner" style="width:${board.width}px;height:${board.height}px;transform:translate(${-crop.x}px, ${-crop.y}px)">
-          <img src="${imgToken}" alt="${esc(board.name)} picture" width="${board.width}" height="${board.height}" draggable="false" />
+          <img data-asset="${assetKey(board.assetHash, assetName)}" alt="${esc(board.name)} picture" width="${board.width}" height="${board.height}" draggable="false" />
         </div>
       </div>
     </div>
@@ -167,7 +188,7 @@ header.page .meta { color: var(--muted); font-size: 11px; margin: 0; min-width: 
 .tabs button { flex: 0 0 auto; white-space: nowrap; padding: 6px 14px; background: transparent; border: 1px solid var(--border); color: var(--text); cursor: pointer; }
 .tabs button[aria-selected="true"] { background: var(--raised); border-color: var(--accent); }
 .report-workspace { display: flex; flex: 1; min-height: 0; min-width: 0; }
-main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; touch-action: none; user-select: none; }
+main { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; touch-action: none; user-select: none; cursor: grab; }
 main.is-panning { cursor: grabbing; }
 .board { width: 100%; height: 100%; }
 .board[hidden] { display: none; }
@@ -235,6 +256,18 @@ a { color: var(--accent); }
 
 const SCRIPT = `(function () {
   "use strict";
+  // Every image references its blob once, through the JSON registry above:
+  // assign each data-asset img its (single-copy) data URI before anything
+  // else runs. A malformed registry must not break the report.
+  var registryElement = document.getElementById("pcb-re-assets");
+  if (registryElement) {
+    var assets = {};
+    try { assets = JSON.parse(registryElement.textContent || "{}"); } catch (error) { assets = {}; }
+    document.querySelectorAll("img[data-asset]").forEach(function (img) {
+      var uri = assets[img.getAttribute("data-asset")];
+      if (uri) img.src = uri;
+    });
+  }
   var tabs = Array.prototype.slice.call(document.querySelectorAll(".tabs button"));
   var sections = Array.prototype.slice.call(document.querySelectorAll("section.board"));
   var viewport = document.getElementById("scene-viewport");
@@ -292,9 +325,19 @@ const SCRIPT = `(function () {
     if (viewport.hasPointerCapture && viewport.hasPointerCapture(drag.pointerId)) viewport.releasePointerCapture(drag.pointerId);
   }
   viewport.addEventListener("pointerdown", function (event) {
-    if (event.button !== 1 && event.button !== 2) return;
+    if (event.button !== 0 && event.button !== 1 && event.button !== 2) return;
+    if (event.button === 0) {
+      // Left starts a PENDING pan: it turns into a drag only once the pointer
+      // travels past a few pixels, so a plain left click still opens the
+      // component details. Not preventDefaulting keeps the click guaranteed;
+      // pointer capture is deferred to the promotion below, because capture
+      // at press would retarget the release click away from the component.
+      sceneDrag = { x: event.clientX, y: event.clientY, originX: sceneX, originY: sceneY, pointerId: event.pointerId, pending: true };
+      suppressSceneClick = false;
+      return;
+    }
     event.preventDefault();
-    sceneDrag = { x: event.clientX, y: event.clientY, originX: sceneX, originY: sceneY, pointerId: event.pointerId };
+    sceneDrag = { x: event.clientX, y: event.clientY, originX: sceneX, originY: sceneY, pointerId: event.pointerId, pending: false };
     suppressSceneClick = true;
     viewport.classList.add("is-panning");
     if (viewport.setPointerCapture) viewport.setPointerCapture(event.pointerId);
@@ -302,6 +345,14 @@ const SCRIPT = `(function () {
   });
   viewport.addEventListener("pointermove", function (event) {
     if (!sceneDrag || (event.pointerId !== undefined && event.pointerId !== sceneDrag.pointerId)) return;
+    if (sceneDrag.pending) {
+      if (Math.hypot(event.clientX - sceneDrag.x, event.clientY - sceneDrag.y) < 4) return;
+      sceneDrag.pending = false;
+      suppressSceneClick = true;
+      viewport.classList.add("is-panning");
+      if (tooltip) tooltip.style.display = "none";
+      if (viewport.setPointerCapture) viewport.setPointerCapture(event.pointerId);
+    }
     sceneX = sceneDrag.originX + event.clientX - sceneDrag.x;
     sceneY = sceneDrag.originY + event.clientY - sceneDrag.y;
     renderSceneView();
@@ -310,7 +361,7 @@ const SCRIPT = `(function () {
   window.addEventListener("blur", function () { endScenePan(); });
   viewport.addEventListener("contextmenu", function (event) { event.preventDefault(); });
   viewport.addEventListener("auxclick", function (event) { if (event.button === 1 || event.button === 2) event.preventDefault(); });
-  viewport.addEventListener("pointerdown", function (event) { if (event.button === 0) suppressSceneClick = false; });
+  viewport.addEventListener("dragstart", function (event) { event.preventDefault(); });
   viewport.addEventListener("click", function (event) {
     if (!suppressSceneClick) return;
     event.preventDefault(); event.stopPropagation(); suppressSceneClick = false;
@@ -475,6 +526,28 @@ export function buildProjectHtml(doc: ProjectDoc): string {
     const overlay = components.map(({ component, index: componentIndex }) => componentSvg(doc, componentIndex, component)).join("\n");
     return `<section class="board" data-board="${index}" hidden aria-label="${esc(tab.name)}"><div class="scene-footprint" data-width="${num(bounds.width)}" data-height="${num(bounds.height)}"><div class="scene" style="width:${num(bounds.width)}px;height:${num(bounds.height)}px">${contents || '<p class="muted">No images in this tab.</p>'}<svg class="scene-overlay" viewBox="${num(bounds.x)} ${num(bounds.y)} ${num(bounds.width)} ${num(bounds.height)}" width="${num(bounds.width)}" height="${num(bounds.height)}" aria-label="Component markings">${overlay}</svg></div></div></section>`;
   }).join("\n");
+  // Exactly one token per unique blob: board pictures shared across tabs
+  // and photos shared across components embed a single data URI that the
+  // startup script distributes to every <img data-asset>. Only hashes that
+  // actually appear in the report are registered (datasheets never are).
+  const registry = new Map<string, string>();
+  const registerAsset = (hash: string) => {
+    const name = doc.assets[hash]?.name ?? "";
+    const key = assetKey(hash, name);
+    if (!registry.has(key)) registry.set(key, assetToken(hash, name));
+  };
+  for (const tab of scenes) {
+    for (const id of tab.boardIds) {
+      const board = doc.boards.find((board) => board.id === id);
+      if (board) registerAsset(board.assetHash);
+    }
+  }
+  for (const component of doc.components) {
+    for (const hash of component.imageHashes ?? (component.imageHash ? [component.imageHash] : [])) {
+      registerAsset(hash);
+    }
+  }
+  const registryJson = JSON.stringify(Object.fromEntries(registry)).replace(/</g, "\\u003c");
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -520,6 +593,7 @@ ${scenes.length ? `<nav class="tabs" role="tablist" aria-label="Mapping tabs">\n
     <p class="photo-hint">Scroll to zoom. Left- or middle-button drag to pan. Escape closes the photo.</p>
   </section>
 </div>
+<script id="pcb-re-assets" type="application/json">${registryJson}</script>
 <script>
 ${SCRIPT}
 </script>

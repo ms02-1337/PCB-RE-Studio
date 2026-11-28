@@ -18,6 +18,7 @@ Every screenshot referenced by the user guide, with the exact state to set up be
 | ☐   | `save-badge.png`                 | Projects, saving       | _Cropped_: the right end of the tab row with the badge in "Saved HH:MM:SS" state               |
 | ☐   | `board-mapping-tab.png`          | Marking components     | Board Mapping tab: photo with 4–6 colored markings, one selected (inspector open)              |
 | ☐   | `board-mapping-toolbar.png`      | Marking components     | _Cropped_: the vertical tool toolbar with a tooltip visible on one button                      |
+| ☐   | `board-mapping-orientation.png`  | Marking components     | View menu open under the header's View button; the sheet turned 90°                            |
 | ☐   | `component-inspector.png`        | Marking components     | A component with reference, type, part number, value, marking, package, status filled in       |
 | ☐   | `component-photos.png`           | Marking components     | Inspector Image section with two photo thumbnails, one caption being edited                    |
 | ☐   | `manage-types.png`               | Marking components     | Manage types dialog with 3–4 rows, one color swatch's picker opened                            |

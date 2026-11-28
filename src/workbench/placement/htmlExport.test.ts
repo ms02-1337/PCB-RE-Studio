@@ -14,15 +14,16 @@ afterEach(() => { reportFrames.splice(0).forEach((frame) => frame.remove()); });
 function liveReport(project = sampleDoc()) {
   const html = buildProjectHtml(project);
   const parsed = new DOMParser().parseFromString(html, "text/html");
-  const script = parsed.querySelector("script")!.textContent!;
-  parsed.querySelector("script")!.remove();
+  const script = parsed.querySelector("script:not([type='application/json'])")!;
+  const code = script.textContent!;
+  script.remove();
   const frame = document.createElement("iframe");
   document.body.append(frame);
   reportFrames.push(frame);
   const doc = frame.contentDocument!;
   doc.open(); doc.write(parsed.documentElement.outerHTML); doc.close();
   const win = frame.contentWindow!;
-  new Function("document", "window", "MouseEvent", script)(doc, win, MouseEvent);
+  new Function("document", "window", "MouseEvent", code)(doc, win, MouseEvent);
   const viewport = doc.querySelector<HTMLElement>("#scene-viewport")!;
   Object.defineProperties(viewport, { clientWidth: { value: 800 }, clientHeight: { value: 600 } });
   viewport.getBoundingClientRect = () => ({ left: 10, top: 20, width: 800, height: 600, right: 810, bottom: 620, x: 10, y: 20, toJSON() {} });
@@ -127,6 +128,58 @@ for (const button of [1, 2]) {
     expect(doc.querySelector<HTMLElement>("#d0")!.hidden).toBe(true);
   });
 }
+
+it("pans with a left-button drag past the click slop and suppresses the release click", () => {
+  const doc = liveReport();
+  const viewport = doc.querySelector<HTMLElement>("#scene-viewport")!;
+  const group = doc.querySelector<HTMLElement>(".comp")!;
+  group.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  let captured = false, released = false;
+  viewport.setPointerCapture = () => { captured = true; };
+  viewport.hasPointerCapture = () => captured;
+  viewport.releasePointerCapture = () => { released = true; captured = false; };
+  // A left press is not prevented (clicks stay alive) and capture is
+  // deferred until the drag passes the slop.
+  expect(viewport.dispatchEvent(pointer("pointerdown", 0, 100, 100))).toBe(true);
+  expect(captured).toBe(false);
+  expect(viewport.classList.contains("is-panning")).toBe(false);
+  // Sub-threshold travel stays a click, not a pan.
+  viewport.dispatchEvent(pointer("pointermove", 0, 102, 101));
+  expect(sceneView(doc)).toEqual({ x: 22, y: 22, scale: 1 });
+  // Past the slop the press promotes into a pan from the press point.
+  viewport.dispatchEvent(pointer("pointermove", 0, 50, 60));
+  expect(captured).toBe(true);
+  expect(viewport.classList.contains("is-panning")).toBe(true);
+  expect(sceneView(doc)).toEqual({ x: -28, y: -18, scale: 1 });
+  viewport.dispatchEvent(pointer("pointerup", 0, 50, 60));
+  expect(released).toBe(true);
+  expect(viewport.classList.contains("is-panning")).toBe(false);
+  // The drag-release click is swallowed: the open drawer is not closed.
+  expect(viewport.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))).toBe(false);
+  expect(doc.querySelector<HTMLElement>("#d0")!.hidden).toBe(false);
+  // A fresh left press re-arms clicks, so the next click closes the drawer.
+  viewport.dispatchEvent(pointer("pointerdown", 0, 0, 0));
+  viewport.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(doc.querySelector<HTMLElement>("#d0")!.hidden).toBe(true);
+});
+
+it("keeps a plain left click opening details after sub-threshold travel", () => {
+  const doc = liveReport();
+  const viewport = doc.querySelector<HTMLElement>("#scene-viewport")!;
+  viewport.dispatchEvent(pointer("pointerdown", 0, 100, 100));
+  viewport.dispatchEvent(pointer("pointermove", 0, 102, 102));
+  viewport.dispatchEvent(pointer("pointerup", 0, 102, 102));
+  expect(sceneView(doc)).toEqual({ x: 22, y: 22, scale: 1 });
+  expect(viewport.classList.contains("is-panning")).toBe(false);
+  doc.querySelector<HTMLElement>(".comp")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(doc.querySelector<HTMLElement>("#d0")!.hidden).toBe(false);
+});
+
+it("blocks native image dragging inside the scene viewport", () => {
+  const doc = liveReport();
+  const viewport = doc.querySelector<HTMLElement>("#scene-viewport")!;
+  expect(viewport.dispatchEvent(new MouseEvent("dragstart", { bubbles: true, cancelable: true }))).toBe(false);
+});
 
 it("cleans up pan on cancellation, capture loss, and window blur, limiting context suppression to the canvas", () => {
   const doc = liveReport();
@@ -287,6 +340,7 @@ function sampleDoc(): ProjectDoc {
       boardId: "b1",
       refdes: `R<1> & "'@"@ASSET:not-a-token@@`,
       typeId: "resistor",
+      value: "4.7k",
       shape: { rect: { x: 10, y: 10, w: 60, h: 30 } },
       status: "identified",
       locked: false,
@@ -393,6 +447,43 @@ it("renders exactly one token per referenced board and component-image hash", ()
   expect(html).toContain(`@@ASSET:${PHOTO_HASH}.jpg@@`);
 });
 
+it("emits one token per unique hash and routes images through data-asset keys", () => {
+  const doc = sampleDoc();
+  // The same asset hash on two boards and on two components: the registry
+  // keeps a single token, and the images carry data-asset keys instead.
+  doc.boards.push({ ...doc.boards[0], id: "b2", name: "Back" });
+  doc.components.push({
+    id: "c3",
+    boardId: "b1",
+    refdes: "R2",
+    typeId: "resistor",
+    shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
+    status: "identified",
+    locked: false,
+    imageHashes: [PHOTO_HASH],
+  });
+  const html = buildProjectHtml(doc);
+  expect(countToken(html, BOARD_HASH)).toBe(1);
+  expect(countToken(html, PHOTO_HASH)).toBe(1);
+  const parsed = new DOMParser().parseFromString(html, "text/html");
+  const images = [...parsed.querySelectorAll("img[data-asset]")];
+  expect(images.map((img) => img.getAttribute("data-asset"))).toEqual([
+    `${BOARD_HASH}.png`,
+    `${BOARD_HASH}.png`,
+    `${PHOTO_HASH}.jpg`,
+    `${PHOTO_HASH}.jpg`,
+  ]);
+  for (const img of images) expect(img.getAttribute("src")).toBeNull();
+  const registry = JSON.parse(parsed.querySelector('script[type="application/json"]')!.textContent!);
+  expect(registry).toEqual({
+    [`${BOARD_HASH}.png`]: `@@ASSET:${BOARD_HASH}.png@@`,
+    [`${PHOTO_HASH}.jpg`]: `@@ASSET:${PHOTO_HASH}.jpg@@`,
+  });
+  // Photos and board pictures share one key format.
+  expect(html).toContain(`data-asset="${PHOTO_HASH}.jpg"`);
+  expect(html).not.toContain(`data-asset="${DATASHEET_HASH}`);
+});
+
 it("never emits a token for datasheet hashes", () => {
   const html = buildProjectHtml(sampleDoc());
   expect(countToken(html, DATASHEET_HASH)).toBe(0);
@@ -410,6 +501,14 @@ it("keeps the adversarial literal @@ASSET: in a refdes inert and non-forging", (
   // …and no data: URI or additional token appears for it.
   expect(html).not.toMatch(/data:image\/[a-z]+;base64,/);
   expect(countToken(html, BOARD_HASH)).toBe(1);
+});
+
+it("appends the ohm unit to resistor values in tooltip data and details", () => {
+  const doc = liveReport();
+  expect(doc.querySelector<SVGGElement>(".comp")!.getAttribute("data-part")).toBe("4.7kΩ");
+  const rows = Array.from(doc.querySelectorAll<HTMLElement>("#d0 tr"));
+  const value = rows.find((row) => row.querySelector("th")?.textContent === "Value");
+  expect(value?.querySelector("td")?.textContent).toBe("4.7kΩ");
 });
 
 it("includes every component in the details drawers", () => {

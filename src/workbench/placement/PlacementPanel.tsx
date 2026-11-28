@@ -1,10 +1,10 @@
 import { ActionIcon } from "../ActionIcon";
 // "Board mapping" tab (formerly Component placement): header (add image /
-// export HTML / manage types + the new-component TypeCombobox + project
-// name/path + inline save status), body (vertical toolbar + canvas/
-// properties split), and the board bar below the split. Project lifecycle
-// actions moved to the Projects tab; the flows stay in the store so the
-// command palette shares them.
+// manage types / hide components / component list / view orientation /
+// export HTML + the new-component TypeCombobox + project name/path + inline
+// save status), body (vertical toolbar + canvas/properties split), and the
+// board bar below the split. Project lifecycle actions moved to the Projects
+// tab; the flows stay in the store so the command palette shares them.
 
 import { Show, createSignal } from "solid-js";
 import { isTauri } from "@tauri-apps/api/core";
@@ -13,6 +13,8 @@ import { BoardBar } from "./BoardBar";
 import { CanvasStage } from "./CanvasStage";
 import { PropertiesPanel } from "./PropertiesPanel";
 import { TypeManager } from "./TypeManager";
+import { ComponentList } from "./ComponentList";
+import { ViewOrientationButton } from "./ViewOrientationButton";
 import { createPlacementStore, type PlacementStore } from "./store";
 
 export function PlacementPanel(props: {
@@ -43,19 +45,6 @@ export function PlacementPanel(props: {
           Add image…
         </button>
         <button
-          onClick={() => void store.exportHtmlFlow()}
-          disabled={preview() || !store.doc()}
-          title={
-            preview()
-              ? previewTitle()
-              : store.doc()
-                ? "Export a standalone HTML report of this project"
-                : previewTitle()
-          }
-        ><ActionIcon name="Export HTML…" />
-          Export HTML…
-        </button>
-        <button
           onClick={() => store.setTypeManagerOpen(true)}
           disabled={!store.doc()}
           title="Manage component types"
@@ -70,6 +59,27 @@ export function PlacementPanel(props: {
         >
           <ActionIcon name={store.showComponents() ? "Hide" : "View"} />
           {store.showComponents() ? "Hide components" : "Show components"}
+        </button>
+        <button
+          onClick={() => store.setComponentListOpen(true)}
+          disabled={!store.doc()}
+          title="List the components placed in this project"
+        ><ActionIcon name="Component list…" />
+          Component list…
+        </button>
+        <ViewOrientationButton store={store} />
+        <button
+          onClick={() => void store.exportHtmlFlow()}
+          disabled={preview() || !store.doc()}
+          title={
+            preview()
+              ? previewTitle()
+              : store.doc()
+                ? "Export a standalone HTML report of this project"
+                : previewTitle()
+          }
+        ><ActionIcon name="Export HTML…" />
+          Export HTML…
         </button>
         <button disabled={!store.doc()} onClick={() => void store.requestSave()}><ActionIcon name="Save" />Save</button>
       </div>
@@ -108,6 +118,9 @@ export function PlacementPanel(props: {
       <BoardBar store={store} onAddBoard={() => void store.addBoardFlow()} />
       <Show when={store.typeManagerOpen()}>
         <TypeManager store={store} onClose={() => store.setTypeManagerOpen(false)} />
+      </Show>
+      <Show when={store.componentListOpen()}>
+        <ComponentList store={store} onClose={() => store.setComponentListOpen(false)} />
       </Show>
     </div>
   );

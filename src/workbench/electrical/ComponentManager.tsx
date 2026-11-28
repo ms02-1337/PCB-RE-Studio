@@ -1,4 +1,5 @@
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -8,7 +9,9 @@ import {
   onMount,
 } from "solid-js";
 import { librarySplit } from "./librarySplit";
-import { fitLibraryPreview, libraryPreviewBounds, previewPoint } from "./libraryPreview";
+import { compareLibraryRows, createLibraryFilters, LibraryFilterControls, LibrarySortHeader } from "./libraryFilters";
+import { drawPadNumbers, drawSymbolPins, fitLibraryPreview, libraryPreviewBounds, previewPoint } from "./libraryPreview";
+import { ImportDialog, type ImportPreview, type ImportRow } from "./ImportDialog";
 import { LibrarySettings } from "./LibrarySettings";
 import { ActionIcon } from "../ActionIcon";
 import { pickKiCadLibraryFiles } from "../../bridge/dialog";
@@ -22,10 +25,11 @@ import { visualId } from "../visual/model";
 import { drawFootprint, drawGraphics, terminalNumbers } from "./domain";
 export function ComponentManager(props: {
   initial?: ComponentDefinition;
+  instanceLabel?: string;
   onClose: () => void;
   onPlace: (d: ComponentDefinition) => void;
   placementUnavailableReason?: string;
-  onApply?: (d: ComponentDefinition) => void;
+  onApply?: (d: ComponentDefinition) => void | string;
   isInUse?: (d: ComponentDefinition) => boolean;
 }) {
   const replacementMode = () => Boolean(props.onApply);
@@ -33,11 +37,16 @@ export function ComponentManager(props: {
   type Step = "start" | "saved" | "footprint" | "symbol" | "review";
   const [step, setStep] = createSignal<Step>(props.initial ? "review" : "start");
   const [savedFlow, setSavedFlow] = createSignal(!!props.initial);
+  const [editingPicker, setEditingPicker] = createSignal(false);
   const [success, setSuccess] = createSignal("");
+  const [savedDraft, setSavedDraft] = createSignal(props.initial ? JSON.stringify(props.initial) : "");
   const [definition, setDefinition] = createSignal<
       ComponentDefinition | undefined
     >(props.initial ? structuredClone(props.initial) : undefined),
     [saved, setSaved] = createSignal<ComponentDefinition[]>([]),
+    // True until the mount-time definitions fetch settles: the saved view
+    // shows the library spinner instead of a misleading empty table.
+    [savedLoading, setSavedLoading] = createSignal(true),
     [sources, setSources] = createSignal<LibrarySource[]>([]),
     [configuration, setConfiguration] = createSignal(false),
     [revision, setRevision] = createSignal(0),
@@ -51,6 +60,28 @@ export function ComponentManager(props: {
 
     [busy, setBusy] = createSignal(false);
   const [importing, setImporting] = createSignal(false);
+  // Picked files waiting for the user to confirm (and possibly rename) in the
+  // import dialog, plus their asynchronously loaded previews.
+  const [importDraft, setImportDraft] = createSignal<ImportRow[] | null>(null);
+  const [importPreviews, setImportPreviews] = createSignal<Record<string, ImportPreview | undefined>>({});
+  const filters = createLibraryFilters(() => setOffset(0));
+  const savedMetadata = createMemo(() => saved().map(d => ({
+    definition: d, id: d.id, name: d.name, pinCount: terminalNumbers(d).length,
+    footprintName: d.footprint.name, symbolName: d.symbol?.name ?? "", createdAt: d.createdAt,
+  })));
+  const savedRows = createMemo(() => {
+    const options = filters.options(), q = query().toLowerCase();
+    if (filters.invalid()) return [];
+    return savedMetadata()
+      // The search field matches the component name and the names of its
+      // footprint and symbol, so parts of a definition can be found too.
+      .filter(row => [row.name, row.footprintName, row.symbolName].some(value => value.toLowerCase().includes(q))
+        && (options.pinCount === undefined || row.pinCount === options.pinCount))
+      .sort((a,b) => compareLibraryRows(a, b, { sortBy: filters.sortBy(), sortDirection: filters.sortDirection() }));
+  });
+  // ISO date (yyyy-mm-dd, UTC) for the saved view's Added column: compact and
+  // stable regardless of the machine's locale or timezone.
+  const addedDate = (millis: number) => new Date(millis).toISOString().slice(0, 10);
   const [importStatus, setImportStatus] = createSignal("");
   let dialog: HTMLElement | undefined;
   let alive = true,
@@ -69,6 +100,7 @@ export function ComponentManager(props: {
     }
   };
   const refresh = async () => {
+    setSavedLoading(true);
     const result = await guard(() =>
       Promise.all([kicad.definitions(), kicad.sources()]),
     );
@@ -76,6 +108,7 @@ export function ComponentManager(props: {
       setSaved(result[0]);
       setSources(result[1]);
     }
+    if (alive) setSavedLoading(false);
   };
   onMount(() => {
     void refresh();
@@ -88,13 +121,18 @@ export function ComponentManager(props: {
     const q = query(),
       k = kind(),
       o = offset(),
+      options = filters.options(),
+      invalid = filters.invalid(),
       token = ++request;
     if (k === "saved" || !["footprint", "symbol"].includes(step())) return;
     setEntries([]);
+    setTotal(0);
     setError("");
+    if (invalid) { setLoading(false); return; }
     setLoading(true);
-    void kicad.search(k, q, o, 50).then((page) => {
+    void kicad.search(k, q, o, 50, options).then((page) => {
       if (page && alive && token === request) {
+        if (o > 0 && o >= page.total) { setOffset(0); return; }
         setLoading(false);
         setEntries(page.entries);
         setTotal(page.total);
@@ -123,13 +161,13 @@ export function ComponentManager(props: {
           value: d?.value ?? "",
           referencePrefix: d?.referencePrefix ?? "U",
           footprint: fp,
-          symbol: replacementMode() ? d?.symbol : undefined,
+          symbol: replacementMode() || savedFlow() || editingPicker() ? d?.symbol : undefined,
           pinMap: {},
           ncPins: d?.ncPins ?? [],
         };
         const pins = new Set(next.symbol?.units.flatMap(u => u.pins.map(p => p.number)));
         next.pinMap = Object.fromEntries(terminalNumbers(next).map(n => {
-          const previous = replacementMode() ? d?.pinMap[n] : undefined;
+          const previous = replacementMode() || savedFlow() || editingPicker() ? d?.pinMap[n] : undefined;
           return [n, next.symbol ? (previous && pins.has(previous) ? previous : pins.has(n) ? n : "") : n];
         }));
         next.ncPins = next.ncPins?.filter(n => terminalNumbers(next).includes(n));
@@ -161,9 +199,36 @@ export function ComponentManager(props: {
     setImportStatus("");
     const paths = await guard(() => pickKiCadLibraryFiles());
     if (!paths || !paths.length || !alive) return;
+    // The dialog opens immediately; previews stream into it per file so one
+    // slow or broken download never delays the others.
+    const rows = paths.map(path => {
+      const file = path.split(/[\\/]/).pop() ?? path;
+      const dot = file.lastIndexOf(".");
+      return { path, file, name: dot > 0 ? file.slice(0, dot) : file };
+    });
+    setImportPreviews({});
+    setImportDraft(rows);
+    for (const row of rows) void loadImportPreview(row);
+  };
+  const loadImportPreview = async (row: ImportRow) => {
+    // Preview failures stay inline in the dialog row; they must not raise the
+    // manager-level error alert the way the import call itself does.
+    try {
+      const preview = await kicad.previewImportFile(row.path);
+      if (alive) setImportPreviews(prev => ({ ...prev, [row.path]: preview }));
+    } catch (e) {
+      if (alive) setImportPreviews(prev => ({ ...prev, [row.path]: { error: e instanceof Error ? e.message : String(e) } }));
+    }
+  };
+  const renameImport = (index: number, name: string) =>
+    setImportDraft(rows => (rows ? rows.map((r, i) => (i === index ? { ...r, name } : r)) : rows));
+  const confirmImport = async () => {
+    const rows = importDraft();
+    if (!rows || importing()) return;
     setImporting(true);
-    const outcomes = await guard(() => kicad.importFiles(paths));
+    const outcomes = await guard(() => kicad.importFiles(rows.map(r => r.path), rows.map(r => r.name.trim())));
     if (outcomes && alive) {
+      setImportDraft(null);
       const failures = outcomes.filter(o => o.error);
       const count = outcomes.reduce((total, o) => total + o.entries.length, 0);
       if (failures.length)
@@ -194,6 +259,7 @@ export function ComponentManager(props: {
       return true;
     });
     if (result && alive) {
+      setSavedDraft(JSON.stringify(d));
       await refresh();
       if (!alive) return;
       if (place) props.onPlace(structuredClone(d));
@@ -201,21 +267,50 @@ export function ComponentManager(props: {
     }
     if (alive) setBusy(false);
   };
-  const navigate = (next: Step) => {
+  const navigate = (next: Step) => batch(() => {
     setStep(next); setError(""); setSuccess(""); setQuery(""); setOffset(0); setImportStatus("");
     if (next === "saved" || next === "footprint" || next === "symbol") setKind(next);
-  };
+    // The KiCad library browser cannot sort by added date; leaving the saved
+    // view with that sort active falls back to the default name sort.
+    if (next !== "saved" && filters.sortBy() === "added") filters.changeSort("name", "asc");
+    queueMicrotask(() => {
+      if (!alive || step() !== next || configuration()) return;
+      const selector = next === "review" ? ".component-review-info input" : next === "start" ? ".component-start button" : ".component-browser input";
+      dialog?.querySelector<HTMLElement>(selector)?.focus();
+    });
+  });
   const startNew = () => { setDefinition(undefined); setSavedFlow(false); navigate("footprint"); };
+  const loadDefinition = (d: ComponentDefinition, duplicate = false) => {
+    if (hasUnsavedDraft() && !confirm("Discard the current changes and load another component?")) return;
+    // A duplicate drops the original's added date so the copy is stamped with
+    // its own date when it is saved.
+    const next = { ...structuredClone(d), ...(duplicate ? { id: visualId(), name: d.name + " copy", createdAt: undefined } : {}) };
+    setDefinition(next);
+    setSavedDraft(duplicate ? "" : JSON.stringify(next));
+    setSavedFlow(true);
+    setEditingPicker(false);
+    navigate("review");
+  };
+  const editGeometry = (kind: "footprint" | "symbol") => {
+    setEditingPicker(true);
+    navigate(kind);
+  };
+  const finishPicker = () => { setEditingPicker(false); navigate("review"); };
   const goToStart = () => {
-    if (hasDraft() && !success()) {
+    if (hasUnsavedDraft()) {
       if (!confirm("Discard current draft and return to the main screen?")) return;
     }
     setDefinition(undefined);
     setSavedFlow(false);
+    setEditingPicker(false);
+    setSavedDraft("");
     setSuccess("");
     navigate("start");
   };
-  const back = () => navigate(step() === "review" ? (savedFlow() ? "saved" : "symbol") : step() === "symbol" ? "footprint" : "start");
+  const back = () => {
+    if (step() === "footprint" || step() === "saved") goToStart();
+    else navigate(step() === "review" ? (savedFlow() ? "saved" : "symbol") : "footprint");
+  };
   const genericSymbol = () => { const d = definition(); if (d) patch({symbol:undefined,pinMap:Object.fromEntries(terminalNumbers(d).map(n=>[n,n]))}); };
   const [listRatio,setListRatio]=createSignal(0.3), [splitAvailable,setSplitAvailable]=createSignal(600);
   const split=()=>librarySplit(splitAvailable(),listRatio());
@@ -243,7 +338,7 @@ export function ComponentManager(props: {
                                   }
                                   <input
                                     aria-label={`Component ${key}`}
-                                    value={definition()![key]}
+                                    value={definition()![key]} disabled={busy() || importing()}
                                     onInput={(e) => patch({ [key]: e.currentTarget.value })}
                                   />
                                 </label>
@@ -255,45 +350,53 @@ export function ComponentManager(props: {
     const [search,setSearch] = createSignal(""), [page,setPage] = createSignal(0);
     const [rows,setRows] = createSignal<LibraryEntry[]>([]), [count,setCount] = createSignal(0);
     const [pending,setPending] = createSignal(false), [failure,setFailure] = createSignal("");
+    const filters = createLibraryFilters(() => setPage(0));
     let token = 0, mounted = true;
     onCleanup(() => { mounted = false; });
     createEffect(() => {
       revision(); const q = search(), offset = page(), current = ++token;
+      const options = filters.options(), invalid = filters.invalid();
       setPending(true); setFailure(""); setRows([]);
-      void kicad.search(panel.kind,q,offset,50).then(result => {
-        if (mounted && alive && current === token) { setRows(result.entries); setCount(result.total); }
+      setCount(0);
+      if (invalid) { setPending(false); return; }
+      void kicad.search(panel.kind,q,offset,50,options).then(result => {
+        if (mounted && alive && current === token) {
+          if (offset > 0 && offset >= result.total) { setPage(0); return; }
+          setRows(result.entries); setCount(result.total);
+        }
       }).catch(e => { if (mounted && alive && current === token) setFailure(e instanceof Error ? e.message : String(e)); })
         .finally(() => { if (mounted && alive && current === token) setPending(false); });
     });
     return <section class="component-replacement-browser" aria-label={panel.kind === "footprint" ? "Replacement footprints" : "Replacement symbols"}>
       <div class="component-browser-controls"><h3>{panel.kind === "footprint" ? "Footprint" : "Symbol"}</h3>
-        <label>Search <input aria-label={`Search replacement ${panel.kind}`} value={search()} onInput={e => {setSearch(e.currentTarget.value);setPage(0);}} /></label>
+        <label>Search <input aria-label={`Search replacement ${panel.kind}`} value={search()} onInput={e => batch(() => {setSearch(e.currentTarget.value);setPage(0);})} /></label>
+        <LibraryFilterControls filters={filters} prefix={`replacement ${panel.kind}`} />
         <Show when={panel.kind === "symbol"}><button disabled={busy()} onClick={genericSymbol}>Use generic symbol</button></Show>
       </div>
       <div class="library-results" aria-busy={pending()}><Show when={!pending()} fallback={<div class="component-library-loading" role="status"><span class="component-library-spinner" aria-hidden="true" />Loading KiCad library</div>}>
-        <table><thead><tr><th>Name</th><th class="col-source">Source</th><th class="col-pin-count">Pins</th><th class="col-actions">Actions</th></tr></thead><tbody>
+        <table><thead><tr><LibrarySortHeader filters={filters} field="name" /><th class="col-source">Source</th><LibrarySortHeader filters={filters} field="pins" class="col-pin-count" /></tr></thead><tbody>
           <For each={rows()}>{entry => {
             const isSelected = () => definition()?.footprint.id === entry.id || definition()?.symbol?.id === entry.id;
+            const select = () => {
+              if (busy()) return;
+              void choose(entry);
+            };
             return (
               <tr
                 classList={{ selected: isSelected() }}
                 aria-selected={isSelected()}
-                onClick={() => void choose(entry)}
+                tabindex="0"
+                onClick={select}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    select();
+                  }
+                }}
               >
                 <td>{entry.name}</td>
                 <td class="col-source">{sources().find(source => source.id === entry.sourceId)?.name ?? entry.sourceId}</td>
                 <td class="col-pin-count">{entry.pinCount ?? "\u2014"}</td>
-                <td class="col-actions">
-                  <button
-                    disabled={busy()}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void choose(entry);
-                    }}
-                  >
-                    Use {panel.kind}
-                  </button>
-                </td>
               </tr>
             );
           }}</For>
@@ -344,36 +447,24 @@ export function ComponentManager(props: {
         ctx.scale(1, -1);
         drawGraphics(ctx, unit?.graphics ?? []);
         ctx.restore();
-        for (const pin of unit?.pins ?? []) {
-          ctx.font = "1px sans-serif";
-          ctx.fillText(`${pin.number} ${pin.name}`, pin.x, -pin.y);
-          ctx.beginPath();
-          ctx.moveTo(pin.x, -pin.y);
-          ctx.lineTo(
-            pin.x + Math.cos((pin.rotation * Math.PI) / 180) * pin.length,
-            -pin.y - Math.sin((pin.rotation * Math.PI) / 180) * pin.length,
-          );
-          ctx.stroke();
-        }
-      } else if (!p.symbol)
-        drawFootprint(
-          ctx,
-          {
-            id: "preview",
-            definition: d,
-            reference: d.referencePrefix,
-            value: d.value,
-            partName: d.partName,
-            x: 0,
-            y: 0,
-            layerId: "",
-            rotation: 0,
-            scale: 1,
-            terminals: [],
-          },
-          1,
-          textColor,
-        );
+        drawSymbolPins(ctx, unit?.pins ?? []);
+      } else if (!p.symbol) {
+        const instance = {
+          id: "preview",
+          definition: d,
+          reference: d.referencePrefix,
+          value: d.value,
+          partName: d.partName,
+          x: 0,
+          y: 0,
+          layerId: "",
+          rotation: 0,
+          scale: 1,
+          terminals: [],
+        };
+        drawFootprint(ctx, instance, 1, textColor);
+        drawPadNumbers(ctx, instance, 1);
+      }
       else {
         ctx.strokeRect(-10, -8, 20, 16);
         ctx.font = "1px sans-serif";
@@ -411,8 +502,9 @@ export function ComponentManager(props: {
     }
   });
   const hasDraft = () => Boolean(definition()?.footprint);
+  const hasUnsavedDraft = () => hasDraft() && JSON.stringify(definition()) !== savedDraft();
   const handleRequestClose = () => {
-    if (hasDraft()) {
+    if (hasUnsavedDraft()) {
       setConfirmDiscard(true);
     } else {
       props.onClose();
@@ -431,7 +523,7 @@ export function ComponentManager(props: {
           class="palette component-manager"
           role="dialog"
           aria-modal="true"
-          aria-label="Component library"
+          aria-label={props.instanceLabel ? `Edit ${props.instanceLabel}` : "Component library"}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               e.stopPropagation();
@@ -455,12 +547,14 @@ export function ComponentManager(props: {
         }}
       >
         <header class="dialog-header">
-          <h2>Component library</h2>
+          <h2>{props.instanceLabel ? `Edit ${props.instanceLabel}` : "Component library"}</h2>
+          <Show when={!replacementMode() && !configuration()}><button disabled={busy() || importing()} onClick={() => setConfiguration(true)}>Configuration</button></Show>
         </header>
         <div class="component-manager-body">
           <div hidden={!configuration()} class="component-configuration"><LibrarySettings onChanged={() => { void refresh(); setRevision(n => n + 1); }} /></div>
           <main hidden={configuration()} data-step={step()} classList={{"component-replacement-mode": replacementMode()}}>
             <Show when={replacementMode()}><h3>Replace footprint / symbol</h3><div class="component-replacement-tables"><ReplacementBrowser kind="footprint" /><ReplacementBrowser kind="symbol" /></div></Show>
+            <Show when={props.instanceLabel}><p>Changes apply only to this placed component. The saved library and other component definitions stay unchanged.</p></Show>
             <Show when={step() === "start"}>
               <section class="component-start">
                 <div class="component-start-hero">
@@ -508,61 +602,62 @@ export function ComponentManager(props: {
                 </div>
               </section>
             </Show>
-            <Show when={!replacementMode() && step() !== "start"}><nav class="component-steps" aria-label="Component setup steps"><span aria-current={step() === "saved" || step() === "footprint" ? "step" : undefined}>{savedFlow() ? "1. Saved component" : "1. Footprint"}</span><Show when={!savedFlow()}><span aria-current={step() === "symbol" ? "step" : undefined}>2. Symbol</span></Show><span aria-current={step() === "review" ? "step" : undefined}>{savedFlow() ? "2" : "3"}. Information and pin assignments</span><div class="component-step-actions">          <Show when={!configuration() && step() !== "start"}><button class="component-step-btn component-step-back" disabled={busy()} onClick={back}>Back</button><button class="component-step-btn component-step-home" disabled={busy()} onClick={goToStart} title="Return to main screen">Main screen</button></Show>
-          <Show when={!configuration() && (step() === "footprint" || step() === "symbol")}><button class="component-step-btn component-step-next" disabled={busy() || !definition() || !!definition()?.footprint.diagnostics.length || !!definition()?.symbol?.diagnostics.length} onClick={() => navigate(step() === "footprint" ? "symbol" : "review")}>Next</button></Show>
-</div></nav></Show>
+            <Show when={!replacementMode() && step() !== "start"}><nav class="component-steps" aria-label="Component setup steps">
+              <span aria-current={(savedFlow() ? step() === "saved" : step() === "footprint") ? "step" : undefined}>{savedFlow() ? "Saved component" : "1. Footprint"}</span>
+              <span aria-current={(step() === "symbol" || (savedFlow() && step() === "footprint")) ? "step" : undefined}>{savedFlow() ? "Footprint and symbol" : "2. Symbol"}</span>
+              <span aria-current={step() === "review" ? "step" : undefined}>{savedFlow() ? "Review and pin assignments" : "3. Review and pin assignments"}</span>
+            </nav></Show>
             <div ref={region} class="component-workspace" data-resizable={step() === "footprint" || step() === "symbol"} style={{"--library-list-height":`${split().size}px`}}>
             <section hidden={!["saved","footprint","symbol"].includes(step())} class="component-browser" id="component-library-list" aria-label="Library browser">
               <div class="component-browser-controls">
                 <h3>{step() === "saved" ? "Saved components" : step() === "symbol" ? "Select a symbol (optional)" : "Select a footprint"}</h3>
                 <Show when={step() === "symbol"}><button disabled={!definition() || busy()} onClick={genericSymbol}>Use generic symbol</button></Show>
-                <label class="component-search-label">Search <input aria-label="Search library" value={query()} onInput={e => { setQuery(e.currentTarget.value); setOffset(0); }} /></label>
+                <label class="component-search-label">Search <input aria-label="Search library" value={query()} onInput={e => batch(() => { setQuery(e.currentTarget.value); setOffset(0); })} /></label>
+                <LibraryFilterControls filters={filters} fields={kind() === "saved" ? ["name", "pins", "added"] : ["name", "pins"]} />
                 <Show when={kind() !== "saved"}><button class="component-import-btn" disabled={busy() || loading() || importing()} title="Copy downloaded .kicad_mod or .kicad_sym files into the app-managed local library" onClick={() => void importLibraryFiles()}>Import…</button></Show>
 
               </div>
               <Show when={importStatus()}><p role="status" aria-label="Import result" class="component-import-status">{importStatus()}</p></Show>
-              <div class="library-results" id="component-library-results" role="tabpanel" aria-label="Library results" aria-busy={loading() && kind() !== "saved"}><Show when={!loading() || kind() === "saved"} fallback={<div class="component-library-loading" role="status" aria-live="polite"><span class="component-library-spinner" aria-hidden="true" /><strong>Loading KiCad library</strong><span>Fetching {kind() === "symbol" ? "symbols" : "footprints"}...</span></div>}><table><thead><tr><th class="col-name">Name</th><Show when={kind() === "saved"} fallback={<><th class="col-source">Source</th><th class="col-pin-count">Pins</th></>}><th class="col-footprint">Footprint</th><th class="col-symbol">Symbol</th></Show><th class="col-actions">Actions</th></tr></thead><tbody>
+              <div class="library-results" id="component-library-results" role="tabpanel" aria-label="Library results" aria-busy={kind() === "saved" ? savedLoading() : loading()}><Show when={kind() === "saved" ? !savedLoading() : !loading()} fallback={<div class="component-library-loading" role="status" aria-live="polite"><span class="component-library-spinner" aria-hidden="true" /><Show when={kind() === "saved"} fallback={<><strong>Loading KiCad library</strong><span>Fetching {kind() === "symbol" ? "symbols" : "footprints"}...</span></>}><strong>Loading saved components</strong><span>Fetching saved definitions...</span></Show></div>}><table><thead><tr><LibrarySortHeader filters={filters} field="name" class="col-name" /><Show when={kind() === "saved"} fallback={<><th class="col-source">Source</th><LibrarySortHeader filters={filters} field="pins" class="col-pin-count" /></>}><th class="col-footprint">Footprint</th><th class="col-symbol">Symbol</th><LibrarySortHeader filters={filters} field="pins" class="col-pin-count" /><LibrarySortHeader filters={filters} field="added" class="col-added" /><th class="col-actions">Actions</th></Show></tr></thead><tbody>
                 <Show when={kind() === "saved"} fallback={<For each={entries()}>{entry => {
                   const isSelected = () => definition()?.footprint.id === entry.id || definition()?.symbol?.id === entry.id;
+                  const select = () => {
+                    if (busy() || loading() || (entry.kind === "symbol" && !definition())) return;
+                    void choose(entry);
+                  };
                   return (
                     <tr
                       classList={{ selected: isSelected() }}
                       aria-selected={isSelected()}
-                      onClick={() => {
-                        if (loading() || (entry.kind === "symbol" && !definition())) return;
-                        void choose(entry);
+                      tabindex="0"
+                      onClick={select}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          select();
+                        }
                       }}
                     >
                       <td class="col-name">{entry.name}</td>
                       <td class="col-source">{sources().find(s => s.id === entry.sourceId)?.name ?? entry.sourceId}</td>
                       <td class="col-pin-count" title={entry.pinCount === undefined ? "Rescan this library source to index pin counts." : "Distinct numbered electrical terminals"}>{entry.pinCount ?? "\u2014"}</td>
-                      <td class="col-actions">
-                        <div class="component-row-actions">
-                          <button
-                            disabled={busy() || loading() || (entry.kind === "symbol" && !definition())}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void choose(entry);
-                            }}
-                          >
-                            Use {entry.kind}
-                          </button>
-                        </div>
-                      </td>
                     </tr>
                   );
                 }}</For>}>
-                  <For each={saved().filter(d => d.name.toLowerCase().includes(query().toLowerCase())).sort((a,b) => a.name.localeCompare(b.name))}>{d => {
+                  <For each={savedRows()}>{row => {
+                    const d = row.definition;
                     const inUse = isComponentInUse(d);
                     return (
                       <tr classList={{ selected: definition()?.id === d.id }}>
                         <td class="col-name">{d.name}</td>
                         <td class="col-footprint">{d.footprint.name}</td>
                         <td class="col-symbol">{d.symbol?.name ?? "Generic"}</td>
+                        <td class="col-pin-count">{row.pinCount}</td>
+                        <td class="col-added" title={d.createdAt ? new Date(d.createdAt).toISOString() : "Unknown — saved before added dates were tracked"}>{d.createdAt ? addedDate(d.createdAt) : "\u2014"}</td>
                         <td class="col-actions">
                           <div class="component-row-actions">
-                            <button onClick={() => { setDefinition(structuredClone(d)); setSavedFlow(true); navigate("review"); }}>Load</button>
-                            <button aria-label={`Duplicate ${d.name}`} onClick={() => { setDefinition({ ...structuredClone(d), id: visualId(), name: d.name + " copy" }); setSavedFlow(true); navigate("review"); }}>Duplicate</button>
+                            <button onClick={() => loadDefinition(d)}>Load</button>
+                            <button aria-label={`Duplicate ${d.name}`} onClick={() => loadDefinition(d, true)}>Duplicate</button>
                             <button
                               class="component-action-icon-btn"
                               aria-label={`Delete ${d.name}`}
@@ -582,8 +677,9 @@ export function ComponentManager(props: {
                   }}</For>
                 </Show>
               </tbody></table></Show></div>
-              <Show when={kind() !== "saved"}><div class="component-pagination"><button disabled={!offset()} onClick={() => setOffset(Math.max(0,offset()-50))}>Previous page</button><span role="status">{loading() ? "Loading..." : `${total() ? offset()+1 : 0}-${Math.min(offset()+50,total())} / ${total()}`}</span><button disabled={offset()+50 >= total()} onClick={() => setOffset(offset()+50)}>Next page</button></div></Show>
+              <Show when={kind() !== "saved"}><div class="component-pagination"><button disabled={loading() || !offset()} onClick={() => setOffset(Math.max(0,offset()-50))}>Previous page</button><span role="status">{loading() ? "Loading..." : `${total() ? offset()+1 : 0}-${Math.min(offset()+50,total())} / ${total()}`}</span><button disabled={loading() || offset()+50 >= total()} onClick={() => setOffset(offset()+50)}>Next page</button></div></Show>
               <Show when={kind() !== "saved" && !loading() && !entries().length}><p>No matching library entries.</p></Show>
+              <Show when={kind() === "saved" && !savedLoading() && !savedRows().length}><p>No matching saved components.</p></Show>
             </section>
             <Show when={step() === "footprint" || step() === "symbol"}><div ref={separator} class="component-list-splitter" role="separator" tabIndex={0} aria-label="Resize library list and previews" aria-orientation="horizontal" aria-controls="component-library-list component-library-previews" aria-valuemin={Math.round(split().min/split().height*100)} aria-valuemax={Math.round(split().max/split().height*100)} aria-valuenow={Math.round(split().size/split().height*100)} aria-valuetext={`${Math.round(split().size)} pixels for library list`}
               onKeyDown={e=>{const current=split();const size=e.key === "ArrowUp" ? current.size-16 : e.key === "ArrowDown" ? current.size+16 : e.key === "Home" ? current.min : e.key === "End" ? current.max : undefined;if(size!==undefined){e.preventDefault();changeSplit(size);}}}
@@ -599,6 +695,11 @@ export function ComponentManager(props: {
                     <Preview symbol title={definition()?.symbol?.name ?? "Generic symbol"} />
                   </div>
                   <Show when={step() === "review" && definition()}>
+                      <Show when={!replacementMode()}><div class="component-definition-actions">
+                        <p>Library edits apply to future placements. Already placed components keep their own snapshots.</p>
+                        <button disabled={busy() || importing()} onClick={() => editGeometry("footprint")}>Change footprint…</button>
+                        <button disabled={busy() || importing()} onClick={() => editGeometry("symbol")}>Change symbol…</button>
+                      </div></Show>
                       <div class="component-review-bottom">
                         <ComponentInformation />
                         <div class="component-review-pins">
@@ -625,6 +726,7 @@ export function ComponentManager(props: {
                                         <td class="col-symbol-pin">
                                           <select
                                             aria-label={`Map pad ${number}`}
+                                            disabled={busy() || importing()}
                                             value={definition()!.pinMap[number] ?? ""}
                                             onChange={(e) =>
                                               patch({
@@ -662,6 +764,7 @@ export function ComponentManager(props: {
                                             aria-label={`NC pad ${number}`}
                                             title={`Not connected pad ${number}`}
                                             checked={isNc()}
+                                            disabled={busy() || importing()}
                                             onChange={(e) => {
                                               const checked = e.currentTarget.checked;
                                               const currentNc = new Set(definition()!.ncPins ?? []);
@@ -692,15 +795,24 @@ export function ComponentManager(props: {
             </div>
           </main>
         </div>
-        <Show when={success()}><div role="status" class="component-save-status"><ActionIcon name="Confirm" /><span>{success()}</span><button class="component-return-btn" onClick={goToStart}>Back to main screen</button></div></Show>
+        <Show when={success()}><div role="status" class="component-save-status"><ActionIcon name="Confirm" /><span>{success()}</span></div></Show>
         <Show when={error()}>
           <p role="alert">{error()}</p>
         </Show>
         <footer class="dialog-actions">
-          <Show when={!replacementMode()}><button disabled={busy()} class="component-configuration-button" onClick={() => setConfiguration(v => !v)}>{configuration() ? "Back to component" : "Configuration"}</button></Show>
+          <Show when={configuration()}><button disabled={busy() || importing()} onClick={() => setConfiguration(false)}>Back to component</button></Show>
+          <Show when={!replacementMode() && !configuration() && step() !== "start"}>
+            <button disabled={busy() || importing()} onClick={goToStart}>Main screen</button>
+            <Show when={editingPicker()} fallback={<button disabled={busy() || importing()} onClick={back}>Back</button>}>
+              <button disabled={busy() || importing()} onClick={finishPicker}>Back to review</button>
+            </Show>
+          </Show>
           <button onClick={handleRequestClose}><ActionIcon name="Close" />Close</button>
+          <Show when={!replacementMode() && !configuration() && !editingPicker() && (step() === "footprint" || step() === "symbol")}>
+            <button class="component-primary-action" disabled={busy() || importing() || !definition() || !!definition()?.footprint.diagnostics.length || !!definition()?.symbol?.diagnostics.length} onClick={() => navigate(step() === "footprint" ? "symbol" : "review")}>Next</button>
+          </Show>
           <Show when={!configuration() && step() === "review"}>
-          <Show when={!replacementMode()}><button disabled={busy()} onClick={goToStart}>Main screen</button>
+          <Show when={!replacementMode()}>
           <button disabled={!definition() || busy()} onClick={() => void save()}>
             Save to library
           </button></Show>
@@ -709,7 +821,10 @@ export function ComponentManager(props: {
               disabled={!definition()?.name.trim() || busy() || !!definition()?.footprint.diagnostics.length || !!definition()?.symbol?.diagnostics.length}
               onClick={() => {
                 const d = definition();
-                if (d) props.onApply?.(structuredClone(d));
+                if (d) {
+                  const result = props.onApply?.(structuredClone(d));
+                  if (result) setError(result);
+                }
               }}
             >
               Apply replacement
@@ -780,6 +895,16 @@ export function ComponentManager(props: {
           </footer>
         </section>
       </div>
+    </Show>
+    <Show when={importDraft()}>
+      <ImportDialog
+        rows={importDraft()!}
+        previews={importPreviews()}
+        importing={importing()}
+        onRename={renameImport}
+        onConfirm={() => void confirmImport()}
+        onCancel={() => setImportDraft(null)}
+      />
     </Show>
   </>
   );

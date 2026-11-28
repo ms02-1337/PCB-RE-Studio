@@ -84,13 +84,67 @@ beforeEach(async () => {
   });
 });
 afterEach(() => store.dispose());
+it("places without modifying existing definitions or schematic undo snapshots", () => {
+  editor.arm(definition);editor.down({x:0,y:0});
+  const before=store.visual.activePcb()!, snapshot=structuredClone(before);
+  editor.down({x:100,y:100});
+  const after=store.visual.activePcb()!;
+  expect(before).toEqual(snapshot);
+  expect(after.components![0].definition).toBe(before.components![0].definition);
+  expect(after.schematic!.units).toHaveLength(before.schematic!.units.length+1);
+  store.undo();expect(store.visual.activePcb()).toEqual(before);
+  store.redo();expect(store.visual.activePcb()).toEqual(after);
+});
+
+it("confirms NC contacts before committing a newly placed part", () => {
+  editor.arm(definition);editor.down({x:0,y:0});
+  const next=structuredClone(store.visual.activePcb()!);
+  next.components![0].terminals[0].nc=true;
+  store.visual.replacePcb(next);
+  const before=store.visual.activePcb()!, snapshot=structuredClone(before);
+  const confirm=vi.spyOn(window,"confirm").mockReturnValue(false);
+  try {
+    editor.down({x:0,y:0});
+    expect(confirm).toHaveBeenCalled();
+    expect(store.visual.activePcb()).toEqual(snapshot);
+    confirm.mockReturnValue(true);
+    editor.down({x:0,y:0});
+    expect(store.visual.activePcb()!.components).toHaveLength(2);
+    expect(store.visual.activePcb()!.components![0].terminals[0].nc).toBe(false);
+    expect(before).toEqual(snapshot);
+  } finally {confirm.mockRestore();}
+});
+it("selects without committing an unchanged click and retains inspector controls through edits", () => {
+  editor.arm(definition);
+  editor.down({x:0,y:0});editor.key("Escape");
+  const before = store.visual.activePcb();
+  editor.down({x:0,y:0});editor.up({x:0,y:0});
+  expect(store.visual.activePcb()).toBe(before);
+  const net = screen.getByLabelText("Net for U1 pad 1");
+  const row = net.closest("tr");
+  fireEvent.input(net,{target:{value:"POWER"}});
+  fireEvent.keyDown(net,{key:"Enter"});
+  expect(screen.getByLabelText("Net for U1 pad 1")).toBe(net);
+  expect(net.closest("tr")).toBe(row);
+  expect((net as HTMLInputElement).value).toBe("POWER");
+  const assigned = store.visual.activePcb();
+  editor.down({x:0,y:0});editor.up({x:3,y:2});
+  expect(screen.getByLabelText("Net for U1 pad 1")).toBe(net);
+  expect(store.visual.activePcb()!.components![0].x).toBe(3);
+  store.undo();expect(store.visual.activePcb()).toEqual(assigned);
+  store.undo();expect(store.visual.activePcb()).toEqual(before);
+  editor.setSelected("");expect(screen.queryByLabelText("Component reference")).toBeNull();
+});
 it("places independent terminals and updates only physically connected group", () => {
   editor.arm(definition);
   editor.down({ x: 0, y: 0 });
   editor.key("Escape");
   editor.down({ x: 0, y: 0 });
-  fireEvent.change(screen.getByLabelText("Net for U1 pad 1"), {
+  fireEvent.input(screen.getByLabelText("Net for U1 pad 1"), {
     target: { value: "POWER" },
+  });
+  fireEvent.keyDown(screen.getByLabelText("Net for U1 pad 1"), {
+    key: "Enter",
   });
   const c = store.visual.activePcb()!.components![0];
   expect(c.terminals[0].netId).toBeTruthy();
@@ -227,8 +281,11 @@ it("reconciles schematic connected pins when assigning a terminal to another net
   ];
   store.visual.replacePcb(p);
   editor.down({ x: 0, y: 0 });
-  fireEvent.change(screen.getByLabelText("Net for U1 pad 1"), {
+  fireEvent.input(screen.getByLabelText("Net for U1 pad 1"), {
     target: { value: "b" },
+  });
+  fireEvent.keyDown(screen.getByLabelText("Net for U1 pad 1"), {
+    key: "Enter",
   });
   expect(
     screen.getByRole("dialog", { name: "Join component nets" }),
@@ -278,10 +335,44 @@ it("assigns pad nets with a filterable input and dropdown like vias", () => {
   const create = screen.getByRole("combobox", { name: "Net for U1 pad 1" });
   fireEvent.input(create, { target: { value: "CAN_H" } });
   fireEvent.keyDown(create, { key: "Enter" });
+  fireEvent.click(within(screen.getByRole("dialog",{name:"Join component nets"})).getByRole("button",{name:"Merge and apply"}));
   const next = store.visual.activePcb()!;
   const created = next.nets!.find((n) => n.name === "CAN_H");
   expect(created).toBeDefined();
   expect(next.components![0].terminals[0].netId).toBe(created!.id);
+});
+it("never lets a typed filter override the dropdown pick on blur", () => {
+  editor.arm(definition);
+  editor.down({ x: 0, y: 0 });
+  editor.key("Escape");
+  editor.down({ x: 0, y: 0 });
+  const p = structuredClone(store.visual.activePcb()!);
+  p.nets = [
+    { id: "v", name: "VOUT", color: "#ff0000" },
+    { id: "v1", name: "VOUT1", color: "#0000ff" },
+  ];
+  store.visual.replacePcb(p);
+  editor.down({ x: 0, y: 0 });
+
+  const input = screen.getByRole("combobox", { name: "Net for U1 pad 1" });
+  fireEvent.click(input);
+  // Filter matching both nets, then pick VOUT1 from the list below.
+  fireEvent.input(input, { target: { value: "VOUT" } });
+  const list = screen.getByRole("listbox", { name: "Nets list" });
+  expect(list.textContent).toContain("VOUT");
+  expect(list.textContent).toContain("VOUT1");
+  // Browsers fire a change event carrying the typed filter when the input
+  // loses focus (blur races the click on webview/touch/scroll paths). It
+  // must be inert: blur never commits, so it cannot assign VOUT and cannot
+  // steal the pick from VOUT1.
+  fireEvent.blur(input);
+  fireEvent.change(input, { target: { value: "VOUT" } });
+  fireEvent.blur(input);
+  expect(
+    store.visual.activePcb()!.components![0].terminals[0].netId,
+  ).toBeUndefined();
+  fireEvent.click(screen.getByRole("button", { name: "VOUT1" }));
+  expect(store.visual.activePcb()!.components![0].terminals[0].netId).toBe("v1");
 });
 it("confirms before clearing NC on a pad net assignment and keeps NC when declined", () => {
   editor.arm(definition);
@@ -296,17 +387,19 @@ it("confirms before clearing NC on a pad net assignment and keeps NC when declin
 
   const input = screen.getByRole("combobox", { name: "Net for U1 pad 1" });
   const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
-  fireEvent.change(input, { target: { value: "a" } });
+  fireEvent.input(input, { target: { value: "a" } });
+  fireEvent.keyDown(input, { key: "Enter" });
   const kept = store.visual.activePcb()!.components![0].terminals[0];
   expect(kept.nc).toBe(true);
   expect(kept.netId).toBeUndefined();
 
   confirmSpy.mockReturnValue(true);
-  fireEvent.change(input, { target: { value: "a" } });
+  fireEvent.input(input, { target: { value: "a" } });
+  fireEvent.keyDown(input, { key: "Enter" });
   const cleared = store.visual.activePcb()!.components![0].terminals[0];
   expect(cleared.nc).toBe(false);
   expect(cleared.netId).toBe("a");
-  expect(confirmSpy).toHaveBeenCalledWith("Clear NC and assign net?");
+  expect(confirmSpy).toHaveBeenCalledWith("Clear NC on 1 terminal(s) and assign their connected nets?");
   confirmSpy.mockRestore();
 });
 it("rotates an armed footprint with R and selects its empty body", () => {
@@ -317,6 +410,54 @@ it("rotates an armed footprint with R and selects its empty body", () => {
   editor.key("Escape");
   expect(editor.down({ x: 0, y: 5 })).toBe(true);
   expect(editor.current()?.reference).toBe("U1");
+});
+it("rotates a selected placed component with R and skips locked ones", () => {
+  editor.arm(definition);
+  editor.down({ x: 0, y: 0 }); // place
+  editor.key("Escape"); // disarm and clear the selection
+  editor.down({ x: 0, y: 0 }); // click the placed part: selects it
+  expect(editor.current()?.reference).toBe("U1");
+  // R turns the placed component 90° clockwise per press.
+  expect(editor.key("r")).toBe(true);
+  expect(store.visual.activePcb()!.components![0].rotation).toBe(90);
+  editor.key("r");
+  expect(store.visual.activePcb()!.components![0].rotation).toBe(180);
+  // A locked part is read-only: R is not consumed and rotates nothing.
+  const p = structuredClone(store.visual.activePcb()!);
+  p.components![0].locked = true;
+  store.visual.replacePcb(p);
+  expect(editor.key("r")).toBe(false);
+  expect(store.visual.activePcb()!.components![0].rotation).toBe(180);
+});
+it("rotating with R moves anchored trace endpoints with the component", () => {
+  editor.arm(definition);
+  editor.down({ x: 0, y: 0 }); // place at origin: pad 1 at (0,0), pad 2 at (10,0)
+  editor.key("Escape");
+  const p = structuredClone(store.visual.activePcb()!),
+    c = p.components![0];
+  p.traces = [
+    {
+      id: "attached",
+      layerId: p.layers[0],
+      points: [
+        { x: 10, y: 0 },
+        { x: 20, y: 0 },
+      ],
+      width: 0.3,
+      startPad: { componentId: c.id, terminal: "2" },
+    },
+  ];
+  store.visual.replacePcb(p);
+  editor.down({ x: 0, y: 0 }); // click the placed part: selects it
+  expect(editor.key("r")).toBe(true);
+  const next = store.visual.activePcb()!;
+  expect(next.components![0].rotation).toBe(90);
+  // Pad 2 (local (10,0)) rotated 90° lands at (0,10); the anchored endpoint
+  // follows the pad in the same mutation instead of detaching at the old
+  // position and leaving a phantom open end. (padPoint keeps trig residue
+  // ~1e-16 at quarter turns, same as the numeric rotation path.)
+  expect(next.traces![0].points[0].x).toBeCloseTo(0, 9);
+  expect(next.traces![0].points[0].y).toBeCloseTo(10, 9);
 });
 it("renders a transient component drag without writing the document", () => {
   editor.arm(definition);
@@ -570,6 +711,130 @@ it("drags copper over a large component without moving the component", () => {
   } finally {mock.mockRestore();}
 });
 
+it("moving a component over a via or zone does not assign its net", () => {
+  const board = store.visual.activePcb()!;
+  board.nets = [{ id: "n1", name: "GND", color: "#00ff00" }];
+  board.vias = [{ id: "v1", netId: "n1", x: 30, y: 0, diameter: 2, drill: 1 }];
+  board.zones = [
+    {
+      id: "z1",
+      netId: "n1",
+      layerId: board.layers[0],
+      points: [
+        { x: 40, y: -5 },
+        { x: 60, y: -5 },
+        { x: 60, y: 5 },
+        { x: 40, y: 5 },
+      ],
+    },
+  ];
+  editor.arm(definition);
+  editor.down({ x: 0, y: 0 });
+  editor.key("Escape");
+  editor.down({ x: 0, y: 0 });
+  expect(store.visual.activePcb()!.components![0].terminals.every((t) => t.netId === undefined)).toBe(true);
+
+  // Drag so pad 1 lands on the via and pad 2 inside the zone.
+  editor.down({ x: 0, y: 0 });
+  editor.move({ x: 30, y: 0 });
+  editor.up({ x: 30, y: 0 });
+  const moved = store.visual.activePcb()!.components![0];
+  expect(moved.x).toBe(30);
+  expect(moved.terminals.every((t) => t.netId === undefined)).toBe(true);
+  // The copper keeps its own net untouched.
+  expect(store.visual.activePcb()!.vias![0].netId).toBe("n1");
+});
+
+it("placing a component onto netted copper does not adopt the net", () => {
+  const board = store.visual.activePcb()!;
+  board.nets = [{ id: "n1", name: "GND", color: "#00ff00" }];
+  board.vias = [{ id: "v1", netId: "n1", x: 0, y: 0, diameter: 2, drill: 1 }];
+  editor.arm(definition);
+  editor.down({ x: 0, y: 0 });
+  editor.key("Escape");
+  editor.down({ x: 0, y: 0 });
+  expect(store.visual.activePcb()!.components![0].terminals.every((t) => t.netId === undefined)).toBe(true);
+});
+
+it("explicit net assignment still labels copper touching the pad", () => {
+  const board = store.visual.activePcb()!;
+  board.vias = [{ id: "v1", x: 0, y: 0, diameter: 2, drill: 1 }];
+  editor.arm(definition);
+  editor.down({ x: 0, y: 0 });
+  editor.key("Escape");
+  editor.down({ x: 0, y: 0 });
+  fireEvent.input(screen.getByLabelText("Net for U1 pad 1"), {
+    target: { value: "POWER" },
+  });
+  fireEvent.keyDown(screen.getByLabelText("Net for U1 pad 1"), {
+    key: "Enter",
+  });
+  const pcbNow = store.visual.activePcb()!;
+  const power = pcbNow.nets!.find((n) => n.name === "POWER")!;
+  expect(pcbNow.components![0].terminals[0].netId).toBe(power.id);
+  // The physically connected via inherits the assigned net.
+  expect(pcbNow.vias![0].netId).toBe(power.id);
+});
+
+it("shows the pin function next to the pad number and focuses the row on pad click", () => {
+  const withSymbol: ComponentDefinition = {
+    ...definition,
+    symbol: {
+      id: "s",
+      name: "SYM",
+      source: "",
+      raw: "",
+      reference: "U",
+      units: [
+        {
+          unit: 1,
+          bodyStyle: 1,
+          pins: [
+            { number: "1", name: "VCC", x: 0, y: 0, rotation: 0, length: 2.54, electricalType: "power", hidden: false },
+            { number: "2", name: "GND", x: 5, y: 0, rotation: 0, length: 2.54, electricalType: "power", hidden: false },
+          ],
+          graphics: [],
+        },
+      ],
+      diagnostics: [],
+    },
+  };
+  editor.arm(withSymbol);
+  editor.down({ x: 0, y: 0 });
+  editor.key("Escape");
+  editor.down({ x: 0, y: 0 });
+
+  // Pad number only — no "1 / 1" — with the pin's function beside it.
+  expect(screen.getByText("VCC")).toBeTruthy();
+  expect(screen.getByText("GND")).toBeTruthy();
+  expect(screen.queryByText(/^1 \/ /)).toBeNull();
+  expect(screen.getByText("1").closest("td")!.className).toContain("component-pad-number-cell");
+
+  // Focusing a pad (canvas pad click) highlights and focuses its table row.
+  const c = store.visual.activePcb()!.components![0];
+  editor.focusPad(c.id, "2");
+  const gndRow = screen.getByText("GND").closest("tr")!;
+  expect(gndRow.classList.contains("component-pad-focus")).toBe(true);
+  expect(document.activeElement).toBe(gndRow);
+
+  // Moving to another pad moves the highlight and the focus.
+  editor.focusPad(c.id, "1");
+  expect(screen.getByText("VCC").closest("tr")!.classList.contains("component-pad-focus")).toBe(true);
+  expect(gndRow.classList.contains("component-pad-focus")).toBe(false);
+  expect(document.activeElement).toBe(screen.getByText("VCC").closest("tr"));
+});
+
+it("marks unmapped pads in the functionality column", () => {
+  editor.arm({ ...definition, pinMap: { "1": "1" } });
+  editor.down({ x: 0, y: 0 });
+  editor.key("Escape");
+  editor.down({ x: 0, y: 0 });
+
+  // Pad 1 is mapped (symbolless definition: em dash); pad 2 is unmapped.
+  expect(screen.getByText("—")).toBeTruthy();
+  expect(screen.getByText("Unmapped")).toBeTruthy();
+});
+
 it("renders standardized component inspector details: capitalized labels, step 0.1, lock button, trash delete, and board mapping combobox", async () => {
   const compId = store.addComponent({
     boardId: "",
@@ -595,7 +860,8 @@ it("renders standardized component inspector details: capitalized labels, step 0
   const scaleInput = screen.getByLabelText("Component scale") as HTMLInputElement;
   expect(scaleInput.step).toBe("0.1");
 
-  expect(screen.getByText("Pad / Pin")).toBeTruthy();
+  expect(screen.getByText("Pad")).toBeTruthy();
+  expect(screen.getByText("Func")).toBeTruthy();
 
   expect(screen.getByRole("button", { name: "Show in schematic" })).toBeTruthy();
 
@@ -772,9 +1038,13 @@ describe("component clipboard (Ctrl+C / Ctrl+V)", () => {
     place();
     // Give the source a pad net and a marking link to prove paste strips
     // both instead of duplicating them.
-    fireEvent.change(screen.getByRole("combobox", { name: "Net for U1 pad 1" }), {
+    fireEvent.input(screen.getByRole("combobox", { name: "Net for U1 pad 1" }), {
       target: { value: "POWER" },
     });
+    fireEvent.keyDown(
+      screen.getByRole("combobox", { name: "Net for U1 pad 1" }),
+      { key: "Enter" },
+    );
     const markingId = store.addComponent({
       boardId: "scene",
       typeId: "resistor",
@@ -825,5 +1095,112 @@ describe("component clipboard (Ctrl+C / Ctrl+V)", () => {
   it("refuses element copy without a selection and paste without a clipboard", () => {
     expect(editor.copySelected()).toBe(false);
     expect(editor.pasteClipboard()).toBe(false);
+  });
+});
+
+describe("single-component deletion", () => {
+  it("prunes mid-wire connection anchors so the document stays saveable", () => {
+    editor.arm(definition);
+    editor.down({ x: 0, y: 0 });
+    editor.down({ x: 40, y: 0 });
+    editor.key("Escape");
+    const pcb = store.visual.activePcb()!;
+    const [u1, u2] = pcb.components!;
+    const wired = structuredClone(pcb);
+    wired.schematic ??= { units: [], wires: [], labels: [] };
+    wired.schematic.wires.push({
+      id: "w-conn",
+      points: [
+        { x: 0, y: 0 },
+        { x: 30, y: 0 },
+      ],
+      start: { componentId: u2.id, terminal: "1" },
+      connections: [{ componentId: u1.id, terminal: "1" }],
+    });
+    store.visual.replacePcb(wired);
+    editor.setSelected(u1.id);
+    editor.remove();
+    const after = store.visual.activePcb()!;
+    // The wire survives; its mid-wire anchor to the deleted component is
+    // filtered out instead of dangling (native save rejects it otherwise).
+    const wire = after.schematic!.wires.find((w) => w.id === "w-conn");
+    expect(wire).toBeDefined();
+    expect(wire!.connections ?? []).toEqual([]);
+    expect(after.components!.map((c) => c.id)).toEqual([u2.id]);
+  });
+});
+
+describe("back-side mirroring (flip)", () => {
+  const placeAndSelect = () => {
+    editor.arm(definition);
+    editor.down({ x: 0, y: 0 });
+    editor.key("Escape");
+    editor.down({ x: 0, y: 0 });
+  };
+  const anchorTraceToPad2 = () => {
+    const pcb = structuredClone(store.visual.activePcb()!),
+      c = pcb.components![0];
+    pcb.traces = [
+      {
+        id: "t",
+        layerId: pcb.layers[0],
+        width: 0.3,
+        points: [
+          { x: 10, y: 0 },
+          { x: 20, y: 0 },
+        ],
+        startPad: { componentId: c.id, terminal: "2" },
+      },
+    ];
+    store.visual.replacePcb(pcb);
+    editor.down({ x: 0, y: 0 }); // reselect after the document swap
+  };
+  it("F mirrors the placement ghost and places a flipped instance", () => {
+    editor.arm(definition);
+    expect(editor.key("f")).toBe(true);
+    editor.down({ x: 0, y: 0 });
+    expect(store.visual.activePcb()!.components![0].flip).toBe(true);
+    editor.key("Escape");
+  });
+  it("auto-flips on front↔back layer changes and carries anchored traces", () => {
+    placeAndSelect();
+    anchorTraceToPad2();
+    const pcb = store.visual.activePcb()!;
+    fireEvent.change(screen.getByLabelText("Component layer"), {
+      target: { value: pcb.layers[pcb.layers.length - 1] },
+    });
+    let after = store.visual.activePcb()!;
+    expect(after.components![0].flip).toBe(true);
+    // Pad 2 (local x=10) mirrors to world x=-10; the anchored endpoint
+    // follows in the same commit instead of detaching.
+    expect(after.traces![0].points[0].x).toBeCloseTo(-10, 9);
+    fireEvent.change(screen.getByLabelText("Component layer"), {
+      target: { value: pcb.layers[0] },
+    });
+    after = store.visual.activePcb()!;
+    expect(after.components![0].flip).toBeUndefined();
+    expect(after.traces![0].points[0].x).toBeCloseTo(10, 9);
+  });
+  it("exposes a Mirror toggle that flips the placed component", () => {
+    placeAndSelect();
+    anchorTraceToPad2();
+    const btn = screen.getByRole("button", { name: "Mirror" });
+    expect(btn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(btn);
+    const after = store.visual.activePcb()!;
+    expect(after.components![0].flip).toBe(true);
+    expect(after.traces![0].points[0].x).toBeCloseTo(-10, 9);
+    expect(
+      screen.getByRole("button", { name: "Mirrored" }).getAttribute("aria-pressed"),
+    ).toBe("true");
+  });
+  it("preserves the flip flag through copy and paste", () => {
+    placeAndSelect();
+    fireEvent.click(screen.getByRole("button", { name: "Mirror" }));
+    expect(editor.copySelected()).toBe(true);
+    expect(editor.pasteClipboard()).toBe(true);
+    const comps = store.visual.activePcb()!.components!;
+    expect(comps).toHaveLength(2);
+    expect(comps[1].flip).toBe(true);
   });
 });

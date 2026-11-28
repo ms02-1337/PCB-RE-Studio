@@ -4,13 +4,16 @@
 pub mod assets;
 pub mod clipboard;
 pub mod container;
+pub mod database;
 pub mod error;
+pub mod export_images;
 pub mod html_export;
 pub mod image_tiles;
+pub mod reveal;
 pub mod schema;
 
 use crate::project::assets::staging_root;
-use crate::project::container::{read_container, write_container, BlobSource};
+use crate::project::container::{read_container, source_for, write_container, BlobSource};
 use crate::project::error::{ProjectError, ProjectResult};
 use crate::project::schema::{referenced_hashes, validate, ProjectDoc};
 use std::collections::{BTreeMap, HashSet};
@@ -71,6 +74,17 @@ pub fn save_doc(
     asset_staging_root: &Path,
     now: &str,
 ) -> ProjectResult<SaveOutcome> {
+    save_doc_inner(doc, target, previous_zip, asset_staging_root, now, true)
+}
+
+fn save_doc_inner(
+    doc: &mut ProjectDoc,
+    target: &Path,
+    previous_zip: Option<&Path>,
+    asset_staging_root: &Path,
+    now: &str,
+    replace: bool,
+) -> ProjectResult<SaveOutcome> {
     validate(doc)?;
     doc.updated_at = now.to_string();
     let referenced = referenced_hashes(doc);
@@ -83,7 +97,7 @@ pub fn save_doc(
         if staged.is_file() {
             blobs.insert(hash.clone(), BlobSource::StagedFile(staged));
         } else if let Some(zip) = previous_zip {
-            blobs.insert(hash.clone(), BlobSource::ZipEntry(zip.to_path_buf()));
+            blobs.insert(hash.clone(), source_for(zip));
         } else {
             return Err(ProjectError::missing_blob(hash));
         }
@@ -91,7 +105,38 @@ pub fn save_doc(
     let json = crate::kicad::codec::encode(doc).map_err(|error| {
         ProjectError::save_failed(format!("could not encode project.json: {error}"))
     })?;
-    let bytes = write_container(target, &json, &blobs)?;
+    let bytes = if database::working_extension(target) || database::has_header(target) {
+        let in_place = previous_zip.is_some_and(|previous| same_file(previous, target))
+            && database::has_header(target);
+        let mut sizes: BTreeMap<String, u64> = doc
+            .assets
+            .iter()
+            .map(|(hash, info)| (hash.clone(), info.size))
+            .collect();
+        // A working Save as retains saved, currently unreferenced images so
+        // undo and the session clipboard keep resolving after the path switch.
+        // Import starts a fresh history and intentionally copies references only.
+        if replace && !in_place {
+            if let Some(previous) = previous_zip.filter(|path| database::has_header(path)) {
+                for (hash, size) in database::retained_assets(previous)? {
+                    blobs
+                        .entry(hash.clone())
+                        .or_insert_with(|| source_for(previous));
+                    sizes.entry(hash).or_insert(size);
+                }
+            }
+        }
+        database::write(
+            target,
+            &json,
+            &blobs,
+            &sizes,
+            in_place,
+            replace && target.exists(),
+        )?
+    } else {
+        write_container(target, &json, &blobs)?
+    };
     Ok(SaveOutcome {
         path: target.to_string_lossy().into_owned(),
         bytes,
@@ -102,7 +147,36 @@ pub fn save_doc(
 
 /// Loads and validates a container, returning the doc plus the hashes present.
 pub fn load_doc(path: &Path) -> ProjectResult<(ProjectDoc, Vec<String>)> {
-    read_container(path)
+    if database::has_header(path) {
+        database::read(path)
+    } else {
+        read_container(path)
+    }
+}
+
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Import is explicit, preserves the source and never replaces a destination.
+pub fn import_copy(source: &Path, target: &Path, staging: &Path) -> ProjectResult<()> {
+    if same_file(source, target) || target.exists() {
+        return Err(ProjectError::new(
+            "already_exists",
+            "Choose a new destination; the source and existing files are preserved.",
+        ));
+    }
+    if !database::working_extension(target) && !database::has_header(source) {
+        return container::copy_container(source, target);
+    }
+    if !database::working_extension(target) {
+        return Err(ProjectError::invalid_data(&["Import a working project to a .pcbrew destination; use Export copy for .pcbre archives.".into()]));
+    }
+    let (mut doc, _) = load_doc(source)?;
+    let timestamp = doc.updated_at.clone();
+    save_doc_inner(&mut doc, target, Some(source), staging, &timestamp, false)?;
+    Ok(())
 }
 
 /// Convenience for tests and handlers: staging path under an app cache dir.
@@ -244,6 +318,7 @@ mod tests {
                 board_id: "board-1".to_string(),
                 refdes: format!("U{}", index + 1),
                 type_id: "ic".to_string(),
+                type_description: None,
                 shape: Shape::Rect {
                     x: index as f64,
                     y: 0.0,
@@ -323,6 +398,7 @@ mod tests {
             board_id: "missing-board".to_string(),
             refdes: "".to_string(),
             type_id: "ic".to_string(),
+            type_description: None,
             shape: Shape::Polygon {
                 points: vec![Point { x: 0.0, y: 0.0 }, Point { x: 1.0, y: 0.0 }],
             },

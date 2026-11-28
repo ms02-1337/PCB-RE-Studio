@@ -101,6 +101,11 @@ pub struct ComponentDefinition {
     pub pin_map: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nc_pins: Option<Vec<String>>,
+    /// Epoch milliseconds when the definition was added to the local library.
+    /// Stamped on first save, preserved on later saves; absent in libraries
+    /// saved before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<u64>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -126,6 +131,11 @@ pub struct ElectricalComponent {
     pub layer_id: String,
     pub rotation: f64,
     pub scale: f64,
+    /// Back-side placement: mirrors the footprint's local X before rotation
+    /// (must round-trip with the frontend's `ElectricalComponent.flip`,
+    /// src/workbench/electrical/model.ts). Absent = not flipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flip: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub locked: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

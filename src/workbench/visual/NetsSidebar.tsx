@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { ActionIcon } from "../ActionIcon";
 import type { PlacementStore } from "../placement/store";
-import { netElements, type NetElement } from "./copper";
+import { netElementsByNet, type NetElement } from "./copper";
 import type { CopperNet } from "./model";
 import type { CopperEditor } from "./CopperEditor";
 import { NetElementsModal } from "./NetElementsModal";
@@ -51,10 +51,9 @@ export function NetsSidebar(props: {
   /** Element lists resolved once per PCB revision; rows read them for the
    * count cell, its tooltip and the row button's title on every render. */
   const membersByNet = createMemo(() => {
+    if (!open()) return new Map<string, NetElement[]>();
     const p = pcb();
-    const map = new Map<string, NetElement[]>();
-    if (p) for (const net of p.nets ?? []) map.set(net.id, netElements(p, net.id));
-    return map;
+    return p ? netElementsByNet(p) : new Map<string, NetElement[]>();
   });
   const connections = (netId: string) => membersByNet().get(netId) ?? [];
   const breakdown = (netId: string) => {

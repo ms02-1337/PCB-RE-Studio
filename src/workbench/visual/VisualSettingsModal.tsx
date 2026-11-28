@@ -1,7 +1,7 @@
 import { onMount, createSignal, Show, For } from "solid-js";
 import { ActionIcon } from "../ActionIcon";
 import type { PlacementStore } from "../placement/store";
-import { MAX_VISUAL_LAYERS } from "./model";
+import { MAX_VISUAL_LAYERS, type VisualPcb } from "./model";
 import { layerResizePlan } from "./copper";
 import {
   MAX_COPPER_MM,
@@ -32,6 +32,33 @@ export function VisualSettingsModal(props: {
     return count === 1
       ? layers.slice(0, 1)
       : [...layers.slice(0, Math.max(1, count - 1)), layers.at(-1)!];
+  };
+  /** Confirm the non-copper consequences of shrinking to `count` BEFORE the
+   * store action runs: photos on removed inner layers become Unassigned, and
+   * components on a removed outer layer (reachable when collapsing to one
+   * layer, whose survivor is the former front) are moved to the front.
+   * False when the user declines — the caller aborts with the field reset. */
+  const confirmNonCopperLosses = (pcb: VisualPcb, count: number): boolean => {
+    if (count >= pcb.layers.length) return true;
+    const removedInner = pcb.layers.slice(Math.max(1, count - 1), -1);
+    const surviving =
+      count === 1
+        ? pcb.layers.slice(0, 1)
+        : [...pcb.layers.slice(0, Math.max(1, count - 1)), pcb.layers.at(-1)!];
+    const moving = (pcb.components ?? []).filter(
+      (c) => !surviving.includes(c.layerId),
+    );
+    const unassigning = pcb.images.filter(
+      (image) => image.layerId && removedInner.includes(image.layerId),
+    );
+    if (!moving.length && !unassigning.length) return true;
+    const parts = [
+      moving.length ? "components on the back layer will move to the single layer" : "",
+      unassigning.length ? "photos on removed inner layers will become Unassigned" : "",
+    ].filter(Boolean);
+    return window.confirm(
+      `This removes layers: ${parts.join(", and ")}. Continue?`,
+    );
   };
   const close = () => {
     props.onClose();
@@ -124,7 +151,6 @@ export function VisualSettingsModal(props: {
                   event.currentTarget.value = String(pcb?.layers.length ?? 2);
                   return;
                 }
-                const removed = pcb.layers.slice(Math.max(1, count - 1), -1);
                 const surviving =
                   count === 1
                     ? pcb.layers.slice(0, 1)
@@ -142,15 +168,7 @@ export function VisualSettingsModal(props: {
                   setDestination(surviving[0]);
                   return;
                 }
-                if (
-                  count < pcb.layers.length &&
-                  pcb.images.some(
-                    (image) => image.layerId && removed.includes(image.layerId),
-                  ) &&
-                  !window.confirm(
-                    "Photos on removed inner layers will become Unassigned. Continue?",
-                  )
-                ) {
+                if (!confirmNonCopperLosses(pcb, count)) {
                   event.currentTarget.value = String(pcb.layers.length);
                   return;
                 }
@@ -210,6 +228,7 @@ export function VisualSettingsModal(props: {
                   setSurvivor(plan.conflicts[0]);
                   return;
                 }
+                if (!confirmNonCopperLosses(pcb, pendingCount()!)) return;
                 props.store.visual.resizeLayers(
                   pendingCount()!,
                   destination(),

@@ -4,6 +4,7 @@ import { createPlacementStore } from "../placement/store";
 import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
 import { createCopperEditor, type CopperEditor } from "./CopperEditor";
 import { saveCopperDefaults } from "./defaults";
+import {fixtureComponent} from "../electrical/testFixtures";
 let store: ReturnType<typeof createPlacementStore>;
 let editor: CopperEditor;
 beforeEach(async () => {
@@ -47,6 +48,37 @@ function trace(a: { x: number; y: number }, b: { x: number; y: number }) {
   editor.down(b, 1, true, 0);
   editor.finish();
 }
+
+it("finishes a pad-to-pad trace without cloning definitions or mutating history",()=>{
+ const next=structuredClone(store.visual.activePcb()!);
+ const a=fixtureComponent("a","R1"),b=fixtureComponent("b","R2");
+ a.layerId=b.layerId=next.layers[0];a.x=0;b.x=100;
+ for(const c of [a,b])for(const t of c.terminals)t.netId="signal";
+ next.components=[a,b];next.nets=[{id:"signal",name:"SIG",color:"#abcdef"}];
+ store.visual.replacePcb(next);
+ const before=store.visual.activePcb()!,snapshot=structuredClone(before);
+ fireEvent.click(screen.getByRole("button",{name:"Place trace"}));
+ editor.down({x:-10,y:0},1,false,0);editor.down({x:90,y:0},1,false,0);
+ const after=store.visual.activePcb()!;
+ expect(after.traces!.at(-1)).toMatchObject({startPad:{componentId:"a",terminal:"1"},endPad:{componentId:"b",terminal:"1"},netId:"signal"});
+ expect(after.components![0].definition).toBe(before.components![0].definition);
+ expect(before).toEqual(snapshot);
+ store.undo();expect(store.visual.activePcb()).toEqual(before);
+ store.redo();expect(store.visual.activePcb()).toEqual(after);
+});
+
+it("requires NC authorization for a new trace and cancels without changing its source snapshot",()=>{
+ const next=structuredClone(store.visual.activePcb()!),c=fixtureComponent();c.layerId=next.layers[0];
+ c.terminals.forEach(t=>{delete t.netId;t.nc=true;});next.components=[c];store.visual.replacePcb(next);
+ const before=store.visual.activePcb()!,snapshot=structuredClone(before);
+ const confirm=vi.spyOn(window,"confirm").mockReturnValue(false);
+ try{
+  trace({x:-30,y:0},{x:30,y:0});expect(confirm).toHaveBeenCalled();expect(store.visual.activePcb()).toEqual(snapshot);
+  confirm.mockReturnValue(true);trace({x:-30,y:0},{x:30,y:0});
+  expect(store.visual.activePcb()!.components![0].terminals.every(t=>!t.nc)).toBe(true);
+  expect(before).toEqual(snapshot);
+ }finally{confirm.mockRestore();}
+});
 it("creates isolated copper with persisted net/color and undo", () => {
   trace({ x: 0, y: 0 }, { x: 100, y: 0 });
   const p = store.visual.activePcb()!;
@@ -83,12 +115,50 @@ it("applies new defaults mid-session to subsequent placements", () => {
   trace({ x: 0, y: 0 }, { x: 100, y: 0 });
   expect(store.visual.activePcb()!.traces![0].width).toBe(2);
 });
+const photoAsset = { hash: "a".repeat(64), size: 42, name: "photo.png" };
+/** Remounts the copper editor so its mount-time layer reset (the project
+ * load path) runs against the current scene. */
+function freshEditor() {
+  cleanup();
+  render(() => {
+    editor = createCopperEditor(store, () => true, () => {});
+    return (
+      <>
+        <editor.Toolbar />
+        <editor.Inspector />
+      </>
+    );
+  });
+}
+it("opens on the first layer that still shows a photograph", () => {
+  const pcbId = store.visual.activePcb()!.id;
+  store.visual.resizeLayers(8);
+  const layers = store.visual.activePcb()!.layers;
+  store.visual.addImage(pcbId, photoAsset, "Front", 100, 80);
+  store.visual.addImage(pcbId, photoAsset, "Inner", 100, 80);
+  const [front, inner] = store.visual.activePcb()!.images;
+  // Front photo hidden, layer-4 photo visible: the scene must open on L4.
+  store.visual.updateImage(front.id, { layerId: layers[0], visible: false });
+  store.visual.updateImage(inner.id, { layerId: layers[3] });
+  freshEditor();
+  expect(editor.layer()).toBe(layers[3]);
+});
+it("opens on the back layer when every other photograph is hidden", () => {
+  const pcbId = store.visual.activePcb()!.id;
+  store.visual.addImage(pcbId, photoAsset, "Front", 100, 80);
+  store.visual.addImage(pcbId, photoAsset, "Back", 100, 80);
+  const [front, back] = store.visual.activePcb()!.layers;
+  const images = store.visual.activePcb()!.images;
+  store.visual.updateImage(images[0].id, { layerId: front, visible: false });
+  store.visual.updateImage(images[1].id, { layerId: back });
+  freshEditor();
+  expect(editor.layer()).toBe(back);
+});
 it("locks elements: selectable but immovable, structure frozen, net editable", () => {
   trace({ x: 0, y: 0 }, { x: 100, y: 0 });
   fireEvent.click(screen.getByRole("button", { name: "Select" }));
   editor.down({ x: 50, y: 0 }, 1, true, 0); // selects (drag starts, no move yet)
   editor.up({ x: 50, y: 0 });
-  const net = screen.getByRole("combobox", { name: "Net" });
   fireEvent.click(screen.getByRole("button", { name: "Lock element" }));
   expect(store.visual.activePcb()!.traces![0].locked).toBe(true);
   expect(screen.getByRole("button", { name: "Unlock element" })).toBeTruthy();
@@ -105,7 +175,9 @@ it("locks elements: selectable but immovable, structure frozen, net editable", (
   expect(store.visual.activePcb()!.traces).toHaveLength(1);
   expect(screen.getByRole("alert").textContent).toContain("locked");
   // Net assignment stays available while locked.
-  fireEvent.change(net, { target: { value: "" } });
+  const net = screen.getByRole("combobox", { name: "Net" });
+  fireEvent.input(net, { target: { value: "" } });
+  fireEvent.keyDown(net, { key: "Enter" });
   expect(store.visual.activePcb()!.traces![0].netId).toBeUndefined();
 });
 it("locked vias still accept trace attachment", () => {
@@ -187,9 +259,9 @@ it("commits an unassigned zone when Unassigned is confirmed in the net prompt", 
   editor.finish();
   const dialog = screen.getByRole("dialog", { name: "Zone net" });
   // Select "Unassigned" from the dropdown in the modal dialog
-  fireEvent.change(within(dialog).getByRole("combobox", { name: "Net" }), {
-    target: { value: "" },
-  });
+  const zoneNetInput = within(dialog).getByRole("combobox", { name: "Net" });
+  fireEvent.input(zoneNetInput, { target: { value: "" } });
+  fireEvent.keyDown(zoneNetInput, { key: "Enter" });
   fireEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
   const pcb = store.visual.activePcb()!;
   expect(pcb.zones).toHaveLength(1);
@@ -222,8 +294,11 @@ it("clears a deleted placement net before placing new isolated copper", () => {
   trace({ x: 0, y: 0 }, { x: 100, y: 0 });
   fireEvent.click(screen.getByRole("button", { name: "Place via" }));
   const p = store.visual.activePcb()!;
-  fireEvent.change(screen.getByRole("combobox", { name: "Net" }), {
+  fireEvent.input(screen.getByRole("combobox", { name: "Net" }), {
     target: { value: p.nets![0].id },
+  });
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "Net" }), {
+    key: "Enter",
   });
   store.visual.replaceCopper(p.id, {
     nets: [],
@@ -261,6 +336,7 @@ it("filters the nets list and assigns net on click or add button", () => {
 
   // Add new net with + button
   fireEvent.click(screen.getByRole("button", { name: "Add net" }));
+  fireEvent.click(within(screen.getByRole("dialog",{name:"Join connected nets"})).getByRole("button",{name:"Confirm"}));
   const pcb = store.visual.activePcb()!;
   const newNet = pcb.nets!.find((n) => n.name === "CUSTOM_BUS");
   expect(newNet).toBeDefined();
@@ -287,6 +363,7 @@ it("filters the nets list and assigns net on click or add button", () => {
   const enterInput = screen.getByRole("combobox", { name: "Net" });
   fireEvent.input(enterInput, { target: { value: "POWER_5V" } });
   fireEvent.keyDown(enterInput, { key: "Enter" });
+  fireEvent.click(within(screen.getByRole("dialog",{name:"Join connected nets"})).getByRole("button",{name:"Confirm"}));
   const pcb2 = store.visual.activePcb()!;
   const powerNet = pcb2.nets!.find((n) => n.name === "POWER_5V");
   expect(powerNet).toBeDefined();
@@ -394,7 +471,7 @@ it("locate() selects the element, lights its net and switches layer", () => {
   expect(screen.getByRole("button", { name: "Lock element" })).toBeTruthy();
 });
 
-it("renders grey diagonal hatching lines for an unassigned zone", () => {
+it("renders black hatching lines with a white dashed border for an unassigned zone", () => {
   const pcb = structuredClone(store.visual.activePcb()!);
   pcb.zones = [
     {
@@ -462,14 +539,14 @@ it("renders grey diagonal hatching lines for an unassigned zone", () => {
   expect(clipCalled).toBe(true);
   // Hatching stroke is drawn inside the clip with solid dash
   const hatching = strokes.find(
-    (s) => s.strokeStyle === "#a0a0a0" && s.globalAlpha === 0.6,
+    (s) => s.strokeStyle === "#000000" && s.globalAlpha === 0.6,
   );
   expect(hatching).toBeTruthy();
   expect(hatching?.dash).toEqual([]);
 
   // Boundary stroke is drawn with dashed pattern and contains ONLY the zone vertices
   const boundary = strokes.find(
-    (s) => s.strokeStyle === "#a0a0a0" && s.globalAlpha === 1,
+    (s) => s.strokeStyle === "#ffffff" && s.globalAlpha === 1,
   );
   expect(boundary).toBeTruthy();
   expect(boundary?.dash).toEqual([5, 4]);
@@ -479,6 +556,150 @@ it("renders grey diagonal hatching lines for an unassigned zone", () => {
     { x: 100, y: 100 },
     { x: 0, y: 100 },
   ]);
+});
+
+it("renders unassigned traces and vias as a black core with a white casing", () => {
+  const pcb = structuredClone(store.visual.activePcb()!);
+  pcb.traces = [
+    {
+      id: "trace-free",
+      layerId: editor.layer(),
+      points: [
+        { x: 0, y: 0 },
+        { x: 40, y: 0 },
+      ],
+      width: 6,
+    },
+  ];
+  pcb.vias = [{ id: "via-free", x: 20, y: 20, diameter: 8, drill: 4 }];
+  store.visual.replaceCopper(pcb.id, pcb);
+
+  const strokes: Array<{ strokeStyle: string; lineWidth: number; globalAlpha: number }> = [];
+  const ctx = {
+    save: vi.fn(),
+    restore: vi.fn(),
+    beginPath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    closePath: vi.fn(),
+    arc: vi.fn(),
+    fill: vi.fn(),
+    stroke: vi.fn(() => {
+      strokes.push({
+        strokeStyle: String(ctx.strokeStyle),
+        lineWidth: ctx.lineWidth,
+        globalAlpha: ctx.globalAlpha,
+      });
+    }),
+    setLineDash: vi.fn(),
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    globalAlpha: 1,
+    lineCap: "",
+    lineJoin: "",
+  } as unknown as CanvasRenderingContext2D;
+
+  editor.draw(ctx, 1);
+  // Trace: white casing under the black core of the physical width.
+  expect(strokes).toContainEqual({ strokeStyle: "#ffffff", lineWidth: 9, globalAlpha: 1 });
+  expect(strokes).toContainEqual({ strokeStyle: "#000000", lineWidth: 6, globalAlpha: 1 });
+  // Via: black annulus inside a white halo (the drill stays open).
+  expect(strokes).toContainEqual({ strokeStyle: "#ffffff", lineWidth: 5, globalAlpha: 1 });
+  expect(strokes).toContainEqual({ strokeStyle: "#000000", lineWidth: 2, globalAlpha: 1 });
+});
+
+it("keeps the via drill open where a trace runs into the via", () => {
+  const pcb = structuredClone(store.visual.activePcb()!);
+  pcb.nets = [{ id: "net1", name: "SIG", color: "#123456" }];
+  pcb.traces = [
+    { id: "trace-on-via", netId: "net1", layerId: editor.layer(), points: [{ x: 0, y: 20 }, { x: 20, y: 20 }], width: 6 },
+    { id: "trace-clear", netId: "net1", layerId: editor.layer(), points: [{ x: 200, y: 200 }, { x: 240, y: 200 }], width: 6 },
+  ];
+  pcb.vias = [{ id: "via-hit", netId: "net1", x: 20, y: 20, diameter: 8, drill: 4 }];
+  store.visual.replaceCopper(pcb.id, pcb);
+
+  // Paint order plus every clip's path, so the test can see where the trace
+  // is cut out and that the cut precedes the trace's own paint.
+  const calls: string[] = [];
+  const clips: Array<{ rule: string; path: unknown[][] }> = [];
+  let path: unknown[][] = [];
+  const ctx = {
+    save: vi.fn(),
+    restore: vi.fn(),
+    translate: vi.fn(),
+    beginPath: vi.fn(() => {
+      path = [];
+    }),
+    moveTo: vi.fn((...args: number[]) => {
+      path.push(["moveTo", ...args]);
+    }),
+    lineTo: vi.fn(),
+    closePath: vi.fn(),
+    rect: vi.fn((...args: number[]) => {
+      path.push(["rect", ...args]);
+    }),
+    arc: vi.fn((...args: number[]) => {
+      path.push(["arc", ...args]);
+    }),
+    clip: vi.fn((rule: string) => {
+      clips.push({ rule, path: [...path] });
+      calls.push("clip");
+    }),
+    fill: vi.fn(),
+    stroke: vi.fn(() => {
+      calls.push(`stroke ${ctx.strokeStyle} ${ctx.lineWidth}`);
+    }),
+    setLineDash: vi.fn(),
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    globalAlpha: 1,
+    lineCap: "",
+    lineJoin: "",
+  } as unknown as CanvasRenderingContext2D;
+  const drillAt = (x: number, y: number) => [
+    // The 6 px trace's band, including the casing margin.
+    ["rect", -6, 14, 32, 12],
+    ["moveTo", x + 2, y],
+    ["arc", x, y, 2, 0, Math.PI * 2],
+  ];
+
+  editor.draw(ctx, 1);
+  // Only the trace meeting the via is clipped: its band minus the Ø 4 drill.
+  expect(clips).toEqual([{ rule: "evenodd", path: drillAt(20, 20) }]);
+  // The cut precedes the trace's paint; the via annulus is stroked after it as before.
+  expect(calls.indexOf("clip")).toBeLessThan(calls.indexOf("stroke #123456 6"));
+  expect(calls.indexOf("stroke #123456 6")).toBeLessThan(calls.indexOf("stroke #123456 2"));
+
+  // A via dragged along the trace carries its drill with it.
+  editor.down({ x: 20, y: 20 }, 1, false, 0);
+  editor.move({ x: 10, y: 20 }, 1, false);
+  clips.length = 0;
+  editor.draw(ctx, 1);
+  expect(clips).toEqual([{ rule: "evenodd", path: drillAt(10, 20) }]);
+
+  // A group draft moves trace and via together: the drill stays put relative to the trace.
+  editor.cancelDrag();
+  clips.length = 0;
+  editor.draw(ctx, 1, { ids: new Set(["via-hit", "trace-on-via"]), dx: 30, dy: 5 });
+  expect(clips).toEqual([{ rule: "evenodd", path: drillAt(20, 20) }]);
+
+  // Hidden vias cut nothing; the traces are still painted in full.
+  cleanup();
+  render(() => {
+    editor = createCopperEditor(store, () => true, () => {}, () => {}, () => {}, {
+      isVisible: (kind) => kind !== "vias",
+      reveal: () => {},
+    });
+    return <editor.Toolbar />;
+  });
+  clips.length = 0;
+  calls.length = 0;
+  editor.draw(ctx, 1);
+  expect(clips).toEqual([]);
+  expect(calls.filter((call) => call === "stroke #123456 6")).toHaveLength(2);
+  expect(calls).not.toContain("stroke #123456 2");
 });
 
 it("renders coloured diagonal hatching lines for a net-assigned zone", () => {

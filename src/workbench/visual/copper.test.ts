@@ -1,15 +1,18 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
+import * as padGeometry from "../electrical/padGeometry";
 import {
   openTraceEnds,
   layerResizePlan,
   connected,
   inside,
   mergeNets,
+  ncContacts,
   newNet,
   touches,
   validPolygon,
 } from "./copper";
 import { newVisualPcb, type CopperTrace, type CopperVia } from "./model";
+import { fixtureComponent } from "../electrical/testFixtures";
 const trace = (id: string, layerId = "front", y = 0): CopperTrace => ({
   id,
   layerId,
@@ -27,6 +30,26 @@ const via = (id: string, x = 10, y = 0): CopperVia => ({
   drill: 2,
 });
 describe("copper geometry", () => {
+  it("retains NC edge contacts within the existing geometry tolerance", () => {
+    const p=newVisualPcb(),c=fixtureComponent();p.components=[c];
+    c.terminals[0].nc=true;delete c.terminals[0].netId;
+    p.traces=[{id:"edge",layerId:c.layerId,width:1,points:[{x:5e-9,y:-5},{x:5e-9,y:5}]}];
+    expect(ncContacts(p)).toEqual(["r1:1"]);
+    p.traces[0].points.forEach(point=>point.x=1e-4);
+    expect(ncContacts(p)).toEqual([]);
+  });
+  it("avoids NC geometry work when unused and builds it once for multiple NC terminals", () => {
+    const p=newVisualPcb();p.components=[fixtureComponent(),fixtureComponent("r2","R2")];
+    const contours=vi.spyOn(padGeometry,"padContours");
+    try {
+      expect(ncContacts(p)).toEqual([]);expect(contours).not.toHaveBeenCalled();
+      p.components[0].terminals.forEach(t=>{t.nc=true;delete t.netId;});
+      expect(ncContacts(p).sort()).toEqual(["r1:1","r1:2"]);
+      expect(contours).toHaveBeenCalledTimes(4);
+      p.components[1].x=1000;
+      expect(ncContacts(p)).toEqual([]);
+    } finally {contours.mockRestore();}
+  });
   it("requires a destination and reports nets joined by layer removal", () => {
     const p = newVisualPcb();
     p.layers = ["front", "inner", "back"];
@@ -41,6 +64,47 @@ describe("copper geometry", () => {
     expect(plan.conflicts.sort()).toEqual([a.id, b.id].sort());
     expect(plan.next.traces![1].layerId).toBe("front");
     expect(p.traces[1].layerId).toBe("inner");
+  });
+  it("moves components off removed layers onto the surviving front layer", () => {
+    const p = newVisualPcb();
+    const [front, back] = p.layers;
+    p.components = [
+      {
+        id: "c1",
+        definition: {
+          id: "d",
+          name: "D",
+          partName: "",
+          value: "",
+          referencePrefix: "U",
+          footprint: {
+            id: "f",
+            name: "F",
+            source: "",
+            raw: "",
+            pads: [],
+            graphics: [],
+            diagnostics: [],
+          },
+          pinMap: {},
+        },
+        reference: "U1",
+        value: "",
+        partName: "",
+        x: 0,
+        y: 0,
+        layerId: back,
+        rotation: 0,
+        scale: 1,
+        terminals: [],
+      },
+    ];
+    const plan = layerResizePlan(p, 1)!;
+    // Collapsing to one layer keeps the former front; the back-placed part
+    // joins it so its layerId never dangles (native save rejects that).
+    expect(plan.next.layers).toEqual([front]);
+    expect(plan.next.components![0].layerId).toBe(front);
+    expect(p.components[0].layerId).toBe(back); // original pcb untouched
   });
   it("joins parallel overlap and tangency, but separates layers", () => {
     expect(touches(trace("a"), trace("b", "front", 2))).toBe(true);
@@ -79,6 +143,21 @@ describe("copper geometry", () => {
     };
     expect(touches(tiny, via("v"))).toBe(false);
     expect(touches(trace("a"), via("v"))).toBe(true);
+  });
+  it("flags NC pads that touch other NC pads but not their own contours", () => {
+    const p = newVisualPcb();
+    const a = fixtureComponent("r1", "R1"),
+      b = fixtureComponent("r2", "R2");
+    b.x = 1.2; // r2 pad 1 (local -1±0.5 → 0.7..-0.3+1.2) overlaps r1 pad 2 (0.5..1.5)
+    for (const c of [a, b])
+      c.terminals = [
+        { number: "1", nc: true },
+        { number: "2", nc: true },
+      ];
+    p.components = [a, b];
+    // Both sides of the NC↔NC contact are reported; untouched NC pads and
+    // same-terminal contour siblings stay silent.
+    expect(ncContacts(p).sort()).toEqual(["r1:2", "r2:1"]);
   });
   it("validates concave polygons and rejects crossing/degenerate ones", () => {
     expect(

@@ -4,7 +4,7 @@
 
 The **Board Mapping** tab is the fastest way to document a board: you put a photograph on the canvas and draw a shape over every component, then fill in what it is. Each marking carries the component's reference designator, type, part number, value, photos, datasheet link and notes — and everything can be exported as a standalone HTML report.
 
-Component markings live in the photograph's own pixels. Rotating, mirroring, scaling or cropping a picture does not move the markings; they stay glued to the features they describe.
+Component markings live in the mapping scene, not in the photograph: moving, rotating, mirroring, scaling or cropping a picture leaves the markings where they sit on the canvas. Line the picture up under them (or move the markings) after transforming a photograph.
 
 <!-- TODO(capture): Board Mapping tab with a board photo, several colored component markings and the inspector open. -->
 
@@ -36,7 +36,7 @@ The vertical toolbar at the left edge carries the tools. Icon-only buttons show 
 | Selection | **Select** (V) · **Pan** (H)                                                                                    |
 | View      | **Fit** (0) · **100%** (1) · zoom in/out (+/−)                                                                  |
 
-The picture transform buttons act on the currently selected, unlocked picture and stay disabled otherwise.
+The picture transform buttons act on the currently selected, unlocked picture and stay disabled otherwise. They change the picture itself. To turn or flip everything you see without touching the project, use **View** in the header row instead — see [Viewing the board from another side](#viewing-the-board-from-another-side).
 
 ## Drawing a component
 
@@ -94,7 +94,7 @@ Types are your own classification scheme — _Resistor_, _Capacitor_, _MCU_, _Co
 With the **Select** tool (V):
 
 - Click a marking to select it; drag to move it. Drag its edges or corners to resize — rectangles and ellipses both resize from edges and corners.
-- **Arrow keys** nudge the selection (hold **Shift** for 10-pixel steps), **Delete** removes it, **Ctrl/Cmd+D** duplicates, **Escape** clears the selection.
+- **Arrow keys** nudge the selection in the direction the arrow points on screen (hold **Shift** for 10-pixel steps) — also in a turned view. **Delete** removes it, **Ctrl/Cmd+D** duplicates, **Escape** clears the selection.
 - **Ctrl/Cmd+C** copies the selected marking and **Ctrl/Cmd+V** pastes it as a new marking — fresh reference designator, offset by 12 board pixels, always unlocked, one undo step, and the copy is selected. A locked marking can still be copied; the paste lands on the active tab's picture (switching tabs re-targets it), and the clipboard survives deleting the original. If the OS clipboard holds a screenshot image, **Ctrl/Cmd+V** attaches it as a photo first — see [Component photos](#component-photos).
 - Right-click a marking for its context menu: copy, paste, duplicate, rotate 90° clockwise/counterclockwise, lock/unlock, bring to front, send to back, delete. **Paste** is disabled (with a hint) until you have copied a marking; the rotate actions are disabled while the marking is locked.
 - **Rotate 90° CW / CCW** turns the marking in place around its own center — rectangles swap width and height, ellipses swap their radii, and traced outlines turn with it. The reference label always stays horizontal, and each rotation is a single undo step.
@@ -112,16 +112,45 @@ Select the picture (not a component) and the inspector switches to the picture s
 ![The picture inspector](images/picture-inspector.png)
 
 - **Name** — rename the picture.
-- **Rotate 90° CCW/CW** and **Mirror horizontal/vertical** — also available as toolbar icons.
+- **Rotate 90° CCW/CW** and **Mirror horizontal/vertical** — also available as toolbar icons. They change the picture itself; to only look at the board from another side, turn the **view** instead — see [Viewing the board from another side](#viewing-the-board-from-another-side).
 - **Fine rotation** in 0.1° steps for photographs that are slightly crooked.
 - **Scale percent**.
 - **Crop** — switch to the Crop tool (C), drag a rectangle, then apply or cancel.
 
 All transforms are display-only and non-destructive: the original pixels are kept, and a crop can be recovered later by re-cropping wider. A locked picture ignores transforms; delete it (with its components) explicitly via the footer action if you truly want it gone.
 
+## Viewing the board from another side
+
+The board on your desk does not always lie the way its photo was taken — upside down, or showing the back while you take components off from the other side. You can turn or flip the **whole tab** — pictures and markings together — without changing anything in the project:
+
+| To turn or flip the view | Menu command               | Keys      |
+| ------------------------ | -------------------------- | --------- |
+| 90° clockwise            | **Rotate view right**      | `Shift+R` |
+| 90° counter-clockwise    | **Rotate view left**       | `Shift+L` |
+| Left and right swapped   | **Flip view horizontally** | `Shift+H` |
+| Top and bottom swapped   | **Flip view vertically**   | `Shift+V` |
+| Back to normal           | **Reset view orientation** | —         |
+
+The commands are in two places: click **View** in the header row (between **Component list…** and **Export HTML…**) to open its menu, or right-click the canvas and open **View orientation**. Hover **View** to read how the view currently sits — for example _now 90°, mirrored_. **Reset view orientation** is greyed out while the view is already upright.
+
+<!-- TODO(capture): the View menu open under the header's View button, the sheet turned 90° with its markings following. -->
+
+![The view orientation menu over a turned sheet](images/board-mapping-orientation.png)
+
+Turning the view is only a way of looking, like zooming:
+
+- Nothing has to be selected, and nothing changes: the pictures keep their position, crop, rotation and mirror, there is nothing to undo, and the project is not marked as changed.
+- **Rotate view right** and **Rotate view left** always turn what you see clockwise or counter-clockwise — also in a flipped view.
+- Your zoom is kept and the view turns around the middle of the canvas. When the whole sheet was visible and the turn would cut it off, the view zooms out just enough to fit it again — turning never zooms in. Press **Fit** (0) to frame the whole sheet.
+- Everything follows what you see: dragging, drawing, the resize handles and the arrow keys — **ArrowRight** moves a marking to the right on screen, whichever way the view is turned.
+- Each mapping tab remembers its own view orientation, zoom and position until you close the project; a new tab starts upright. The orientation is not saved with the project, and the exported HTML report always shows the sheets upright.
+
+Do not confuse this with **Mirror horizontal/vertical** in the Picture group: those change the selected picture in the project (one undo step each), while **Flip view …** only changes how you look at the tab.
+
 ## The view
 
 - **Wheel** zooms toward the cursor; **Space** pans; **Fit** (0) frames the whole sheet; **100%** (1) shows real pixels; **+/−** zoom step.
+- **View** (in the header row) or right-click → **View orientation** turns or flips the whole tab — see [Viewing the board from another side](#viewing-the-board-from-another-side).
 - **Ctrl/Cmd+Z** undoes, **Ctrl/Cmd+Y** redoes.
 - Reference labels are drawn inside their shape in a contrasting color and shrink or disappear when the shape is too small on screen — zoom in to read them.
 

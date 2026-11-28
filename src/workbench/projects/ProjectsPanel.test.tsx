@@ -330,29 +330,49 @@ describe("open project card", () => {
     );
   });
 
-  it("deletes permanently after flushing unsaved work and forgets the recent entry", async () => {
+  it("offers archive conversion through Save as with a working-file default", async () => {
+    const store = await makeStore(seededDoc());
+    panel(store);
+    expect(screen.getByText(/Your original archive will be preserved/)).toBeTruthy();
+    mocks.pickSave.mockResolvedValue(null);
+    fireEvent.click(screen.getByRole("button", { name: "Save as…" }));
+    await waitFor(() => expect(mocks.pickSave).toHaveBeenCalledWith("Fixtures.pcbrew"));
+    expect(store.projectPath()).toBe(PATH);
+  });
+
+  it("asks for confirmation before deleting, then forgets the recent entry", async () => {
     const store = await makeStore(seededDoc());
     expect(loadRecent().some((entry) => entry.path === PATH)).toBe(true);
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const nativeConfirm = vi.spyOn(window, "confirm").mockReturnValue(true);
     panel(store);
     fireEvent.click(screen.getByRole("button", { name: "Delete…" }));
-    await waitFor(() => expect(mocks.deleteProject).toHaveBeenCalledTimes(1));
+    // The flow stops at its prompt naming the file: nothing is deleted
+    // before the answer, and the native dialog is never used.
+    await waitFor(() =>
+      expect(store.pendingConfirmation()?.message).toContain(PATH),
+    );
     expect(mocks.save).toHaveBeenCalledTimes(0); // clean doc: no flush needed
-    expect(confirm.mock.calls[0][0]).toContain(PATH);
+    expect(mocks.deleteProject).not.toHaveBeenCalled();
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    store.answerConfirmation(true);
+    await waitFor(() => expect(mocks.deleteProject).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(store.doc()).toBeNull());
     expect(loadRecent().some((entry) => entry.path === PATH)).toBe(false);
     // The empty state takes over.
     expect(screen.getByText("No recent projects yet.")).toBeTruthy();
   });
 
-  it("keeps the project when the delete confirm is declined", async () => {
+  it("keeps the project when the delete confirmation is declined", async () => {
     const store = await makeStore(seededDoc());
-    vi.spyOn(window, "confirm").mockReturnValue(false);
     panel(store);
     fireEvent.click(screen.getByRole("button", { name: "Delete…" }));
-    await waitFor(() => expect(window.confirm).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(store.pendingConfirmation()).toBeTruthy());
+    store.answerConfirmation(false);
+    await new Promise((resolve) => setTimeout(resolve, 0)); // the declined flow unwinds
+    expect(store.pendingConfirmation()).toBeNull();
     expect(mocks.deleteProject).not.toHaveBeenCalled();
     expect(store.doc()).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Delete…" })).toBeTruthy();
   });
 
   it("closes the project through the store flow", async () => {
@@ -453,7 +473,7 @@ describe("no-project state", () => {
     panel(store);
     fireEvent.click(screen.getByRole("button", { name: "New project…" }));
     await waitFor(() => expect(store.doc()?.name).toBe("fresh"));
-    expect(mocks.pickSave).toHaveBeenCalledWith("Untitled.pcbre");
+    expect(mocks.pickSave).toHaveBeenCalledWith("Untitled.pcbrew");
     expect(
       loadRecent().some((entry) => entry.path === "C:\\p\\fresh.pcbre"),
     ).toBe(true);

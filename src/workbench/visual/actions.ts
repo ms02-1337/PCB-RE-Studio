@@ -26,7 +26,8 @@ export interface VisualTransformPatch {
 
 const ROTATION_MAX = 360;
 const SCALE_MAX = 100;
-const WARP_DET_MIN = 1e-9;
+/** Warp determinants at or below this are treated as degenerate collapses. */
+export const WARP_DET_MIN = 1e-9;
 const IDENTITY_EPS = 1e-9;
 
 /** Validated crop: integer rect clamped inside the image; null when it
@@ -94,6 +95,19 @@ function cleanWarp(warp: Warp2 | null): Warp2 | null | undefined {
   return identity ? null : { a, b, c, d };
 }
 
+/** Determinant of the warp the store would persist for
+ * `composeWarpLeft(base, m)` (det(A·B) = det(A)·det(B)). Align and Resize
+ * call this BEFORE emitting their commit intents and abort when
+ * |det| ≤ WARP_DET_MIN — exactly the compositions cleanWarp drops — so a
+ * degenerate gesture fails loudly instead of half-committing (the patch's
+ * translation keys land while the warp key silently vanishes). */
+export function composedWarpDet(base: Warp2 | null, m: Warp2): number {
+  return (
+    (m.a * m.d - m.b * m.c) *
+    (base ? base.a * base.d - base.b * base.c : 1)
+  );
+}
+
 /** Validated perspective (Deskew map), mirroring cleanWarp: null resets;
  * ≈ identity deletes; non-finite coefficients, |det| ≤ 1e-9, or a
  * denominator pole over the photograph (w = 1 + g·x + h·y must stay
@@ -129,6 +143,7 @@ function cleanPerspective(
 export function createVisualActions(
   doc: () => ProjectDoc | null,
   mutate: (change: (draft: ProjectDoc) => void) => void,
+  mutateSnapshots: (change: (draft: ProjectDoc) => void) => void = mutate,
 ) {
   const synchronizeMarkings = (draft: ProjectDoc) => {
     for (const pcb of draft.visualEditor?.pcbs ?? [])
@@ -158,6 +173,12 @@ export function createVisualActions(
       const pcb = value.pcbs.find((entry) => entry.id === value.activePcbId);
       if (pcb) change(pcb);
     });
+  const replaceSnapshots = (change: (editor: VisualEditor) => void) =>
+    mutateSnapshots(draft => {
+      draft.visualEditor ??= initialVisualEditor();
+      change(draft.visualEditor);
+      synchronizeMarkings(draft);
+    });
   return {
     editor,
     activePcb,
@@ -173,22 +194,32 @@ export function createVisualActions(
       return true;
     },
     replacePcbs: (values: VisualPcb[]) =>
-      edit((state) => {
+      replaceSnapshots((state) => {
         for (const value of values) {
           const index = state.pcbs.findIndex((p) => p.id === value.id);
           if (index >= 0) state.pcbs[index] = value;
         }
       }),
     replacePcb: (value: VisualPcb) =>
-      edit((state) => {
+      replaceSnapshots((state) => {
         const index = state.pcbs.findIndex((p) => p.id === value.id);
         if (index >= 0) state.pcbs[index] = value;
       }),
+    /** Replaces the copper document AND the fields copper edits touch:
+     * nets/traces/zones/vias, component terminals (pad nets, NC flags,
+     * comments — NC-clearing and pad-comment flows commit through here) and
+     * the schematic (net labels follow their net). Provided keys replace,
+     * absent keys keep the PCB's current data; board identity, layers,
+     * photographs and calibration are never part of a copper edit — use
+     * replacePcb for whole-board swaps. */
     replaceCopper: (
       pcbId: string,
-      value: Pick<VisualPcb, "nets" | "traces" | "zones" | "vias">,
+      value: Pick<
+        VisualPcb,
+        "nets" | "traces" | "zones" | "vias" | "components" | "schematic"
+      >,
     ) =>
-      edit((state) => {
+      replaceSnapshots((state) => {
         const pcb = state.pcbs.find((p) => p.id === pcbId);
         if (pcb) Object.assign(pcb, value);
       }),

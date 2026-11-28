@@ -11,6 +11,16 @@ use std::{
 pub const TILE: u32 = 512;
 const MAX_PIXELS: u64 = 2_147_483_648;
 const MAX_CACHE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const MAX_MULTISCAN_WORKING_BYTES: u64 = 1024 * 1024 * 1024;
+
+// Multi-scan JPEGs retain DCT coefficients even when output is read by strip.
+// Budget four full-resolution components, MCU padding, pyramid strips and
+// decoder overhead. Output scaling does not reduce the coefficient storage.
+fn multiscan_working_bytes(width: u32, height: u32) -> u64 {
+    let width = u64::from(width);
+    let height = u64::from(height);
+    (width + 32) * (height + 32) * 8 + width * u64::from(TILE) * 12 + 64 * 1024 * 1024
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -559,14 +569,23 @@ pub fn prepare(
         match format {
             Some(image::ImageFormat::Jpeg) => {
                 let mut file = File::open(source).map_err(io)?;
-                if !baseline(&mut file)? && u64::from(meta.width)*u64::from(meta.height) > 64*1024*1024 {
-                    return Err(bad("Large multi-scan/progressive JPEGs require a single-scan baseline JPEG export for bounded-memory decoding."));
+                let single_scan = baseline(&mut file)?;
+                if !single_scan && multiscan_working_bytes(meta.width, meta.height) > MAX_MULTISCAN_WORKING_BYTES {
+                    return Err(bad("This progressive/multi-scan JPEG exceeds the 1 GiB decoder working-memory budget. Export a copy as a single-scan baseline JPEG or non-interlaced PNG to prepare it in strips."));
                 }
-                jpeg_preview(root,hash,source,&meta,&cancelled)?;
-                progress(Progress {completed:1,total:1,phase:"preview"});
+                // A progressive preview still reads every scan and allocates the
+                // full coefficient image. Prepare it once at full resolution.
+                if single_scan {
+                    jpeg_preview(root,hash,source,&meta,&cancelled)?;
+                    progress(Progress {completed:1,total:1,phase:"preview"});
+                }
                 file.rewind().map_err(io)?;
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> ProjectResult<()> {
-                    let mut decoder = mozjpeg::Decompress::new_reader(BufReader::new(file)).map_err(io)?.rgb().map_err(io)?;
+                    let decoder = mozjpeg::Decompress::new_reader(BufReader::new(file)).map_err(io)?;
+                    if !single_scan && decoder.components().len() > 4 {
+                        return Err(bad("Multi-scan JPEGs with more than four color components are unsupported."));
+                    }
+                    let mut decoder = decoder.rgb().map_err(io)?;
                     let mut band = vec![0u8; w * TILE as usize * 3];
                     for y in (0..h).step_by(TILE as usize) {
                         check()?; let count = w * (h-y).min(TILE as usize) * 3;
@@ -634,6 +653,50 @@ pub fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn multiscan_memory_budget_accepts_size2_and_rejects_gigapixel_coefficients() {
+        assert!(multiscan_working_bytes(9601, 10979) < MAX_MULTISCAN_WORKING_BYTES);
+        assert!(multiscan_working_bytes(27168, 37408) > MAX_MULTISCAN_WORKING_BYTES);
+        assert!(multiscan_working_bytes(65535, 65535) > MAX_MULTISCAN_WORKING_BYTES);
+    }
+
+    #[test]
+    #[ignore = "Set PCB_PROGRESSIVE_JPEG to a local progressive JPEG for full preparation"]
+    fn real_progressive_jpeg_prepares_complete_pyramid() {
+        let source = std::env::var_os("PCB_PROGRESSIVE_JPEG").expect("PCB_PROGRESSIVE_JPEG");
+        let source = Path::new(&source);
+        let mut file = File::open(source).unwrap();
+        assert!(!baseline(&mut file).unwrap());
+        let root = std::env::temp_dir().join(format!("pcbre-progressive-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let hash = "a".repeat(64);
+        let result = prepare(
+            &root,
+            &hash,
+            source,
+            || false,
+            |progress| {
+                assert_ne!(progress.phase, "preview");
+            },
+        );
+        if let Ok(meta) = &result {
+            assert_eq!((meta.width, meta.height), (9601, 10979));
+            assert!(cached(&root, &hash).is_some());
+            for level in 0..meta.levels {
+                let width = meta.width.div_ceil(1 << level);
+                let height = meta.height.div_ceil(1 << level);
+                for y in 0..height.div_ceil(TILE) {
+                    for x in 0..width.div_ceil(TILE) {
+                        let bytes = read_tile(&root, &hash, level, x, y).unwrap();
+                        assert!(valid_png_chunks(&bytes));
+                    }
+                }
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        result.unwrap();
+    }
 
     #[test]
     fn jpeg_dimensions_does_not_read_the_compressed_image_payload() {

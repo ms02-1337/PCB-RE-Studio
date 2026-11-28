@@ -24,19 +24,27 @@ export function nextRefdes(
   return `${prefix}${max + 1}`;
 }
 
-/** Refdes values used more than once; flagged inline and rejected on save. */
-export function duplicateRefdes(components: Pick<Component, "refdes">[]): Set<string> {
+/** Refdes values used more than once within a single mapping tab; flagged
+ * inline and rejected on save. Markings are scoped per photo tab, so the
+ * same ID on two tabs is one part seen in two photographs, not a conflict —
+ * only two markings sharing an ID inside ONE tab collide. Blank values are
+ * excluded: the backend validator counts duplicates only among non-empty
+ * refdes and rejects blanks separately ("refdes must not be empty"), so each
+ * rule reports exactly its own violation. */
+export function duplicateRefdes(components: Pick<Component, "refdes" | "mappingTabId">[]): Set<string> {
   const seen = new Set<string>();
   const duplicates = new Set<string>();
   for (const component of components) {
-    if (seen.has(component.refdes)) duplicates.add(component.refdes);
-    seen.add(component.refdes);
+    if (!component.refdes.trim()) continue;
+    const key = `${component.mappingTabId ?? ""}\u0000${component.refdes}`;
+    if (seen.has(key)) duplicates.add(component.refdes);
+    seen.add(key);
   }
   return duplicates;
 }
 
 export function refdesIsDuplicated(
-  components: Pick<Component, "refdes">[],
+  components: Pick<Component, "refdes" | "mappingTabId">[],
   refdes: string,
 ): boolean {
   return duplicateRefdes(components).has(refdes);

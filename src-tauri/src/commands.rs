@@ -7,7 +7,6 @@
 use crate::project::assets::{
     clear_staging, export_blob, read_from_container, read_staged, stage_asset,
 };
-use crate::project::container::copy_container;
 use crate::project::error::{ProjectError, ProjectResult};
 use crate::project::html_export;
 use crate::project::schema::{new_doc, AssetInfo, ProjectDoc};
@@ -24,6 +23,7 @@ use tauri::Manager;
 #[derive(Default)]
 pub struct ProjectState {
     open: Mutex<Option<PathBuf>>,
+    operation: tauri::async_runtime::Mutex<()>,
 }
 
 #[derive(serde::Serialize)]
@@ -127,6 +127,7 @@ pub async fn project_new(
     path: String,
     name: String,
 ) -> ProjectResult<LoadedProject> {
+    let _operation = state.operation.lock().await;
     let target = absolute(&path)?;
     let trimmed = name.trim().to_string();
     if trimmed.is_empty() {
@@ -153,6 +154,7 @@ pub async fn project_open(
     state: tauri::State<'_, ProjectState>,
     path: String,
 ) -> ProjectResult<LoadedProject> {
+    let _operation = state.operation.lock().await;
     let target = absolute(&path)?;
     let load_target = target.clone();
     let (doc, _) = blocking(move || load_doc(&load_target)).await?;
@@ -169,12 +171,15 @@ pub async fn project_import_copy(
     source_path: String,
     dest_path: String,
 ) -> ProjectResult<LoadedProject> {
+    let _operation = state.operation.lock().await;
     let source = absolute(&source_path)?;
     let target = absolute(&dest_path)?;
     let staging = staging_path(&app)?;
     let copy_source = source.clone();
     let copy_target = target.clone();
-    blocking(move || copy_container(&copy_source, &copy_target)).await?;
+    let copy_staging = staging.clone();
+    blocking(move || crate::project::import_copy(&copy_source, &copy_target, &copy_staging))
+        .await?;
     let load_target = target.clone();
     let (doc, _) = blocking(move || load_doc(&load_target)).await?;
     set_open(&state, Some(target.clone()))?;
@@ -194,6 +199,7 @@ pub async fn project_save(
     state: tauri::State<'_, ProjectState>,
     doc: ProjectDoc,
 ) -> ProjectResult<SaveResult> {
+    let _operation = state.operation.lock().await;
     let path = open_path(&state)?;
     let previous = path.clone();
     let staging = staging_path(&app)?;
@@ -213,6 +219,7 @@ pub async fn project_save_as(
     doc: ProjectDoc,
     path: String,
 ) -> ProjectResult<SaveResult> {
+    let _operation = state.operation.lock().await;
     let target = absolute(&path)?;
     let previous = open_path(&state)?;
     let staging = staging_path(&app)?;
@@ -230,6 +237,7 @@ pub async fn project_close(
     app: tauri::AppHandle,
     state: tauri::State<'_, ProjectState>,
 ) -> ProjectResult<()> {
+    let _operation = state.operation.lock().await;
     set_open(&state, None)?;
     let staging = staging_path(&app)?;
     blocking(move || {
@@ -249,6 +257,12 @@ fn export_copy(
     previous_zip: &Path,
     asset_staging_root: &Path,
 ) -> ProjectResult<SaveOutcome> {
+    if crate::project::same_file(target, previous_zip) {
+        return Err(ProjectError::new(
+            "same_path",
+            "Choose a different destination for the exported copy.",
+        ));
+    }
     let now = now_rfc3339();
     save_doc(doc, target, Some(previous_zip), asset_staging_root, &now)
 }
@@ -262,6 +276,7 @@ pub async fn project_export_copy(
     doc: ProjectDoc,
     path: String,
 ) -> ProjectResult<SaveResult> {
+    let _operation = state.operation.lock().await;
     let target = absolute(&path)?;
     let previous = open_path(&state)?;
     let staging = staging_path(&app)?;
@@ -282,7 +297,22 @@ pub async fn project_export_html(
     let dest = absolute(&path)?;
     let open = open_path(&state)?;
     let staging = staging_path(&app)?;
+    if crate::project::same_file(&dest, &open) {
+        return Err(ProjectError::new(
+            "same_path",
+            "Choose a different HTML export destination.",
+        ));
+    }
     blocking(move || html_export::write_html(&html, &dest, &staging, Some(&open))).await
+}
+
+/// Reveals a previously exported file in the OS file manager. Read-only:
+/// opens the system file browser at the file's location; no project state
+/// changes and no bytes cross IPC beyond the validated absolute path.
+#[tauri::command]
+pub async fn reveal_path(path: String) -> ProjectResult<()> {
+    let target = absolute(&path)?;
+    blocking(move || crate::project::reveal::reveal_in_file_manager(&target)).await
 }
 
 /// Core of `project_delete`: removes the container file; a missing file
@@ -314,6 +344,7 @@ pub async fn project_delete(
     app: tauri::AppHandle,
     state: tauri::State<'_, ProjectState>,
 ) -> ProjectResult<()> {
+    let _operation = state.operation.lock().await;
     let open = open_path(&state)?;
     let delete_path = open.clone();
     blocking(move || delete_container(&delete_path)).await?;

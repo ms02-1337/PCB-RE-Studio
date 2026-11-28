@@ -478,6 +478,28 @@ describe("align (AC15)", () => {
     expect(c.tool()).toBe("align");
   });
 
+  it("aborts when composing onto a squeezed warp would collapse the photo", () => {
+    // det(A) = 1.5e-6 clears the collinear guards, but the moving image's
+    // existing warp has det 6e-4, so det(A·warp) = 9e-10 ≤ 1e-9 — exactly
+    // the composition cleanWarp drops while the patch's x/y still land.
+    const tiny: Warp2 = { a: 1.5e-3, b: 0.5e-3, c: 0, d: 1e-3 };
+    const squeezed: Warp2 = { a: 0.03, b: 0.01, c: 0, d: 0.02 };
+    const scaled = moving.map((p) => ({
+      x: tiny.a * p.x + 5,
+      y: tiny.b * p.x + tiny.d * p.y - 7,
+    }));
+    const c = start("align", mkImage({ id: "reference" }));
+    for (const p of scaled) click(c, [p.x, p.y]);
+    c.selectAlignImage(mkImage({ warp: squeezed }));
+    for (let i = 0; i < 3; i++) click(c, [moving[i].x, moving[i].y]);
+    const intents = c.pointer(ev("down", [moving[3].x, moving[3].y], [moving[3].x, moving[3].y]));
+    expect(intents).toEqual([
+      { kind: "toast", message: "Alignment would collapse the photograph — aborted" },
+    ]);
+    expect(item(c, "alignMarkers")!.points).toEqual([]);
+    expect(c.tool()).toBe("align");
+  });
+
   it("removes the last placed marker on Backspace and stays in the tool", () => {
     const c = start("align", mkImage({ id: "reference" }));
     expect(c.key("Backspace")).toEqual([]); // nothing placed yet: unhandled
@@ -795,6 +817,23 @@ describe("resize (AC17)", () => {
       { kind: "toast", message: "Resized — X ×0.400, Y ×1.000" },
     ]);
     expect(c.tool()).toBeNull();
+  });
+
+  it("aborts a resize that would collapse a heavily squeezed photograph", () => {
+    // Existing warp det 6e-4; fx = 1.5e-6 (mm·pxPerMm/span = 3.75e-5·4/100)
+    // makes det(diag(fx,1)·warp) = 9e-10 ≤ 1e-9 — exactly what cleanWarp
+    // drops while the toast would still claim a successful resize.
+    const squeezed: Warp2 = { a: 0.03, b: 0, c: 0.01, d: 0.02 };
+    const c = start("resize", mkImage({ warp: squeezed }), 4);
+    c.pointer(ev("down", [20, 50], [20, 50]));
+    c.pointer(ev("up", [120, 50], [120, 50])); // span 100
+    expect(c.modalResult(0.0000375)).toEqual([]); // fx = 1.5e-6, step 2
+    c.pointer(ev("down", [60, 30], [60, 30]));
+    c.pointer(ev("up", [60, 90], [60, 90]));
+    expect(c.modalResult(null)).toEqual([
+      { kind: "toast", message: "Resize would collapse the photograph — aborted" },
+    ]);
+    expect(c.tool()).toBeNull(); // procedure finished (refused), tool exits
   });
 
   it("auto-calibrates an uncalibrated PCB and still scales the other axis", () => {

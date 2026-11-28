@@ -1,9 +1,17 @@
 import { it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render } from "@solidjs/testing-library";
+import { render, fireEvent } from "@solidjs/testing-library";
 import { AUTOSAVE_DELAY_MS, createPlacementStore } from "./placement/store";
 import { SEED_TYPES, type ProjectDoc } from "./placement/projectDoc";
 import type { SaveResult } from "../bridge/project";
 import { SaveBadge } from "./SaveBadge";
+
+const dialogs = vi.hoisted(() => ({
+  pickHtmlExportPath: vi.fn(),
+}));
+
+vi.mock("../bridge/dialog", () => ({
+  pickHtmlExportPath: dialogs.pickHtmlExportPath,
+}));
 
 function seededDoc(name = "Badge"): ProjectDoc {
   return {
@@ -120,4 +128,53 @@ it("disappears again once the project closes", async () => {
   expect(view.container.querySelector(".tab-save-badge")).toBeTruthy();
   await store.closeProject();
   expect(view.container.querySelector(".tab-save-badge")).toBeNull();
+});
+
+it("renders the export notification's Show in folder action and reveals on click", async () => {
+  const revealPath = vi.fn().mockResolvedValue(null);
+  const bridge = {
+    openProject: vi.fn(async () => ({ doc: seededDoc(), assets: {}, path: "C:\\p.pcbre" })),
+    exportHtml: vi.fn().mockResolvedValue(2048),
+    revealPath,
+  };
+  const store = createPlacementStore(bridge);
+  const view = render(() => <SaveBadge store={store} />);
+  await store.openProject("C:\\p.pcbre");
+  expect(view.container.querySelector(".tab-save-action")).toBeNull();
+
+  dialogs.pickHtmlExportPath.mockResolvedValue("C:\\out\\Badge.html");
+  await store.exportHtmlFlow();
+
+  const badge = view.container.querySelector(".tab-save-badge")!;
+  expect(badge.textContent).toContain("HTML exported to C:\\out\\Badge.html");
+  const action = view.container.querySelector<HTMLButtonElement>(".tab-save-action")!;
+  expect(action).toBeTruthy();
+  expect(action.textContent).toBe("Show in folder");
+  expect(action.title).toBe("C:\\out\\Badge.html");
+
+  fireEvent.click(action);
+  await vi.waitFor(() => expect(revealPath).toHaveBeenCalledWith("C:\\out\\Badge.html"));
+  // The notification survives a successful reveal.
+  expect(view.container.querySelector(".tab-save-action")).toBeTruthy();
+});
+
+it("drops the action with an honest message when the reveal fails", async () => {
+  const bridge = {
+    openProject: vi.fn(async () => ({ doc: seededDoc(), assets: {}, path: "C:\\p.pcbre" })),
+    exportHtml: vi.fn().mockResolvedValue(2048),
+    revealPath: vi.fn().mockRejectedValue(new Error("not found")),
+  };
+  const store = createPlacementStore(bridge);
+  const view = render(() => <SaveBadge store={store} />);
+  await store.openProject("C:\\p.pcbre");
+  dialogs.pickHtmlExportPath.mockResolvedValue("C:\\out\\gone.html");
+  await store.exportHtmlFlow();
+
+  fireEvent.click(view.container.querySelector<HTMLButtonElement>(".tab-save-action")!);
+  await vi.waitFor(() =>
+    expect(view.container.querySelector(".tab-save-badge")!.textContent).toContain(
+      "Could not open the file location: not found",
+    ),
+  );
+  expect(view.container.querySelector(".tab-save-action")).toBeNull();
 });

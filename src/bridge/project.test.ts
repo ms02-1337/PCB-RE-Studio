@@ -174,12 +174,17 @@ it("wraps native pickers with project and asset filters", async () => {
   expect(mocks.dialogOpen).toHaveBeenLastCalledWith({
     multiple: false,
     directory: false,
-    filters: [{ name: "PCB RE Studio project", extensions: ["pcbre"] }],
+    filters: [{ name: "PCB RE Studio projects", extensions: ["pcbrew", "pcbre"] }],
   });
   expect(await pickProjectSave("Demo.pcbre")).toBe("C:\\target.pcbre");
   expect(mocks.dialogSave).toHaveBeenCalledWith({
     defaultPath: "Demo.pcbre",
-    filters: [{ name: "PCB RE Studio project", extensions: ["pcbre"] }],
+    filters: [{ name: "PCB RE Studio portable archive", extensions: ["pcbre"] }],
+  });
+  await pickProjectSave();
+  expect(mocks.dialogSave).toHaveBeenLastCalledWith({
+    defaultPath: "Untitled.pcbrew",
+    filters: [{ name: "PCB RE Studio working project", extensions: ["pcbrew"] }],
   });
   expect(await pickHtmlExportPath("Demo.html")).toBe("C:\\target.pcbre");
   expect(mocks.dialogSave).toHaveBeenLastCalledWith({

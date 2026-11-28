@@ -252,13 +252,54 @@ select option {
   background: transparent;
   color: var(--muted);
 }
-.menu-heading {
+/* "Open recent": a File-menu row whose flyout is a second menu level,
+   anchored to the row and opening to its right (OpenRecentMenu.tsx). The
+   row keeps the highlight while its flyout is open, and long names/paths
+   ellipsize instead of stretching the flyout. */
+.menu-submenu {
+  position: relative;
+}
+.title-menus .menu-submenu [role="menu"] {
+  /* Level with the row (5px undoes the File menu's border and padding) and
+     3px clear of the menu: 100% ends at the menu's content edge, then come
+     its 4px padding and 1px border. */
+  top: -5px;
+  left: calc(100% + 8px);
+  min-width: 100%;
+  max-width: min(400px, calc(100vw - 260px));
+  max-height: calc(100vh - 160px);
+  overflow: auto;
+}
+.title-menus [role="menuitem"][aria-expanded="true"] {
+  background: var(--accent);
+  color: #181818;
+}
+.menu-more {
+  margin-left: auto;
+  font-size: 10px;
   color: var(--muted);
+}
+.menu-item-label,
+.menu-item-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.menu-item-detail {
+  /* Fills the row and yields first: a long path is what gets cut, and only
+     a name too long for the flyout by itself follows. */
+  flex: 1 999 auto;
+  min-width: 3ch;
+  text-align: right;
   font-size: 11px;
-  padding: 6px 8px 3px;
-  border-top: 1px solid var(--border);
-  margin-top: 2px;
-  user-select: none;
+  color: var(--muted);
+}
+.title-menus [role="menuitem"]:hover:not(:disabled) .menu-more,
+.title-menus [role="menuitem"]:focus:not(:disabled) .menu-more,
+.title-menus [role="menuitem"][aria-expanded="true"] .menu-more,
+.title-menus [role="menuitem"]:hover:not(:disabled) .menu-item-detail,
+.title-menus [role="menuitem"]:focus:not(:disabled) .menu-item-detail {
+  color: inherit;
 }
 .window-title {
   position: absolute;
@@ -305,7 +346,8 @@ select option {
   border-bottom: 1px solid var(--border);
 }
 /* The tablist itself holds ONLY tab buttons (roving tabindex pattern); the
-   save badge is a right-aligned sibling outside it. */
+   save badge, issues button, and help button are wrapped in a .tab-row-right
+   group pushed to the row's right edge by the wrapper's auto left margin. */
 .workspace-tablist {
   display: flex;
   overflow-x: auto;
@@ -338,9 +380,17 @@ select option {
   cursor: not-allowed;
   color: var(--muted);
 }
-/* Save-status badge at the tab row's right edge (last flex child). */
-.workspace-tabs .tab-save-badge {
+/* The row's right group (save badge → issues → help). Owning the auto left
+   margin here means a longer save message grows leftward into the free
+   space, so the issues and help buttons keep their positions. */
+.tab-row-right {
+  flex: 0 0 auto;
+  display: flex;
   margin-left: auto;
+}
+/* Save-status badge in the tab row's right group: first child, left of the
+   issues button and the help button. */
+.workspace-tabs .tab-save-badge {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
@@ -366,6 +416,119 @@ select option {
 }
 .tab-save-dot[data-state="error"] {
   background: var(--danger);
+}
+/* Clickable companion inside the save badge (export "Show in folder"): a
+   compact bordered button that inherits the badge's muted text, gains the
+   standard hover/focus affordances, and never lets the long path text
+   push it out of view. */
+.tab-save-action {
+  flex: 0 0 auto;
+  margin-left: 2px;
+  padding: 1px 7px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  cursor: pointer;
+}
+.tab-save-action:hover {
+  border-color: var(--accent);
+}
+.tab-save-action:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+/* Tab-row help: a "?" button at the far right; hovering or focusing it opens
+   a card with the ACTIVE tab's keyboard shortcuts (see ShortcutsHelp.tsx).
+   The card hangs flush below the row so the pointer travels button → card
+   without leaving the hover wrapper, and scrolls internally when long. */
+.shortcuts-help {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 10px 0 4px;
+}
+.shortcuts-help-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+}
+.shortcuts-help-button .action-icon {
+  margin-right: 0;
+}
+.shortcuts-card {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 25;
+  width: 340px;
+  max-width: calc(100vw - 16px);
+  padding: 10px 12px 12px;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 8px 30px var(--shadow);
+  font-size: 12px;
+}
+.shortcuts-card > header {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+.shortcuts-card-scroll {
+  max-height: min(60vh, 460px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.shortcuts-group {
+  margin-top: 8px;
+}
+.shortcuts-group h3 {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  margin: 0 0 4px;
+}
+.shortcuts-group ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.shortcuts-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  padding: 2px 0;
+}
+.shortcuts-label {
+  color: var(--text);
+}
+.shortcuts-keys {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+.shortcuts-card kbd {
+  font: inherit;
+  font-size: 11px;
+  padding: 1px 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  white-space: nowrap;
+}
+.shortcuts-empty {
+  color: var(--muted);
+  margin: 0 0 4px;
 }
 .workspace {
   display: flex;
@@ -997,6 +1160,35 @@ h1 {
 .dialog-content { padding: 20px 16px; overflow: auto; }
 .dialog-content p { margin: 0; }
 .dialog-actions { display: flex; flex: 0 0 auto; align-items: center; justify-content: flex-end; gap: 6px; padding: 14px 16px; background: var(--surface); border-top: 1px solid var(--border); }
+/* In-app confirmation prompt (ConfirmDialog): paths may be long, so the
+   question wraps anywhere and stays selectable; the accepting button wears
+   the danger color like the Delete… action that raises it. */
+.confirm-dialog {
+  width: min(420px, 92vw);
+}
+.confirm-dialog .dialog-content p {
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.confirm-dialog .dialog-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.confirm-dialog .dialog-actions .action-icon {
+  margin: 0;
+}
+.confirm-dialog .confirm-danger {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.confirm-dialog .confirm-danger:hover:not(:disabled) {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
 .settings-actions .settings-apply {
   background: var(--accent);
   color: #181818;

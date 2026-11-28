@@ -118,7 +118,7 @@ export function ProjectsPanel(props: {
             <h1>Projects</h1>
             <p>No project open.</p>
             <p class="muted">
-              Create or open a .pcbre project to start documenting a board.
+              Create a .pcbrew working project or open an existing project to start documenting a board.
             </p>
             <div
               class="projects-actions"
@@ -133,12 +133,12 @@ export function ProjectsPanel(props: {
               {actionButton(
                 "Open…",
                 () => void store.openProjectFlow(),
-                "Open an existing .pcbre project",
+                "Open a working project or portable archive",
               )}
               {actionButton(
                 "Import project…",
                 () => void store.importProjectFlow(),
-                "Copy an existing .pcbre project here",
+                "Import an existing project into a new working file",
               )}
             </div>
             <RecentProjects store={store} />
@@ -214,6 +214,12 @@ export function ProjectsPanel(props: {
               {store.projectPath()}
             </p>
           </div>
+          <Show when={/\.pcbre$/i.test(store.projectPath() ?? "")}>
+            <p class="muted">
+              This project uses a portable archive. Use Save as… to create a .pcbrew working
+              project for faster saves. Your original archive will be preserved.
+            </p>
+          </Show>
           <div
             class="projects-actions"
             role="toolbar"
@@ -227,17 +233,17 @@ export function ProjectsPanel(props: {
             {actionButton(
               "Open…",
               () => void store.openProjectFlow(),
-              "Open an existing .pcbre project",
+              "Open a working project or portable archive",
             )}
             {actionButton(
               "Save as…",
               () => void store.saveAsFlow(),
-              "Save the project to a new file",
+              "Save to a .pcbrew working file for incremental saves",
             )}
             {actionButton(
               "Export copy…",
               () => void store.exportCopyFlow(),
-              "Export a standalone copy of this project",
+              "Export a portable .pcbre archive with all referenced images",
             )}
             {actionButton(
               "Delete…",

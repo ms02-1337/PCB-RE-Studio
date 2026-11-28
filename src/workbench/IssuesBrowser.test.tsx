@@ -5,7 +5,7 @@ import { IssuesBrowser } from "./IssuesBrowser";
 import type { PlacementStore } from "./placement/store";
 import type { VisualPcb } from "./visual/model";
 
-function setup() {
+function setup(docComponents: Record<string, unknown>[] = [], probeAssets?: () => Promise<unknown[]>) {
   const [pcbs, setPcbs] = createSignal<VisualPcb[]>([
     {
       id: "p",
@@ -27,9 +27,15 @@ function setup() {
   ]);
   const [session, setSession] = createSignal(1);
   const store = {
-    doc: () => ({ name: "Project" }),
+    doc: () => ({
+      name: "Project",
+      types: [],
+      mappingTabs: [{ id: "tab", name: "Board 1", boardIds: [] }],
+      components: docComponents,
+    }),
     projectSession: session,
     visual: { editor: () => ({ pcbs: pcbs() }) },
+    ...(probeAssets ? { probeAssets } : {}),
   } as unknown as PlacementStore;
   const reveal = vi.fn();
   render(() => <IssuesBrowser store={store} onReveal={reveal} />);
@@ -87,5 +93,81 @@ describe("Issues browser", () => {
     setSession(2);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("button", { name: "Issues (0)" })).toBeTruthy();
+  });
+  it("counts board-mapping duplicate refdes and reveals it on the mapping tab", () => {
+    const { reveal } = setup([
+      { id: "c1", refdes: "U1", mappingTabId: "tab" },
+      { id: "c2", refdes: "U1", mappingTabId: "tab" },
+    ]);
+    // Two open trace ends from the seeded PCB plus one duplicate-refdes error.
+    fireEvent.click(screen.getByRole("button", { name: "Issues (3)" }));
+    const dialog = screen.getByRole("dialog", { name: "Project issues" });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Component issues/ }));
+    const row = within(dialog).getByText(
+      "Refdes U1 is used by 2 markings on Board 1 - saving is blocked",
+    );
+    expect(row).toBeTruthy();
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Show on canvas: Refdes U1 is used by 2 markings on Board 1 - saving is blocked",
+      }),
+    );
+    expect(reveal.mock.calls[0][0]).toMatchObject({
+      session: 1,
+      issue: {
+        pcbId: "board-mapping",
+        mapping: { tabId: "tab", componentIds: ["c1", "c2"] },
+      },
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("probes dangling assets on open and reveals them on the mapping tab", async () => {    const probeAssets = vi.fn().mockResolvedValue([
+      { hash: "danglinghash", components: [{ id: "c1", refdes: "U1" }], boards: [], pcbs: [] },
+    ]);
+    const { reveal } = setup(
+      [{ id: "c1", refdes: "U1", mappingTabId: "tab", imageHash: "danglinghash" }],
+      probeAssets,
+    );
+    // Until the dialog opens, only the two visual trace issues are counted.
+    expect(screen.getByRole("button", { name: "Issues (2)" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Issues (2)" }));
+    const row = await screen.findByText(/Missing asset danglinghash/);
+    expect(row).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Issues (3)" })).toBeTruthy();
+    const dialog = screen.getByRole("dialog", { name: "Project issues" });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Data issues/ }));
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: /Show on canvas: Missing asset danglinghash/,
+      }),
+    );
+    expect(reveal.mock.calls[0][0]).toMatchObject({
+      session: 1,
+      issue: {
+        pcbId: "board-mapping",
+        category: "Data issues",
+        mapping: { tabId: "tab", componentIds: ["c1"] },
+      },
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+  it("counts a blank component ID as a blocking issue and reveals its marking", () => {
+    const { reveal } = setup([{ id: "c1", refdes: "   ", mappingTabId: "tab" }]);
+    fireEvent.click(screen.getByRole("button", { name: "Issues (3)" }));
+    const dialog = screen.getByRole("dialog", { name: "Project issues" });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Component issues/ }));
+    expect(
+      within(dialog).getByText("A marking on Board 1 has no component ID - saving is blocked"),
+    ).toBeTruthy();
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Show on canvas: A marking on Board 1 has no component ID - saving is blocked",
+      }),
+    );
+    expect(reveal.mock.calls[0][0]).toMatchObject({
+      session: 1,
+      issue: { pcbId: "board-mapping", mapping: { tabId: "tab", componentIds: ["c1"] } },
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

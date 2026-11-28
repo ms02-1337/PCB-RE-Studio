@@ -1,6 +1,10 @@
 import { electricalMembers } from "../electrical/actions";
+import { componentPose, copperPose } from "../electrical/background/protocol";
+import { netEditDraft, geometryEditDraft } from "./netEdits";
+import { sameCopperGeometry } from "./copperGeometry";
+import { prepareNetAssignment, type NetAssignment, type NetAssignmentTargets } from "./netAssignment";
 import { padPoint, componentContains } from "../electrical/domain";
-import { createEffect, createSignal, createMemo, For, Show } from "solid-js";
+import { createEffect, createSignal, createMemo, For, onMount, Show } from "solid-js";
 import type { PlacementStore } from "../placement/store";
 import { ActionIcon } from "../ActionIcon";
 import type { Point } from "../placement/projectDoc";
@@ -17,8 +21,11 @@ import {
 } from "./model";
 import {
   openTraceEnds,
+  padConductors,
   area,
   copperIndex,
+  queryCopperTree,
+  type Bounds,
   distance,
   inside,
   length,
@@ -29,16 +36,19 @@ import {
   zoneCensus,
   ncContacts,
   type PadConductor,
+  type Conductor,
 } from "./copper";
 import { NetSelector } from "./NetSelector";
 import { loadCopperDefaults, type CopperDefaults } from "./defaults";
 import {
+  clipAroundDrills,
   drawCopperHandles,
   drawTraceDraft,
   drawZoneDraft,
   drawZoneHatching,
   hitCopperHandle,
   type CopperPath,
+  type Drill,
 } from "./copperHandles";
 
 type Element = CopperTrace | CopperZone | CopperVia;
@@ -71,6 +81,18 @@ function drawHoverReticle(
   ctx.restore();
 }
 
+/** The layer a scene opens on: the first stack entry that still shows a
+ * photograph. A saved project whose front photos are hidden (or whose first
+ * visible photo lives deeper in the stack) opens on the layer the user will
+ * actually see; hidden or fully transparent photos and layer-less photos
+ * never count. Falls back to the front layer when nothing is visible. */
+const firstShownLayer = (p: VisualPcb | undefined): string =>
+  p?.layers.find((l) =>
+    p.images.some((i) => i.visible && i.opacity > 0 && i.layerId === l),
+  ) ??
+  p?.layers[0] ??
+  "";
+
 export function createCopperEditor(
   store: PlacementStore,
   enabled: () => boolean,
@@ -81,8 +103,65 @@ export function createCopperEditor(
   visibility?: OverlayVisibility,
 ) {
   const pcb = store.visual.activePcb;
-  const openEnds = createMemo(() => pcb() ? openTraceEnds(pcb()!) : []);
-  const spatial = createMemo(() => (pcb() ? copperIndex(pcb()!) : null));
+  const geometry = createMemo(pcb, undefined, { equals: sameCopperGeometry });
+  const openEnds = createMemo(() =>
+    store.electrical.enabled ? store.electrical.diagnostics()[pcb()?.id??""]?.data.openEnds??[] : geometry() ? openTraceEnds(geometry()!) : [],
+  );
+  function backgroundIndex() {
+    const current=geometry();if(!current)return null;
+    const data=store.electrical.diagnostics()[current.id]?.data;
+    const unchanged=new Set((current.components??[]).filter(c=>data?.componentDefinitions[c.id]===c.definition&&data?.componentPoses[c.id]===componentPose(c,current.pxPerMm)).map(c=>c.id));
+    const copper = [...(current.traces ?? []), ...(current.vias ?? [])];
+    const unchangedCopper = new Set(copper.filter(c => data?.copperPoses[c.id] === copperPose(c)).map(c => c.id));
+    const changedPads=padConductors({...current,components:current.components?.filter(c=>!unchanged.has(c.id))});
+    const changed = copperIndex(current, [...copper.filter(c => !unchangedCopper.has(c.id)), ...changedPads]);
+    return { query: (box: Bounds) => [
+      ...queryCopperTree(data?.spatial, box).filter(c => "padTerminal" in c ? unchanged.has(c.attachment.componentId) : unchangedCopper.has(c.id)),
+      ...changed.query(box),
+    ] };
+  }
+  const spatialGeometry = createMemo(() =>
+    store.electrical.enabled ? backgroundIndex() : geometry() ? copperIndex(geometry()!) : null,
+  );
+  const viaGeometry = createMemo(() => geometry()?.vias, undefined, {equals:(a,b)=>a===b});
+  const viaIndex = createMemo(() => {
+    const vias=viaGeometry();
+    return vias?.length ? copperIndex(geometry()!, vias) : undefined;
+  });
+  const liveMembers = createMemo(() => ({
+    copper: new Map(
+      [...(pcb()?.traces ?? []), ...(pcb()?.vias ?? [])].map((c) => [c.id, c]),
+    ),
+    terminals: new Map<string, { netId?: string }>(
+      (pcb()?.components ?? []).flatMap((c) =>
+        c.terminals.map((t) => [`${c.id}:${t.number}`, t] as const),
+      ),
+    ),
+  }));
+  // Keep the spatial geometry, but bind every query to CURRENT net metadata.
+  // Cached pad conductors otherwise retain getters for an older undo snapshot.
+  const spatial = () => {
+    const index = spatialGeometry();
+    if (!index) return null;
+    return {
+      query: (box: Parameters<typeof index.query>[0]) => {
+        const live = liveMembers();
+        return index.query(box).map((c): Conductor => {
+          if (!("padTerminal" in c)) return live.copper.get(c.id) ?? c;
+          const terminal = live.terminals.get(c.padTerminal);
+          return {
+            ...c,
+            get netId() {
+              return terminal?.netId;
+            },
+            set netId(value: string | undefined) {
+              if (terminal) terminal.netId = value;
+            },
+          };
+        });
+      },
+    };
+  };
   const [layer, setLayer] = createSignal("");
   const [mode, setMode] = createSignal<Mode>("select");
   const [selected, setSelected] = createSignal<string | null>(null);
@@ -117,6 +196,9 @@ export function createCopperEditor(
     /** Runs when the dialog is dismissed without confirming (Cancel button,
      * Escape or backdrop). */
     cancel?: () => void;
+    description?: string;
+    validate?: (id:string,name:string) => string | undefined;
+    returnFocus?: HTMLElement;
   } | null>(null);
   const [choice, setChoice] = createSignal(""),
     [netName, setNetName] = createSignal("");
@@ -124,6 +206,7 @@ export function createCopperEditor(
   const kindVisible = (kind: OverlayKind) => visibility?.isVisible(kind) ?? true;
   const revealKind = (kind: OverlayKind) => visibility?.reveal(kind);
   let draftStartPad: PadAnchor | undefined, draftEndPad: PadAnchor | undefined;
+  let draftStartTarget: string | undefined, draftEndTarget: string | undefined;
   let points: Point[] = [],
     cursor: Point | null = null,
     draftLayer = "",
@@ -145,6 +228,15 @@ export function createCopperEditor(
     ...(kindVisible("zones") ? pcb()?.zones ?? [] : []),
   ];
   const element = () => elements().find((e) => e.id === selected());
+  const censusInputs = createMemo(() => {
+    const p = geometry(), e = element();
+    return p && e && "points" in e && !("width" in e) ? {p, zone:e} : undefined;
+  }, undefined, {equals:(a,b)=>a===b || Boolean(a && b && a.p===b.p &&
+    a.zone.id===b.zone.id && a.zone.points===b.zone.points && a.zone.layerId===b.zone.layerId)});
+  const selectedZoneCensus = createMemo(() => {
+    const input = censusInputs();
+    return input ? zoneCensus(input.p, input.zone) : {traces:0, vias:0};
+  });
   const cancel = () => {
     points = [];
     cursor = null;
@@ -183,7 +275,8 @@ export function createCopperEditor(
     const p = pcb();
     if (p?.id !== revision?.id || projectSession !== store.projectSession()) {
       projectSession = store.projectSession();
-      setLayer(p?.layers[0] ?? "");
+      // Open on the first layer the user will actually see, not blindly L1.
+      setLayer(firstShownLayer(p));
       setSelected(null);
       setMode("select");
       setPlacementNet("");
@@ -191,7 +284,7 @@ export function createCopperEditor(
       setModal(null);
       cancel();
     }
-    if (p && !p.layers.includes(layer())) setLayer(p.layers[0]);
+    if (p && !p.layers.includes(layer())) setLayer(firstShownLayer(p));
     if (placementNet() && !p?.nets?.some((n) => n.id === placementNet()))
       setPlacementNet("");
     if (p !== revision) {
@@ -221,9 +314,14 @@ export function createCopperEditor(
       }
     }
   });
-  const copy = () => JSON.parse(JSON.stringify(pcb())) as VisualPcb;
-  function commit(next: VisualPcb, seeds: string[], auto = false) {
+  const copy = () => geometryEditDraft(pcb()!);
+  function commit(next: VisualPcb, seeds: string[], auto = false, addedCopper?: string, targets?: string[]) {
     const previous = pcb();
+    if (store.electrical.enabled && previous) {
+      store.electrical.edit(previous,next,seeds,false,true,auto,addedCopper,undefined,targets);
+      changed();
+      return;
+    }
     for (const t of next.traces ?? [])
       for (const [key, index] of [
         ["startPad", 0],
@@ -250,8 +348,9 @@ export function createCopperEditor(
       ...(next.zones ?? []),
     ])
       if (e.netId && !validNets.has(e.netId)) delete e.netId;
-    const previousNc = new Set(ncContacts(previous)),
-      newNc = ncContacts(next).filter((id) => !previousNc.has(id));
+    const contacts = ncContacts(next, undefined, addedCopper ? new Set([addedCopper]) : undefined);
+    const previousNc = new Set(contacts.length ? ncContacts(previous) : []),
+      newNc = contacts.filter((id) => !previousNc.has(id));
     if (newNc.length) {
       if (
         !window.confirm(
@@ -309,6 +408,11 @@ export function createCopperEditor(
     confirm: (id: string, name: string) => void,
     cancel?: () => void,
     initialChoice?: string,
+    details?: {
+      description?: string;
+      validate?: (id: string, name: string) => string | undefined;
+      returnFocus?: HTMLElement;
+    },
   ) {
     const isJoin = title.startsWith("Join");
     setChoice(
@@ -316,10 +420,11 @@ export function createCopperEditor(
         ? initialChoice
         : isJoin
           ? (choices[0]?.id ?? "")
-          : (placementNet() || ""),
+          : placementNet() || "",
     );
     setNetName("");
-    setModal({ title, choices, confirm, cancel });
+    setMessage("");
+    setModal({ title, choices, confirm, cancel, ...details });
   }
   function netForZone(id: string) {
     const current = pcb();
@@ -329,7 +434,7 @@ export function createCopperEditor(
       current.nets ?? [],
       (netId, name) => {
         if (pcb() !== current) return;
-        const next = copy();
+        const next = netEditDraft(pcb()!);
         // Case-insensitive reuse like NetSelector: "gnd" must not fork a
         // duplicate "GND" net.
         const net = name.trim()
@@ -342,7 +447,7 @@ export function createCopperEditor(
       },
       () => {
         if (pcb() !== current) return;
-        const next = copy();
+        const next = netEditDraft(pcb()!);
         next.zones = next.zones?.filter((z) => z.id !== id);
         store.visual.replaceCopper(next.id, next);
         setSelected(null);
@@ -353,15 +458,32 @@ export function createCopperEditor(
   }
   function finish() {
     const p = pcb();
-    if (!p || p !== origin) return cancel();
+    if (!p || (p !== origin && (!store.electrical.enabled || p.id !== origin?.id))) return cancel();
+    if(store.electrical.enabled&&draftStartPad){
+      const c=p.components?.find(c=>c.id===draftStartPad!.componentId),pad=c?.definition.footprint.pads.find(p=>p.number===draftStartPad!.terminal);
+      if(!c||!pad||!points[0]||distance(padPoint(c,pad,p.pxPerMm??1),points[0])>1e-5)return cancel();
+    }
     const clean = points.filter(
       (v, i) => !i || distance(v, points[i - 1]) > 1e-8,
     );
-    const next = copy();
+    const next = store.electrical.enabled ? {...p,traces:[...(p.traces??[])]} : netEditDraft(p);
     const id = visualId();
     if (mode() === "zone") {
       if (!validPolygon(clean)) {
         setMessage("Use at least three corners without crossing edges.");
+        return;
+      }
+      if(store.electrical.enabled){
+        const zone={id,layerId:draftLayer,points:clean};
+        cancel();
+        openModal("Zone net",p.nets??[],(netId,name)=>{
+          const current=pcb();if(!current||current.id!==p.id)return;
+          const draft=netEditDraft(current);
+          const net=name.trim()?(draft.nets?.find(n=>n.name.toLowerCase()===name.trim().toLowerCase())??newNet(draft,name)):draft.nets?.find(n=>n.id===netId);
+          (draft.zones??=[]).push({...zone,netId:net?.id});
+          store.electrical.edit(current,draft,[],false,false);
+          setSelected(id);
+        });
         return;
       }
       (next.zones ??= []).push({ id, layerId: draftLayer, points: clean });
@@ -380,7 +502,7 @@ export function createCopperEditor(
         endPad: draftEndPad,
       });
       cancel();
-      commit(next, [id], true);
+      commit(next, [id], true, id, [draftStartTarget,draftEndTarget].filter((target):target is string=>Boolean(target)));
       setSelected(id);
     } else cancel();
   }
@@ -390,8 +512,10 @@ export function createCopperEditor(
         point: p,
         hit: false,
         anchor: undefined as PadAnchor | undefined,
+        target: undefined as string | undefined,
       };
     let anchor: PadAnchor | undefined;
+    let target: string | undefined;
     let nearest = p,
       best = Infinity,
       hit = false;
@@ -408,6 +532,7 @@ export function createCopperEditor(
         if ((inside(p, e.points) || d <= 8 / scale) && d < best) {
           nearest = e.padCenter;
           anchor = e.attachment;
+          target = e.attachment.componentId;
           best = d;
           hit = true;
         }
@@ -420,6 +545,7 @@ export function createCopperEditor(
           const d = distance(p, q);
           if (d <= 8 / scale + e.width / 2 && d < best) {
             anchor = undefined;
+            target = e.id;
             nearest = q;
             best = d;
             hit = true;
@@ -430,13 +556,14 @@ export function createCopperEditor(
         const d = distance(p, e);
         if (d <= Math.max(8 / scale, e.diameter / 2) && d < best) {
           anchor = undefined;
+          target = e.id;
           nearest = { x: e.x, y: e.y };
           best = d;
           hit = true;
         }
       }
     }
-    return { point: nearest, hit, anchor };
+    return { point: nearest, hit, anchor, target };
   }
   function hitHandle(p: Point, scale: number, ids?: ReadonlySet<string>) {
     if (mode() !== "select") return undefined;
@@ -567,9 +694,10 @@ export function createCopperEditor(
     if (!pcb()?.pxPerMm) return true;
     const s =
       mode() === "zone"
-        ? { point: p, hit: false, anchor: undefined }
+        ? { point: p, hit: false, anchor: undefined, target: undefined }
         : snap(p, scale, shift);
     draftEndPad = s.anchor;
+    draftEndTarget = s.target;
     cursor = s.point;
     if (mode() === "via") {
       const next = copy(),
@@ -583,12 +711,13 @@ export function createCopperEditor(
         drill: drill() * unit,
         netId: placementNet() || undefined,
       });
-      commit(next, [id]);
+      commit(next, [id], false, id, s.target ? [s.target] : undefined);
       setSelected(id);
       return true;
     }
     if (!points.length) {
       draftStartPad = s.anchor;
+      draftStartTarget = s.target;
       origin = pcb();
       draftLayer = layer();
       draftWidth = width() * pcb()!.pxPerMm!;
@@ -769,78 +898,127 @@ export function createCopperEditor(
     store.visual.replaceCopper(next.id, next);
     setSelected(null);
   };
-  function assignNet(
-    targets: { copperIds?: string[]; padIds?: string[]; componentIds?: string[] },
-    netId: string | undefined,
-  ) {
-    const next = copy();
-    const copperSet = new Set(targets.copperIds ?? []);
-    for (const e of [
-      ...(next.traces ?? []),
-      ...(next.vias ?? []),
-      ...(next.zones ?? []),
-    ]) {
-      if (copperSet.has(e.id)) {
-        if (netId) {
-          e.netId = netId;
-        } else {
-          delete e.netId;
-        }
+  function continueAssignment(plan: NetAssignment) {
+    const session = store.projectSession();
+    const returnFocus =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : undefined;
+    if (
+      plan.clearedNc &&
+      !window.confirm(
+        `Clear NC on ${plan.clearedNc} terminal(s) and assign their connected nets?`,
+      )
+    )
+      return;
+    const advance = () => {
+      if (pcb() !== plan.previous || store.projectSession() !== session) return;
+      const pair = plan.conflict();
+      if (!pair) {
+        store.visual.replaceCopper(plan.next.id, plan.next);
+        return;
       }
-    }
-    const padSet = new Set(targets.padIds ?? []);
-    const compSet = new Set(targets.componentIds ?? []);
-    for (const c of next.components ?? []) {
-      for (const t of c.terminals ?? []) {
-        const padKey = `${c.id}:${t.number}`;
-        if (padSet.has(padKey) || compSet.has(c.id)) {
-          if (netId) {
-            t.netId = netId;
-            t.nc = false;
-          } else {
-            delete t.netId;
-          }
-        }
-      }
-    }
-    store.visual.replaceCopper(next.id, next);
+      const choices = pair.map((id) =>
+        plan.next.nets!.find((net) => net.id === id)!,
+      );
+      openModal(
+        "Join connected nets",
+        choices,
+        (id, name) => {
+          if (pcb() !== plan.previous || store.projectSession() !== session)
+            return;
+          plan.accept(id, name);
+          advance();
+        },
+        undefined,
+        pair[0],
+        {
+          description: `Replace ${choices[1].name} with ${choices[0].name} throughout this PCB. Each substitution requires confirmation. Cancel discards the entire assignment.`,
+          validate: plan.validate,
+          returnFocus,
+        },
+      );
+    };
+    advance();
   }
-  function addAndAssignNet(
-    targets: { copperIds?: string[]; padIds?: string[]; componentIds?: string[] },
-    name: string,
-  ) {
-    const next = copy();
-    next.nets ??= [];
-    const trimmed = name.trim();
-    if (!trimmed) return;
-    let net = next.nets.find(
-      (n) => n.name.toLowerCase() === trimmed.toLowerCase(),
-    );
-    if (!net) {
-      net = newNet(next, trimmed);
+  function assignNet(targets: NetAssignmentTargets, netId: string | undefined) {
+    const previous = pcb();
+    if (!previous) return;
+    if (store.electrical.enabled) {
+      store.electrical.enqueue(previous.id,{kind:"assign",targets,netId},"Assign net");
+      return;
     }
-    const copperSet = new Set(targets.copperIds ?? []);
-    for (const e of [
-      ...(next.traces ?? []),
-      ...(next.vias ?? []),
-      ...(next.zones ?? []),
-    ]) {
-      if (copperSet.has(e.id)) {
-        e.netId = net.id;
+    try {
+      const plan = prepareNetAssignment(previous, targets, netId);
+      if (plan) continueAssignment(plan);
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "The net could not be assigned.",
+      );
+    }
+  }
+  function addAndAssignNet(targets: NetAssignmentTargets, name: string) {
+    const previous = pcb();
+    if (!previous) return;
+    if (store.electrical.enabled) {
+      store.electrical.enqueue(previous.id,{kind:"assign",targets,name},"Assign new net");
+      return;
+    }
+    try {
+      const plan = prepareNetAssignment(previous, targets, undefined, name);
+      if (plan) continueAssignment(plan);
+    } catch (error) {
+      setMessage(
+        error instanceof Error ? error.message : "The net could not be assigned.",
+      );
+    }
+  }
+  /** Bulk size edit for the multi-selection inspector: sets trace width
+   * and/or via diameter/drill (mm) on every matching UNLOCKED element in ONE
+   * reconciled commit — the same stale-anchor cleanup, NC-contact
+   * confirmation and net-merge dialog as single-element edits, and a single
+   * undo entry. Cross-field rules mirror the single-element inspector (the
+   * committed diameter must exceed the element's drill and vice versa); an
+   * element whose kept partner rejects the value keeps its size. Locked
+   * members are skipped everywhere else and stay untouched here too. */
+  function resizeCopper(
+    targets: { copperIds?: string[] },
+    sizes: { traceWidthMm?: number; viaDiameterMm?: number; viaDrillMm?: number },
+  ) {
+    const unit = pcb()?.pxPerMm;
+    if (!unit) return;
+    const next = copy();
+    const ids = new Set(targets.copperIds ?? []);
+    const seeds: string[] = [];
+    for (const t of next.traces ?? []) {
+      if (!ids.has(t.id) || t.locked || sizes.traceWidthMm === undefined) continue;
+      const px = sizes.traceWidthMm * unit;
+      if (Number.isFinite(px) && px > 0) {
+        t.width = px;
+        seeds.push(t.id);
       }
     }
-    const padSet = new Set(targets.padIds ?? []);
-    const compSet = new Set(targets.componentIds ?? []);
-    for (const c of next.components ?? []) {
-      for (const t of c.terminals ?? []) {
-        const padKey = `${c.id}:${t.number}`;
-        if (padSet.has(padKey) || compSet.has(c.id)) {
-          t.netId = net.id;
-          t.nc = false;
+    for (const v of next.vias ?? []) {
+      if (!ids.has(v.id) || v.locked) continue;
+      let changed = false;
+      if (sizes.viaDrillMm !== undefined) {
+        const px = sizes.viaDrillMm * unit;
+        if (Number.isFinite(px) && px > 0 && px < v.diameter) {
+          v.drill = px;
+          changed = true;
         }
       }
+      if (sizes.viaDiameterMm !== undefined) {
+        const px = sizes.viaDiameterMm * unit;
+        if (Number.isFinite(px) && px > v.drill) {
+          v.diameter = px;
+          changed = true;
+        }
+      }
+      if (changed) seeds.push(v.id);
     }
-    store.visual.replaceCopper(next.id, next);
+    if (!seeds.length) return;
+    commit(next, seeds);
   }
   function patch(change: (e: Element) => void) {
     const e = element();
@@ -863,25 +1041,94 @@ export function createCopperEditor(
   ) {
     const p = pcb();
     if (!p) return;
-    const color = (e: Element) =>
-      p.nets?.find((n) => n.id === e.netId)?.color ?? "#a0a0a0";
+    const pendingIds=store.electrical.pendingIds(p.id);
+    const colors = new Map(p.nets?.map(n => [n.id,n.color]));
+    const netOf = (e: Element) => e.netId ? colors.get(e.netId) : undefined;
+    const transform = typeof ctx.getTransform === "function" ? ctx.getTransform() : undefined;
     const hl = activeHighlight();
     const shouldDrawZones = pass === "all" || pass === "zones";
     const shouldDrawForeground = pass === "all" || pass === "foreground";
+    /** How far an element is painted from its stored geometry this frame:
+     * the multi-selection draft offset, else a whole-element drag. */
+    const drawnShift = (e: Element): Point =>
+      offset?.ids.has(e.id) && (offset.dx || offset.dy)
+        ? { x: offset.dx, y: offset.dy }
+        : drag?.element.id === e.id && cursor && drag.vertex < 0
+          ? { x: cursor.x - drag.start.x, y: cursor.y - drag.start.y }
+          : { x: 0, y: 0 };
+    // Painted geometry sits at most this far from the indexed stored
+    // geometry, so the via lookup below allows for it.
+    const reach = Math.max(
+      offset ? Math.hypot(offset.dx, offset.dy) : 0,
+      drag && cursor ? Math.hypot(cursor.x - drag.start.x, cursor.y - drag.start.y) : 0,
+    );
+    /** Restricts painting to a trace's band minus every via drill it meets,
+     * so the trace stops at the drill wall and the hole stays open.
+     * `shift` is the translation already applied for this trace. */
+    const clipAroundVias = (e: CopperPath, width: number, shift: Point) => {
+      // The band encloses everything the trace paints (casing, net glow) at
+      // both its stored and its drafted vertex positions.
+      const band = width / 2 + 3 / scale;
+      let left = Infinity,
+        right = -Infinity,
+        top = Infinity,
+        bottom = -Infinity;
+      for (const q of [...e.points, ...previewPoints(e)]) {
+        left = Math.min(left, q.x);
+        right = Math.max(right, q.x);
+        top = Math.min(top, q.y);
+        bottom = Math.max(bottom, q.y);
+      }
+      const box = {
+        left: left - band,
+        right: right + band,
+        top: top - band,
+        bottom: bottom + band,
+      };
+      const drills: Drill[] = [];
+      for (const v of viaIndex()?.query({
+        left: box.left - reach,
+        right: box.right + reach,
+        top: box.top - reach,
+        bottom: box.bottom + reach,
+      }) ?? []) {
+        if ("points" in v) continue;
+        const own = drawnShift(v);
+        const drill = {
+          x: v.x + own.x - shift.x,
+          y: v.y + own.y - shift.y,
+          r: v.drill / 2,
+        };
+        if (
+          drill.x + drill.r >= box.left &&
+          drill.x - drill.r <= box.right &&
+          drill.y + drill.r >= box.top &&
+          drill.y - drill.r <= box.bottom
+        )
+          drills.push(drill);
+      }
+      if (drills.length) clipAroundDrills(ctx, box, drills);
+    };
     for (const e of [
       ...(shouldDrawZones && kindVisible("zones") ? p.zones ?? [] : []),
       ...(shouldDrawForeground && kindVisible("traces") ? p.traces ?? [] : []),
       ...(shouldDrawForeground && kindVisible("vias") ? p.vias ?? [] : []),
     ]) {
       if ("points" in e && e.layerId !== layer()) continue;
-      ctx.save();
       const isMoved = Boolean(offset?.ids.has(e.id));
-      if (isMoved && (offset?.dx || offset?.dy)) {
-        ctx.translate(offset.dx, offset.dy);
-      } else if (drag?.element.id === e.id && cursor) {
-        if (!("points" in e) || drag.vertex < 0)
-          ctx.translate(cursor.x - drag.start.x, cursor.y - drag.start.y);
+      const shift = drawnShift(e);
+      const box = elementBox(e);
+      if (transform && ctx.canvas && !transform.b && !transform.c && drag?.element.id !== e.id) {
+        const x = box.x + shift.x, y = box.y + shift.y;
+        const left = transform.a*x + transform.e, right = transform.a*(x+box.w) + transform.e;
+        const top = transform.d*y + transform.f, bottom = transform.d*(y+box.h) + transform.f;
+        const margin = 16 + ("width" in e ? Math.abs(transform.a)*Number(e.width)/2 : 0);
+        if (Math.max(left,right)<-margin || Math.min(left,right)>ctx.canvas.width+margin || Math.max(top,bottom)<-margin || Math.min(top,bottom)>ctx.canvas.height+margin) continue;
       }
+      ctx.save();
+      if (shift.x || shift.y) ctx.translate(shift.x, shift.y);
+      if ("points" in e && "width" in e && kindVisible("vias"))
+        clipAroundVias(e, Number(e.width), shift);
       if (hl && e.netId !== hl && hover()?.id !== e.id) ctx.globalAlpha = 0.2;
       const isSel =
         mode() === "select" &&
@@ -922,8 +1169,13 @@ export function createCopperEditor(
         }
         ctx.restore();
       }
-      ctx.strokeStyle = isSel ? "#ffcd11" : color(e);
-      ctx.fillStyle = color(e);
+      // Unassigned copper never borrows a hue: a black core with a white
+      // casing is a 21:1-contrast pair no net color can imitate, and one
+      // half always stands off the photograph (two-color technique from
+      // docs/reviews/2026-11-21-trace-preview-contrast.md).
+      const net = netOf(e);
+      ctx.strokeStyle = isSel ? "#ffcd11" : (net ?? "#000000");
+      ctx.fillStyle = net ?? "#000000";
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
       ctx.beginPath();
@@ -933,13 +1185,21 @@ export function createCopperEditor(
           else ctx.moveTo(moved.x, moved.y);
         });
         if ("width" in e) {
-          ctx.lineWidth = Number(e.width);
+          if (!net && !isSel) {
+            // Black track with a white border: identifiable next to any
+            // net-colored trace. Net-colored traces stay one solid stroke.
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = Number(e.width) + 3 / scale;
+            ctx.stroke();
+            ctx.strokeStyle = "#000000";
+            ctx.lineWidth = Number(e.width);
+          } else ctx.lineWidth = Number(e.width);
           ctx.stroke();
         } else {
           ctx.closePath();
           ctx.globalAlpha = 0.18;
           ctx.fill();
-          drawZoneHatching(ctx, previewPoints(e), color(e), scale);
+          drawZoneHatching(ctx, previewPoints(e), net ?? "#000000", scale);
           ctx.beginPath();
           previewPoints(e).forEach((moved, i) => {
             if (i) ctx.lineTo(moved.x, moved.y);
@@ -948,14 +1208,28 @@ export function createCopperEditor(
           ctx.closePath();
           ctx.globalAlpha = 1;
           ctx.lineWidth = 1.5 / scale;
-          if (!e.netId) ctx.setLineDash([5 / scale, 4 / scale]);
-          else ctx.setLineDash([]);
+          // Unassigned zones: black hatching with a dashed white border.
+          if (!net) {
+            ctx.strokeStyle = isSel ? "#ffcd11" : "#ffffff";
+            ctx.setLineDash([5 / scale, 4 / scale]);
+          } else {
+            ctx.strokeStyle = isSel ? "#ffcd11" : net;
+            ctx.setLineDash([]);
+          }
           ctx.stroke();
           ctx.setLineDash([]);
         }
       } else {
         ctx.arc(e.x, e.y, (e.diameter + e.drill) / 4, 0, Math.PI * 2);
-        ctx.lineWidth = (e.diameter - e.drill) / 2;
+        if (!net) {
+          // Black annulus ringed by a white halo; the drill stays open so
+          // the photograph shows through the middle.
+          ctx.strokeStyle = "#ffffff";
+          ctx.lineWidth = (e.diameter - e.drill) / 2 + 3 / scale;
+          ctx.stroke();
+          ctx.strokeStyle = "#000000";
+          ctx.lineWidth = (e.diameter - e.drill) / 2;
+        } else ctx.lineWidth = (e.diameter - e.drill) / 2;
         ctx.stroke();
         if (isSel) {
           ctx.beginPath();
@@ -966,7 +1240,13 @@ export function createCopperEditor(
         }
       }
       ctx.restore();
-      const box = elementBox(e);
+      if(pendingIds.has(e.id)){
+        if("points" in e&&"width" in e)drawTraceDraft(ctx,e.points,Number(e.width),scale);
+        else {
+          const pendingBox=elementBox(e);ctx.save();ctx.strokeStyle="#ffffff";ctx.lineWidth=2/scale;ctx.setLineDash([5/scale,4/scale]);
+          ctx.strokeRect(pendingBox.x,pendingBox.y,pendingBox.w,pendingBox.h);ctx.restore();
+        }
+      }
       if (isMoved && (offset?.dx || offset?.dy)) {
         box.x += offset.dx;
         box.y += offset.dy;
@@ -1014,26 +1294,39 @@ export function createCopperEditor(
       !hoverPad()
     ) {
       // Transparent placement preview riding the cursor until the next click;
-      // committed elements keep their real (net) colors.
+      // committed elements keep their real (net) colors. Placing without a
+      // selected net previews the black-with-white-casing unassigned style.
       const unit = p.pxPerMm;
       if (unit) {
-        const netColor =
-          p.nets?.find((n) => n.id === placementNet())?.color ?? "#a0a0a0";
+        const previewNet = p.nets?.find((n) => n.id === placementNet())?.color;
         ctx.save();
         ctx.globalAlpha = 0.5;
-        ctx.strokeStyle = netColor;
-        ctx.fillStyle = netColor;
         if (mode() === "via") {
           const d = diameter() * unit,
             dr = drill() * unit;
           ctx.beginPath();
           ctx.arc(cursor.x, cursor.y, (d + dr) / 4, 0, Math.PI * 2);
-          ctx.lineWidth = (d - dr) / 2;
+          if (previewNet) {
+            ctx.strokeStyle = previewNet;
+            ctx.lineWidth = (d - dr) / 2;
+          } else {
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = (d - dr) / 2 + 3 / scale;
+            ctx.stroke();
+            ctx.strokeStyle = "#000000";
+            ctx.lineWidth = (d - dr) / 2;
+          }
           ctx.stroke();
         } else {
           ctx.beginPath();
           ctx.arc(cursor.x, cursor.y, (width() * unit) / 2, 0, Math.PI * 2);
+          ctx.fillStyle = previewNet ?? "#000000";
           ctx.fill();
+          if (!previewNet) {
+            ctx.strokeStyle = "#ffffff";
+            ctx.lineWidth = 1.5 / scale;
+            ctx.stroke();
+          }
         }
         ctx.restore();
       }
@@ -1289,33 +1582,8 @@ export function createCopperEditor(
             <NetSelector
               nets={() => pcb()?.nets ?? []}
               value={() => e.netId ?? ""}
-              onChange={(id) =>
-                patch((target) => {
-                  target.netId = id || undefined;
-                })
-              }
-              onAdd={(name) => {
-                const next = copy();
-                next.nets ??= [];
-                const trimmed = name.trim();
-                let net = trimmed
-                  ? next.nets.find(
-                      (n) => n.name.toLowerCase() === trimmed.toLowerCase(),
-                    )
-                  : undefined;
-                if (!net) {
-                  net = newNet(next, trimmed || undefined);
-                }
-                const target = [
-                  ...(next.traces ?? []),
-                  ...(next.vias ?? []),
-                  ...(next.zones ?? []),
-                ].find((x) => x.id === e.id);
-                if (target) {
-                  target.netId = net.id;
-                }
-                commit(next, [e.id]);
-              }}
+              onChange={(id) => assignNet({copperIds:[e.id]},id || undefined)}
+              onAdd={(name) => addAndAssignNet({copperIds:[e.id]},name)}
             />
             <Show when={"points" in e}>
               <label>
@@ -1423,8 +1691,8 @@ export function createCopperEditor(
               </p>
               <p>Zones are manually netted; enclosed copper is independent.</p>
               <p>
-                {"points" in e ? zoneCensus(pcb()!, e).traces : 0} traces ·{" "}
-                {"points" in e ? zoneCensus(pcb()!, e).vias : 0} vias
+                {selectedZoneCensus().traces} traces ·{" "}
+                {selectedZoneCensus().vias} vias
                 enclosed/intersecting
               </p>
             </Show>
@@ -1443,17 +1711,50 @@ export function createCopperEditor(
   const Dialog = () => (
     <Show when={modal()} keyed>
       {(state) => {
-        const restore = document.activeElement as HTMLElement | null;
+        const restore =
+          state.returnFocus ?? (document.activeElement as HTMLElement | null);
+        let root: HTMLElement | undefined;
+        const restoreFocus = () =>
+          queueMicrotask(() => {
+            if (modal()) return;
+            if (restore?.isConnected) {
+              restore.focus();
+              return;
+            }
+            const label = restore?.getAttribute("aria-label");
+            if (label)
+              [...document.querySelectorAll<HTMLElement>("[aria-label]")]
+                .find(
+                  (node) =>
+                    node.getAttribute("aria-label") === label &&
+                    !node.closest("[hidden],[inert]"),
+                )
+                ?.focus();
+          });
+        onMount(() => {
+          if (modal() === state)
+            root
+              ?.querySelector<HTMLElement>(
+                "button:not(:disabled),select:not(:disabled),input:not(:disabled)",
+              )
+              ?.focus();
+        });
         const close = () => {
           setModal(null);
           state.cancel?.();
-          restore?.focus();
+          restoreFocus();
         };
         const isJoin = state.title.startsWith("Join");
         const executeConfirm = (targetNetId: string, customName: string) => {
           const trimmed = customName.trim();
+          const error = state.validate?.(targetNetId, trimmed);
+          if (error) {
+            setMessage(error);
+            return;
+          }
           if (
             isJoin &&
+            !state.validate &&
             trimmed &&
             pcb()?.nets?.some(
               (n) =>
@@ -1467,7 +1768,7 @@ export function createCopperEditor(
           }
           setModal(null);
           state.confirm(targetNetId, trimmed);
-          restore?.focus();
+          restoreFocus();
         };
         return (
           <div
@@ -1477,6 +1778,7 @@ export function createCopperEditor(
             }}
           >
             <section
+              ref={root}
               class={`palette ve-value-dialog ${isJoin ? "ve-join-dialog" : ""}`}
               role="dialog"
               aria-modal="true"
@@ -1510,7 +1812,9 @@ export function createCopperEditor(
               </header>
               <div class="dialog-content">
                 <Show when={message()}>
-                  <p role="alert" class="ve-value-error">{message()}</p>
+                  <p role="alert" class="ve-value-error">
+                    {message()}
+                  </p>
                 </Show>
                 <Show
                   when={!state.title.startsWith("Place component")}
@@ -1537,8 +1841,13 @@ export function createCopperEditor(
                             </For>
                           </select>
                         </label>
-                        <label class="ve-value-field" style={{ "margin-top": "14px" }}>
-                          <span class="ve-join-label-text">New name (optional)</span>
+                        <label
+                          class="ve-value-field"
+                          style={{ "margin-top": "14px" }}
+                        >
+                          <span class="ve-join-label-text">
+                            New name (optional)
+                          </span>
                           <input
                             aria-label="New name (optional)"
                             value={netName()}
@@ -1555,7 +1864,8 @@ export function createCopperEditor(
                     }
                   >
                     <p class="ve-join-explanation">
-                      Connecting these elements joins assigned nets. Select which net should survive for all connected elements, or merge them into a custom net name:
+                      {state.description ??
+                        "Connecting these elements joins assigned nets. Select which net should survive for all connected elements, or merge them into a custom net name:"}
                     </p>
                     <div class="ve-join-buttons">
                       <For each={state.choices}>
@@ -1574,7 +1884,8 @@ export function createCopperEditor(
                                 {others} → {net.name}
                               </span>
                               <span class="ve-join-btn-desc">
-                                Keep <strong>{net.name}</strong> (merge {others} into it)
+                                Keep <strong>{net.name}</strong> (merge {others}{" "}
+                                into it)
                               </span>
                             </button>
                           );
@@ -1585,7 +1896,9 @@ export function createCopperEditor(
                       <span>or merge into a custom net</span>
                     </div>
                     <label class="ve-join-custom-field">
-                      <span class="ve-join-label-text">New net name (optional)</span>
+                      <span class="ve-join-label-text">
+                        New net name (optional)
+                      </span>
                       <div class="ve-join-custom-row">
                         <input
                           type="text"
@@ -1596,7 +1909,10 @@ export function createCopperEditor(
                           onKeyDown={(e) => {
                             if (e.key === "Enter") {
                               e.preventDefault();
-                              executeConfirm(choice() || state.choices[0]?.id, netName());
+                              executeConfirm(
+                                choice() || state.choices[0]?.id,
+                                netName(),
+                              );
                             }
                           }}
                         />
@@ -1605,7 +1921,10 @@ export function createCopperEditor(
                           class="ve-join-custom-btn"
                           disabled={!netName().trim()}
                           onClick={() => {
-                            executeConfirm(choice() || state.choices[0]?.id, netName());
+                            executeConfirm(
+                              choice() || state.choices[0]?.id,
+                              netName(),
+                            );
                           }}
                         >
                           {state.choices.length === 2
@@ -1627,7 +1946,10 @@ export function createCopperEditor(
                     class="ve-value-confirm"
                     disabled={isJoin && !choice() && !state.choices[0]?.id}
                     onClick={() => {
-                      executeConfirm(isJoin ? (choice() || state.choices[0]?.id) : choice(), netName());
+                      executeConfirm(
+                        isJoin ? choice() || state.choices[0]?.id : choice(),
+                        netName(),
+                      );
                     }}
                   >
                     Confirm
@@ -1660,6 +1982,7 @@ export function createCopperEditor(
     hitHandle,
     assignNet,
     addAndAssignNet,
+    resizeCopper,
     Toolbar,
     Inspector,
     Dialog,
@@ -1724,11 +2047,11 @@ export function createCopperEditor(
  * diameter). */
 function elementBox(e: Element): { x: number; y: number; w: number; h: number } {
   if ("points" in e) {
-    const xs = e.points.map((q) => q.x);
-    const ys = e.points.map((q) => q.y);
-    const x = Math.min(...xs);
-    const y = Math.min(...ys);
-    return { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y };
+    let x=Infinity, y=Infinity, right=-Infinity, bottom=-Infinity;
+    for (const point of e.points) {
+      x=Math.min(x,point.x);y=Math.min(y,point.y);right=Math.max(right,point.x);bottom=Math.max(bottom,point.y);
+    }
+    return { x, y, w: right - x, h: bottom - y };
   }
   return {
     x: e.x - e.diameter / 2,

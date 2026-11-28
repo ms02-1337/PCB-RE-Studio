@@ -71,6 +71,8 @@ export interface Component {
   boardId: string;
   refdes: string;
   typeId: string;
+  /** Optional subtype or descriptive detail, e.g. "N-Channel Power MOSFET". */
+  typeDescription?: string;
   shape: Shape;
   status: ComponentStatus;
   locked: boolean;

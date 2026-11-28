@@ -53,6 +53,32 @@ export function drawCopperHandles(ctx: CanvasRenderingContext2D, path: CopperPat
   ctx.restore();
 }
 
+/** A circular via drill, in the drawing space of the element being painted. */
+export interface Drill {
+  x: number;
+  y: number;
+  r: number;
+}
+
+/** Limits later painting to `box` minus the drills. A trace that ends on or
+ * crosses a via therefore stops at the drill wall, and the photograph keeps
+ * showing through the hole instead of the trace's color filling it in.
+ * Even-odd winding cuts every drill out regardless of path direction. */
+export function clipAroundDrills(
+  ctx: CanvasRenderingContext2D,
+  box: { left: number; right: number; top: number; bottom: number },
+  drills: readonly Drill[],
+): void {
+  ctx.beginPath();
+  ctx.rect(box.left, box.top, box.right - box.left, box.bottom - box.top);
+  for (const d of drills) {
+    // A fresh subpath per circle; arc() would otherwise join it to the previous one.
+    ctx.moveTo(d.x + d.r, d.y);
+    ctx.arc(d.x, d.y, d.r, 0, Math.PI * 2);
+  }
+  ctx.clip("evenodd");
+}
+
 /** A white dashed center with black casing stays distinct on both bright
  * metal/white masks and dark/colored masks. Only the quiet band uses physical width. */
 export function drawTraceDraft(ctx: CanvasRenderingContext2D, points: Point[], width: number, scale: number): void {
@@ -120,8 +146,9 @@ export function drawZoneDraft(
 }
 
 /** Draws 45-degree diagonal hatching lines across a zone polygon.
- * Unassigned zones display grey diagonal hatching lines, and net-assigned
- * zones display coloured diagonal hatching lines in their net color.
+ * Unassigned zones display black diagonal hatching lines with a dashed
+ * white border, and net-assigned zones display coloured diagonal hatching
+ * lines in their net color.
  * The lines are clipped to the polygon boundary and spaced consistently
  * in screen pixels across zoom levels so the zone is immediately visible
  * on board photographs. */

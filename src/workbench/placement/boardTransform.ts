@@ -2,10 +2,11 @@
 // rotation (degrees clockwise, finite in [0, 360)) → flipH/flipV (displayed
 // axes) → uniform scale (percent/100), then scene translation. Shapes stay in
 // ORIGINAL image pixels; these helpers map image px ↔ display px, and compose
-// with the view (screen = display × view.scale + view.offset).
+// with the view (screen = view applied to display px: orientation, scale,
+// offset).
 
 import type { Board, CropRect, Point } from "./projectDoc";
-import type { View } from "./view";
+import { boardToScreen, type View } from "./view";
 
 /** Degrees clockwise; finite, [0, 360). Quarter turns are written as exact
  * integers by the store. */
@@ -125,8 +126,7 @@ export function displayToImage(board: Board, p: Point): Point {
 
 /** Image px → screen (CSS) px: the board transform composed with the view. */
 export function imageToScreen(view: View, board: Board, p: Point): Point {
-  const d = imageToDisplay(board, p);
-  return { x: d.x * view.scale + view.offsetX, y: d.y * view.scale + view.offsetY };
+  return boardToScreen(view, imageToDisplay(board, p));
 }
 
 /** Affine matrix for image px → screen px (view applied after the board

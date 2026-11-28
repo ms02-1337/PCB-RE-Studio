@@ -132,6 +132,22 @@ it("shows the slimmed header actions and the new-component type picker", async (
   expect(screen.getByRole("button", { name: "Add image…" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Export HTML…" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Manage types…" })).toBeTruthy();
+  // The header order groups creation, types, visibility, the inventory, the
+  // View menu and export before Save.
+  const header = screen.getByRole("toolbar", { name: "Project actions" });
+  expect(
+    within(header)
+      .getAllByRole("button")
+      .map((button) => button.textContent?.trim()),
+  ).toEqual([
+    "Add image…",
+    "Manage types…",
+    "Hide components",
+    "Component list…",
+    "View▾",
+    "Export HTML…",
+    "Save",
+  ]);
   const toggleBtn = screen.getByRole("button", { name: "Hide components" });
   expect(toggleBtn).toBeTruthy();
   expect(toggleBtn.getAttribute("aria-pressed")).toBe("false");
@@ -145,11 +161,71 @@ it("shows the slimmed header actions and the new-component type picker", async (
   expect(screen.queryByRole("combobox", { name: "Type for new components" })).toBeNull();
   // Scope to the header toolbar: the properties panel renders its own "Save"
   // action when a component is selected.
-  const header = screen.getByRole("toolbar", { name: "Project actions" });
   expect(within(header).getByRole("button", { name: "Save" })).toBeTruthy();
   // The project name and inline save status sit at the header's right edge.
   expect(screen.queryByText("Demo board")).toBeNull();
   expect(screen.queryByText("Ready")).toBeNull();
+});
+
+it("opens the Component list modal from the header and closes it", async () => {
+  const seeded = doc();
+  seeded.boards.push({
+    id: "b1",
+    name: "Front",
+    assetHash: "a".repeat(64),
+    width: 800,
+    height: 600,
+  });
+  seeded.activeBoardId = "b1";
+  const store = makeStore(seeded);
+  await waitFor(() => expect(store.doc()).toBeTruthy());
+  render(() => <PlacementPanel store={store} onOpenProjectsTab={vi.fn()} />);
+  expect(screen.queryByRole("dialog", { name: "Component list" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Component list…" }));
+  const dialog = screen.getByRole("dialog", { name: "Component list" });
+  expect(store.componentListOpen()).toBe(true);
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog", { name: "Component list" })).toBeNull();
+  expect(store.componentListOpen()).toBe(false);
+});
+
+it("offers the view orientation menu from View, between Component list… and Export HTML…", async () => {
+  const seeded = doc();
+  seeded.boards.push({
+    id: "b1",
+    name: "Front",
+    assetHash: "a".repeat(64),
+    width: 800,
+    height: 600,
+  });
+  seeded.activeBoardId = "b1";
+  const store = makeStore(seeded);
+  await waitFor(() => expect(store.doc()).toBeTruthy());
+  render(() => <PlacementPanel store={store} onOpenProjectsTab={vi.fn()} />);
+  const header = screen.getByRole("toolbar", { name: "Project actions" });
+  const view = within(header).getByRole("button", { name: "View orientation" }) as HTMLButtonElement;
+  // The one entry point of this kind sits in the header, not in the tool column.
+  expect(screen.getAllByRole("button", { name: "View orientation" })).toHaveLength(1);
+  expect(
+    within(screen.getByRole("toolbar", { name: "Placement tools" })).queryByRole("button", { name: "View orientation" }),
+  ).toBeNull();
+
+  fireEvent.click(view);
+  const menu = screen.getByRole("menu", { name: "View orientation" });
+  fireEvent.click(within(menu).getByRole("menuitem", { name: /^Rotate view right/ }));
+  expect(store.view().orientation).toEqual({ turns: 1, mirrored: false });
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(view);
+
+  // The menu is not modal: pressing a neighbour closes it, and the press
+  // still reaches the neighbour.
+  fireEvent.click(view);
+  expect(screen.getByRole("menu", { name: "View orientation" })).toBeTruthy();
+  const list = within(header).getByRole("button", { name: "Component list…" });
+  fireEvent.pointerDown(list);
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.click(list);
+  expect(screen.getByRole("dialog", { name: "Component list" })).toBeTruthy();
 });
 
 it("Export HTML… is preview-disabled and flows through the picker", async () => {
@@ -183,6 +259,9 @@ it("Export HTML… is preview-disabled and flows through the picker", async () =
   expect(html).toContain("<!DOCTYPE html>");
   expect(html).toContain(`@@ASSET:${"a".repeat(64)}.png@@`);
   expect(store.statusMessage()).toBe("HTML exported to C:\\out\\Demo board.html");
+  // The notification carries the reveal action for the badge to render.
+  expect(store.statusAction()?.label).toBe("Show in folder");
+  expect(store.statusAction()?.title).toBe("C:\\out\\Demo board.html");
 });
 
 it("surfaces flow failures as panel errors", async () => {
