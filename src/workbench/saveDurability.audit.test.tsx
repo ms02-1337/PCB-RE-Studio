@@ -9,12 +9,18 @@ import type { SaveResult } from "../bridge/project";
 const m = vi.hoisted(() => ({
   store: null as PlacementStore | null,
   save: vi.fn(), open: vi.fn(), windowAction: vi.fn(),
+  needsCloseGuard: undefined as undefined | (() => boolean),
+  finishClose: undefined as undefined | (() => Promise<boolean>),
 }));
 vi.mock("../bridge/window", () => ({
   hasNativeWindow: () => true,
   runWindowAction: m.windowAction,
   watchMaximized: async () => () => {},
-  watchPendingClose: async () => () => {},
+  watchPendingClose: async (pending: () => boolean, finish: () => Promise<boolean>) => {
+    m.needsCloseGuard = pending;
+    m.finishClose = finish;
+    return () => {};
+  },
 }));
 vi.mock("../bridge/app-info", () => ({ getAppInfo: async () => ({ name: "Audit", version: "test" }) }));
 vi.mock("./placement/store", async importOriginal => {
@@ -37,7 +43,7 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); m.store?.dispose(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
-it.each(["dirty", "saving"])("Close window invokes native close immediately with %s work", async state => {
+it.each(["dirty", "saving"])("window close waits for %s work to save", async state => {
   const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   render(() => <App />); const store = m.store!;
   await store.openProject(saved.path); store.updateProjectMeta({ name: "Unsaved" });
@@ -49,9 +55,27 @@ it.each(["dirty", "saving"])("Close window invokes native close immediately with
   expect(store.saveState()).toBe(state);
   fireEvent.click(screen.getByRole("button", { name: "Close window" }));
   expect(m.windowAction).toHaveBeenCalledWith("close");
+  expect(m.needsCloseGuard!()).toBe(true);
+  const finish = m.finishClose!();
   expect(confirm).not.toHaveBeenCalled();
   expect(m.save).toHaveBeenCalledTimes(state === "saving" ? 1 : 0);
   release?.(saved); await pending;
+  expect(await finish).toBe(true);
+  expect(store.saveState()).toBe("saved");
+  expect(m.needsCloseGuard!()).toBe(false);
+});
+
+it("keeps the window open when saving ordinary dirty work fails", async () => {
+  render(() => <App />);
+  const store = m.store!;
+  await store.openProject(saved.path);
+  store.updateProjectMeta({ name: "Unsaved" });
+  m.save.mockRejectedValue(new Error("Disk full"));
+  expect(m.needsCloseGuard!()).toBe(true);
+  expect(await m.finishClose!()).toBe(false);
+  expect(store.saveState()).toBe("error");
+  expect(m.needsCloseGuard!()).toBe(true);
+  expect(store.doc()!.name).toBe("Unsaved");
 });
 
 it("keeps newer edits visibly unsaved when an older revision completes", async () => {

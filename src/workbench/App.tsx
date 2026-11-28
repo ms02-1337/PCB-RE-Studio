@@ -145,8 +145,9 @@ export default function App(props: { projectName?: string }) {
   onMount(() => {
     let disposed=false,stop:(()=>void)|undefined;
     void watchPendingClose(
-      () => closeWithPendingEdits || placement.electrical.queue().length > 0,
-      () => placement.finishElectricalBeforeLeave(closeWithPendingEdits),
+      () => closeWithPendingEdits || placement.electrical.queue().length > 0 ||
+        ["dirty", "saving", "error"].includes(placement.saveState()),
+      () => placement.finishElectricalBeforeLeave(true),
       () => { closeWithPendingEdits = false; placement.electrical.release(); },
     )
       .then(unlisten=>{if(disposed)unlisten();else stop=unlisten;})

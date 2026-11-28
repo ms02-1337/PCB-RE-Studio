@@ -10,6 +10,8 @@ P1 means high priority because of lost work, incorrect connectivity, or silently
 
 ### 1. P1 — Ordinary dirty work can be lost when closing the window
 
+Repair update: the close predicate now covers dirty/saving/error states and forces the existing save barrier before exit. See [close/save repair](2026-11-28-close-save-repair.md) for validation. The autosave maximum-wait observation below remains open.
+
 Sources: `src/workbench/App.tsx:147`, `src/bridge/window.ts:14`, `src/workbench/placement/store.ts:851`.
 
 The native close guard asks only whether the electrical queue has pending operations (or a close began with such operations). It does not ask whether the document is dirty, saving, or in a save-error state. With an empty electrical queue, a Board Mapping edit, project-name change, or already-committed electrical edit can be followed immediately by window close without a save or discard prompt. Closing the project through its project command has a separate guard; that does not protect closing the application window.

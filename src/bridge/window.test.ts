@@ -7,10 +7,11 @@ const mocks = vi.hoisted(() => ({
   startDragging: vi.fn(),
   isMaximized: vi.fn(),
   onResized: vi.fn(),
+  onCloseRequested: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => mocks.native }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => mocks }));
-import { runWindowAction, watchMaximized } from "./window";
+import { runWindowAction, watchMaximized, watchPendingClose } from "./window";
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.native = false;
@@ -58,4 +59,28 @@ it("cleans up if the initial window state query fails", async () => {
     "Window state could not be loaded.",
   );
   expect(unlisten).toHaveBeenCalledOnce();
+});
+
+it("blocks repeated native close requests until saving succeeds and permits retry after failure", async () => {
+  mocks.native = true;
+  let request!: (event: { preventDefault: () => void }) => void;
+  mocks.onCloseRequested.mockImplementation(async callback => { request = callback; return vi.fn(); });
+  let resolve!: (ok: boolean) => void;
+  const finish = vi.fn(() => new Promise<boolean>(done => { resolve = done; }));
+  const release = vi.fn();
+  const stop = await watchPendingClose(() => true, finish, release);
+  const preventDefault = vi.fn();
+  request({ preventDefault });
+  request({ preventDefault });
+  expect(finish).toHaveBeenCalledTimes(1);
+  expect(preventDefault).toHaveBeenCalledTimes(2);
+  resolve(false);
+  await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(1));
+  expect(mocks.close).not.toHaveBeenCalled();
+  request({ preventDefault });
+  resolve(true);
+  await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledTimes(1));
+  request({ preventDefault });
+  expect(preventDefault).toHaveBeenCalledTimes(3);
+  stop();
 });

@@ -48,8 +48,9 @@ The same actions are in the **File** menu, together with **Import project…** a
 Your work is saved inside the open project file. Ordinary `.pcbrew` saves retain original images for undo. Importing into a new working file, or exporting a portable archive, includes only currently referenced images and can reclaim storage after removing large photographs.
 
 - **Ctrl/Cmd+S** saves now, from any tab.
-- **Autosave** writes automatically after you stop editing. It is enabled by default with a short delay; configure the delay or disable it under **Edit → Configuration**, on the **Autosave** tab (anything between 500 ms and 60 seconds). With autosave disabled nothing is ever written automatically — **Ctrl/Cmd+S** remains the only way to save.
+- **Autosave** writes automatically after you stop editing. It is enabled by default with a short delay; configure the delay or disable it under **Edit → Configuration**, on the **Autosave** tab (anything between 500 ms and 60 seconds). With autosave disabled, use **Ctrl/Cmd+S** while editing; closing the application and project-switching flows still save when required.
 - Import, Delete and Open recent save unsaved work first. New, Open and Close project ask before discarding unsaved changes.
+- Closing the application window waits for pending electrical edits and saves unsaved work, even with autosave disabled. If saving fails, the window stays open so you can resolve the problem or use Save as.
 
 ## The save badge
 
