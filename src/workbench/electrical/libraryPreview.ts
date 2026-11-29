@@ -2,6 +2,7 @@ import type { ComponentDefinition, KGraphic, KPin, KPoint } from "../../bridge/k
 import type { ElectricalComponent } from "./model";
 import { footprintBounds, isPlaceholderText, padPoint, terminalNumbers } from "./domain";
 import { padContours, padHole } from "./padGeometry";
+import { graphicBoundsPoints } from "./graphicGeometry";
 
 export interface PreviewBounds { left: number; top: number; right: number; bottom: number }
 export interface PreviewView { scale: number; x: number; y: number }
@@ -14,13 +15,11 @@ export function libraryPreviewBounds(d: ComponentDefinition | undefined, symbol:
   };
   const graphics = (values: KGraphic[], flipY: boolean) => {
     for (const g of values) {
-      const a=g.points[0], b=g.points[1];
+      const a=g.points[0];
       if (!a) continue;
       const convert=(p:KPoint)=>({x:p.x,y:flipY?-p.y:p.y});
       if(g.kind === "text") { if(isPlaceholderText(g)) continue; const p=convert(a); text(g.text??"",p.x,p.y); continue; }
-      const pad=Math.max(0.15,g.width)/2;
-      const pts=g.kind === "circle" && b ? (()=>{const r=Math.hypot(b.x-a.x,b.y-a.y);return [{x:a.x-r,y:a.y-r},{x:a.x+r,y:a.y+r}];})() : g.points;
-      for(const p of pts) {const q=convert(p);points.push({x:q.x-pad,y:q.y-pad},{x:q.x+pad,y:q.y+pad});}
+      for(const p of graphicBoundsPoints(g)) points.push(convert(p));
     }
   };
   if(d) {

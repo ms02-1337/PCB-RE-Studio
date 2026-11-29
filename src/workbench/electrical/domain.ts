@@ -1,5 +1,6 @@
 import { padCopperContains } from "./padGeometry";
 import { padLocalGeometry } from "./padLocalGeometry";
+import { arcGeometry, graphicBoundsPoints } from "./graphicGeometry";
 import type { Point } from "../placement/projectDoc";
 import type { VisualPcb } from "../visual/model";
 import { visualId } from "../visual/model";
@@ -37,7 +38,7 @@ export function footprintBounds(fp: KFootprint): Bounds | undefined {
     // far outside the courtyard (generators offset them), so extents come
     // from drawn geometry and pads only.
     if (g.kind === "text") continue;
-    points.push(...g.points);
+    points.push(...graphicBoundsPoints(g));
   }
   for (const pad of fp.pads) {
     const r = Math.hypot(pad.width, pad.height) / 2;
@@ -188,6 +189,15 @@ export function drawGraphics(
     if (g.kind === "circle" && b)
       ctx.arc(a.x, a.y, Math.hypot(b.x - a.x, b.y - a.y), 0, Math.PI * 2);
     else if (g.kind === "rect" && b) ctx.rect(a.x, a.y, b.x - a.x, b.y - a.y);
+    else if (g.kind === "arc" && arcGeometry(g.points)) {
+      const arc = arcGeometry(g.points)!;
+      ctx.arc(arc.x, arc.y, arc.radius, arc.start, arc.end, arc.ccw);
+    }
+    else if (g.kind === "bezier" && g.points.length === 4) {
+      const [, b, c, d] = g.points;
+      ctx.moveTo(a.x, a.y);
+      ctx.bezierCurveTo(b.x, b.y, c.x, c.y, d.x, d.y);
+    }
     else {
       ctx.moveTo(a.x, a.y);
       for (const p of g.points.slice(1)) ctx.lineTo(p.x, p.y);

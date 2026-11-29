@@ -1,9 +1,10 @@
-// Diagnostic reproductions: assertions describe observed defects, not desired behavior.
+import { prepareComponentReplacement } from "./electrical/componentReplacement";
+// Regression coverage for the logic review repairs.
 import { expect, it, vi } from "vitest";
 import { fixtureComponent } from "./electrical/testFixtures";
-import { replacementBoards, padPoint, drawGraphics, footprintBounds } from "./electrical/domain";
+import { padPoint, drawGraphics, footprintBounds } from "./electrical/domain";
 import { buildSchematicFiles } from "./electrical/schematicExport";
-import { resolveWireGeometry } from "./electrical/schematicGeometry";
+import { reconcileSchematicGeometry } from "./electrical/schematicGeometry";
 import { electricalMembers } from "./electrical/actions";
 import { connected, layerResizePlan } from "./visual/copper";
 import { createVisualActions } from "./visual/actions";
@@ -22,27 +23,27 @@ const project = (p: VisualPcb): ProjectDoc => ({
   visualEditor: { pcbs: [p], activePcbId: p.id },
 });
 
-it("AUDIT: manager replacement leaves anchored trace at the former pad location", () => {
+it("replacement moves anchored traces to the new pad location", () => {
   const p = pcb();
   const d = structuredClone(p.components![0].definition);
   d.footprint.pads[0].x = -20;
-  const next = replacementBoards([p], ["r1"], d).boards[0];
+  const next = prepareComponentReplacement(p, "r1", d).next;
   expect(next.traces![0].startPad).toEqual({ componentId: "r1", terminal: "1" });
-  expect(next.traces![0].points[0].x).toBe(-1);
+  expect(next.traces![0].points[0].x).toBe(-20);
   expect(padPoint(next.components![0], d.footprint.pads[0], 1).x).toBe(-20);
 });
 
-it("AUDIT: recalibration moves pads without updating attached trace endpoints", () => {
+it("recalibration keeps existing pads and attachments fixed", () => {
   const doc = project(pcb());
   const actions = createVisualActions(() => doc, change => change(doc));
   actions.calibratePcb(20);
   const p = doc.visualEditor!.pcbs[0];
   expect(p.traces![0].points[0].x).toBe(-1);
-  expect(padPoint(p.components![0], p.components![0].definition.footprint.pads[0], p.pxPerMm!).x).toBe(-20);
+  expect(padPoint(p.components![0], p.components![0].definition.footprint.pads[0], p.pxPerMm!).x).toBe(-1);
   expect(p.traces![0].startPad).toBeDefined();
 });
 
-it("AUDIT: collapsing layers misses shorts introduced by moved components", () => {
+it("collapsing layers detects shorts introduced by moved components", () => {
   const p = pcb();
   p.traces = [];
   const back = fixtureComponent("r2", "R2");
@@ -50,11 +51,11 @@ it("AUDIT: collapsing layers misses shorts introduced by moved components", () =
   back.terminals[0].netId = "ground";
   p.components!.push(back);
   const plan = layerResizePlan(p, 1)!;
-  expect(plan.conflicts).toEqual([]);
+  expect(new Set(plan.conflicts)).toEqual(new Set(["signal", "ground"]));
   expect(new Set(connected(plan.next, ["r1:1"]).map(m => m.netId))).toEqual(new Set(["signal", "ground"]));
 });
 
-it("AUDIT: exporting a named standalone schematic wire loses its net name", () => {
+it("export preserves a named standalone schematic wire", () => {
   const p = pcb();
   p.components = [];
   p.traces = [];
@@ -62,11 +63,11 @@ it("AUDIT: exporting a named standalone schematic wire loses its net name", () =
   const files = buildSchematicFiles(project(p), p);
   const sch = files.find(f => f.name.endsWith(".kicad_sch"))!.text;
   expect(sch).toContain("(wire ");
-  expect(sch).not.toContain("SIGNAL");
-  expect(files.find(f => f.name === "unfinished-work.txt")!.text).toContain("No unresolved electrical items detected");
+  expect(sch).toContain('(label "SIGNAL"');
+  expect(files.find(f => f.name === "unfinished-work.txt")!.text).toContain("no component terminal attached");
 });
 
-it("AUDIT: independent layer-collapse conflicts are flattened into one merge set", () => {
+it("independent layer-collapse conflicts retain separate survivors", () => {
   const p = pcb();
   p.components = [];
   p.nets = ["a", "b", "c", "d"].map(id => ({ id, name: id, color: "#ffffff" }));
@@ -77,33 +78,55 @@ it("AUDIT: independent layer-collapse conflicts are flattened into one merge set
   const plan = layerResizePlan(p, 1, "front")!;
   expect(new Set(plan.conflicts)).toEqual(new Set(["a", "b", "c", "d"]));
   const doc = project(p);
-  createVisualActions(() => doc, change => change(doc)).resizeLayers(1, "front", "a");
-  expect(doc.visualEditor!.pcbs[0].nets!.map(n => n.id)).toEqual(["a"]);
+  createVisualActions(() => doc, change => change(doc)).resizeLayers(1, "front", plan.conflictGroups.map(group => group[0]));
+  expect(doc.visualEditor!.pcbs[0].nets).toHaveLength(2);
 });
 
-it("AUDIT: moving a mid-wire schematic pin leaves an invisible logical connection", () => {
+it("moving a mid-wire pin creates an explicit connecting branch", () => {
   const p = pcb();
   p.traces = [];
   p.schematic = { units: [{ id: "unit", componentId: "r1", unit: 1, x: 0, y: 0, rotation: 0 }], labels: [],
     wires: [{ id: "wire", netId: "signal", points: [{ x: -10, y: 0 }, { x: 10, y: 0 }], connections: [{ componentId: "r1", terminal: "1", unit: 1 }] }] };
-  p.schematic.units[0].y = 30;
+  const previous = structuredClone(p); p.schematic.units[0].y = 30;
   const wire = p.schematic.wires[0];
-  wire.points = resolveWireGeometry(p, wire);
-  expect(wire.points.every(point => point.y === 0)).toBe(true);
+  reconcileSchematicGeometry(previous, p);
+  expect(p.schematic.wires).toHaveLength(2); expect(p.schematic.wires[1].points.at(-1)!.y).toBe(30);
   expect(electricalMembers(p, ["r1:1"])).toContain(wire);
 });
 
-it("AUDIT: footprint curves are drawn as straight control-point segments", () => {
+it("footprint arcs use curved canvas geometry", () => {
   const context = { beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), arc: vi.fn(), bezierCurveTo: vi.fn(), stroke: vi.fn() };
   drawGraphics(context as unknown as CanvasRenderingContext2D, [{ kind: "arc", width: 1, fill: false,
     points: [{ x: -1, y: 0 }, { x: 0, y: 1 }, { x: 1, y: 0 }] }]);
-  expect(context.arc).not.toHaveBeenCalled();
-  expect(context.lineTo).toHaveBeenCalledTimes(2);
+  expect(context.arc).toHaveBeenCalledOnce();
+  expect(context.lineTo).not.toHaveBeenCalled();
 });
 
-it("AUDIT: circular footprint outline bounds omit its left/top/bottom extents", () => {
+it("circular footprint bounds include all extents and stroke", () => {
   const fp = fixtureComponent().definition.footprint;
   fp.pads = [];
   fp.graphics = [{ kind: "circle", width: 1, fill: false, points: [{ x: 0, y: 0 }, { x: 5, y: 0 }] }];
-  expect(footprintBounds(fp)).toEqual({ minX: 0, minY: 0, maxX: 5, maxY: 0 });
+  expect(footprintBounds(fp)).toEqual({ minX: -5.5, minY: -5.5, maxX: 5.5, maxY: 5.5 });
+});
+
+it("layer collapse preserves the document until NC clearing is approved and refuses locked moves", () => {
+  const p = pcb();
+  p.traces = [];
+  const back = fixtureComponent("r2", "R2");
+  back.layerId = "back";
+  back.terminals[0] = { number: "1", nc: true };
+  p.components!.push(back);
+  const before = structuredClone(p);
+  const plan = layerResizePlan(p, 1)!;
+  expect(plan.newNc).toContain("r2:1");
+  const doc = project(p);
+  const actions = createVisualActions(() => doc, change => change(doc));
+  actions.resizeLayers(1);
+  expect(p).toEqual(before);
+  actions.resizeLayers(1, undefined, plan.conflictGroups.map(group => group[0]), true);
+  expect(p.layers).toEqual(["front"]);
+  expect(p.components![1].terminals[0].nc).toBe(false);
+  const locked = structuredClone(before);
+  locked.components![1].locked = true;
+  expect(layerResizePlan(locked, 1)).toBeNull();
 });

@@ -51,6 +51,7 @@ Your work is saved inside the open project file. Ordinary `.pcbrew` saves retain
 - **Autosave** writes automatically after you stop editing. It is enabled by default with a short delay; configure the delay or disable it under **Edit → Configuration**, on the **Autosave** tab (anything between 500 ms and 60 seconds). With autosave disabled, use **Ctrl/Cmd+S** while editing; closing the application and project-switching flows still save when required.
 - Import, Delete and Open recent save unsaved work first. New, Open and Close project ask before discarding unsaved changes.
 - Closing the application window waits for pending electrical edits and saves unsaved work, even with autosave disabled. If saving fails, the window stays open so you can resolve the problem or use Save as.
+- With autosave enabled, continuous editing triggers a save within one minute instead of postponing saving indefinitely.
 
 ## The save badge
 

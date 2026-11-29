@@ -8,6 +8,7 @@ import {
   orthogonal,
   resolveAnchorPoint,
   resolveWireGeometry,
+  reconcileSchematicGeometry,
 } from "./schematicGeometry";
 
 /** Prepares one instance edit; the caller owns confirmations and one atomic commit. */
@@ -191,6 +192,7 @@ export function prepareComponentReplacement(
       const point = resolveAnchorPoint(next, label.anchor);
       if (point) Object.assign(label, point);
     }
+  reconcileSchematicGeometry(previous, next);
   const oldNc = new Set(ncContacts(previous));
   const wiredNc = component.terminals
     .filter(

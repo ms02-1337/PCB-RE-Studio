@@ -66,7 +66,7 @@ From then on: measurements read in mm, copper dimensions are in mm, and componen
 
 ![Entering the real length during calibration](images/calibrate-dialog.png)
 
-To recalibrate, run Calibrate again with a new span — the new scale replaces the old.
+To recalibrate, run Calibrate again with a new span — the new scale replaces the old. Existing footprints keep their size and position on the photographs, including their pad contacts and attached traces; their instance scale is adjusted to compensate. Newly placed footprints use the new calibration.
 
 ## Straightening a photo (Rotate)
 

@@ -15,7 +15,6 @@ import {
   componentContains,
   componentProximities,
   componentWorldBounds,
-  replacementBoards,
   padPoint,
   terminalNumbers,
 } from "./domain";
@@ -23,6 +22,7 @@ import { mergeNets, ncContacts } from "../visual/copper";
 import { layerLabel, visualId, type OverlayVisibility, type VisualPcb } from "../visual/model";
 import { NetSelector } from "../visual/NetSelector";
 import { ComponentManager } from "./ComponentManager";
+import { prepareComponentReplacement } from "./componentReplacement";
 import { ActionIcon } from "../ActionIcon";
 
 /** Symbol pin name mapped to a pad ("GND", "VCC", …): the pin's function. */
@@ -1283,11 +1283,30 @@ export function createComponentEditor(
             onApply={
               replacement().length
                 ? (d) => {
-                    const result = replacementBoards(
-                      store.visual.editor()?.pcbs ?? [],
-                      replacement(),
-                      d,
-                    );
+                    if (store.electrical.enabled) {
+                      const ids = new Set(replacement());
+                      const edits = (store.visual.editor()?.pcbs ?? []).flatMap(p =>
+                        (p.components ?? []).filter(c => ids.has(c.id)).map(c => ({
+                          pcbId: p.id,
+                          edit: { kind: "replace" as const, componentId: c.id, definition: d },
+                        })),
+                      );
+                      if (edits.length && store.electrical.enqueue(edits[0].pcbId, { kind: "batch", edits }, "Replace component definitions")) setManager(false);
+                      return;
+                    }
+                    const result = { boards: [] as VisualPcb[], detached: [] as string[], nc: [] as string[] };
+                    try {
+                      for (const board of store.visual.editor()?.pcbs ?? []) {
+                        let next = board;
+                        for (const id of replacement().filter(id => board.components?.some(c => c.id === id))) {
+                          const plan = prepareComponentReplacement(next, id, d);
+                          next = plan.next;
+                          result.detached.push(...plan.detached);
+                          result.nc.push(...plan.newNcContacts);
+                        }
+                        if (next !== board) result.boards.push(next);
+                      }
+                    } catch (error) { setError(error instanceof Error ? error.message : "Replacement failed."); return; }
                     if (
                       result.detached.length &&
                       !confirm(
@@ -1295,6 +1314,9 @@ export function createComponentEditor(
                       )
                     )
                       return;
+                    if (result.nc.length && !confirm(`Clear NC on ${result.nc.length} contacted terminals and connect?`)) return;
+                    for (const board of result.boards) for (const c of board.components ?? []) for (const t of c.terminals)
+                      if (result.nc.includes(`${c.id}:${t.number}`)) t.nc = false;
                     applyBatch(result.boards);
                     setManager(false);
                   }

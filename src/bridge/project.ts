@@ -4,6 +4,7 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { AssetInfo, ProjectDoc } from "../workbench/placement/projectDoc";
+import { projectSnapshot } from "./projectSnapshot";
 
 export interface LoadedProject {
   doc: ProjectDoc;
@@ -76,11 +77,11 @@ export function projectImportCopy(sourcePath: string, destPath: string): Promise
 }
 
 export function projectSave(doc: ProjectDoc): Promise<SaveResult> {
-  return call("project_save", { doc }, "The project could not be saved.");
+  return call("project_save", { doc: projectSnapshot(doc) }, "The project could not be saved.");
 }
 
 export function projectSaveAs(doc: ProjectDoc, path: string): Promise<SaveResult> {
-  return call("project_save_as", { doc, path }, "The project could not be saved.");
+  return call("project_save_as", { doc: projectSnapshot(doc), path }, "The project could not be saved.");
 }
 
 export function projectClose(): Promise<null> {
@@ -89,7 +90,7 @@ export function projectClose(): Promise<null> {
 
 /** Saves a standalone copy of the project; the open project stays open. */
 export function projectExportCopy(doc: ProjectDoc, path: string): Promise<SaveResult> {
-  return call("project_export_copy", { doc, path }, "The project copy could not be saved.");
+  return call("project_export_copy", { doc: projectSnapshot(doc), path }, "The project copy could not be saved.");
 }
 
 /** Writes a standalone HTML document, inlining referenced image blobs. */

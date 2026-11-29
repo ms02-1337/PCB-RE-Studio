@@ -1,5 +1,6 @@
 import { padWorldGeometry } from "../electrical/padWorldGeometry";
 import { padPoint } from "../electrical/domain";
+import { cloneDocument } from "../documentMemory";
 import type { Point } from "../placement/projectDoc";
 import {
   visualId,
@@ -16,7 +17,9 @@ export function layerResizePlan(
   count: number,
   destination?: string,
 ) {
-  const next = JSON.parse(JSON.stringify(pcb)) as VisualPcb;
+  if ([...(pcb.components ?? []), ...(pcb.traces ?? []), ...(pcb.zones ?? [])].some(e =>
+    e.locked && (count === 1 ? e.layerId !== pcb.layers[0] : pcb.layers.slice(Math.max(1, count - 1), -1).includes(e.layerId)))) return null;
+  const next = cloneDocument(pcb);
   resizeLayers(next, count);
   const moved = [...(next.traces ?? []), ...(next.zones ?? [])].filter(
     (e) => !next.layers.includes(e.layerId),
@@ -32,18 +35,33 @@ export function layerResizePlan(
   // layer-gated).
   for (const c of next.components ?? [])
     if (!next.layers.includes(c.layerId)) c.layerId = next.layers[0];
-  const ids = new Set<string>();
-  for (const e of moved) {
-    const group = connected(next, [e.id]);
+  const priorNc = new Set(ncContacts(pcb));
+  const newNc = ncContacts(next).filter(id => !priorNc.has(id));
+  for (const c of next.components ?? []) for (const t of c.terminals)
+    if (newNc.includes(`${c.id}:${t.number}`)) t.nc = false;
+  const conflictGroups: string[][] = [];
+  const seeds = [...moved.filter(e => "width" in e).map(e => e.id),
+    ...(next.components ?? []).filter(c => pcb.components?.find(old => old.id === c.id)?.layerId !== c.layerId)
+      .flatMap(c => c.terminals.map(t => `${c.id}:${t.number}`))];
+  const resolve = createCopperConnectivity(next);
+  for (const seed of seeds) {
+    const group = resolve([seed]);
     const nets = [
       ...new Set(
         group.map((c) => c.netId).filter((id): id is string => Boolean(id)),
       ),
     ];
-    if (nets.length > 1) for (const id of nets) ids.add(id);
+    if (nets.length > 1) {
+      const joined = new Set(nets);
+      for (let i = conflictGroups.length - 1; i >= 0; i--)
+        if (conflictGroups[i].some(id => joined.has(id))) {
+          conflictGroups.splice(i, 1)[0].forEach(id => joined.add(id));
+        }
+      conflictGroups.push([...joined]);
+    }
     else if (nets.length === 1) for (const c of group) c.netId = nets[0];
   }
-  return { next, conflicts: [...ids] };
+  return { next, conflicts: conflictGroups.flat(), conflictGroups, newNc };
 }
 export function project(p: Point, a: Point, b: Point): Point {
   const dx = b.x - a.x,

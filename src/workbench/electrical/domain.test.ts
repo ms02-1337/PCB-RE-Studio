@@ -412,7 +412,7 @@ it("computes footprint bounds from graphics and pad extents, ignoring all text a
   expect(b.minX).toBeCloseTo(-2.236);
   expect(b.maxX).toBeCloseTo(12.236);
   expect(b.minY).toBeCloseTo(-2.236);
-  expect(b.maxY).toBeCloseTo(3);
+  expect(b.maxY).toBeCloseTo(3.075);
   expect(
     footprintBounds({ ...d.footprint, graphics: [], pads: [] }),
   ).toBeUndefined();

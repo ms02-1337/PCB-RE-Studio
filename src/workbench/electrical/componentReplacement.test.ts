@@ -121,7 +121,7 @@ it("keeps moved mid-wire pin connections as visible anchored branches", () => {
   d.symbol!.units[0].pins[0].y = 10;
   const next = prepareComponentReplacement(p, "r1", d).next;
   expect(next.schematic!.wires).toHaveLength(2);
-  expect(next.schematic!.wires[0].connections).toEqual([]);
+  expect(next.schematic!.wires[0].connections).not.toContainEqual({ componentId: "r1", terminal: "1", unit: 1 });
   expect(next.schematic!.wires[1]).toMatchObject({
     end: { componentId: "r1", terminal: "1", unit: 1 },
     netId: "signal",

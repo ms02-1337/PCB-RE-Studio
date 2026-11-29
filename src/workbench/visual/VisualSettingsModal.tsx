@@ -23,8 +23,9 @@ export function VisualSettingsModal(props: {
   onMount(() => countInput.focus());
   const [pendingCount, setPendingCount] = createSignal<number | null>(null);
   const [destination, setDestination] = createSignal("");
-  const [conflicts, setConflicts] = createSignal<string[]>([]);
-  const [survivor, setSurvivor] = createSignal("");
+  const [conflicts, setConflicts] = createSignal<string[][]>([]);
+  const [survivor, setSurvivor] = createSignal<string[]>([]);
+  let reviewedPcb: VisualPcb | undefined;
   const [copperDefaults, setCopperDefaults] = createSignal(loadCopperDefaults());
   const survivors = () => {
     const layers = props.store.visual.activePcb()?.layers ?? [];
@@ -138,7 +139,7 @@ export function VisualSettingsModal(props: {
               value={props.store.visual.activePcb()?.layers.length ?? 2}
               onChange={(event) => {
                 setConflicts([]);
-                setSurvivor("");
+                setSurvivor([]);
                 setPendingCount(null);
                 const pcb = props.store.visual.activePcb(),
                   count = Number(event.currentTarget.value);
@@ -160,7 +161,7 @@ export function VisualSettingsModal(props: {
                       ];
                 if (
                   count < pcb.layers.length &&
-                  [...(pcb.traces ?? []), ...(pcb.zones ?? [])].some(
+                  [...(pcb.traces ?? []), ...(pcb.zones ?? []), ...(pcb.components ?? [])].some(
                     (e) => !surviving.includes(e.layerId),
                   )
                 ) {
@@ -197,21 +198,22 @@ export function VisualSettingsModal(props: {
                 Reassignment joins these nets. Choose the surviving net or
                 cancel.
               </p>
-              <label>
+              <For each={conflicts()}>{(group, index) => <label>
                 Surviving net
                 <select
-                  value={survivor()}
-                  onChange={(e) => setSurvivor(e.currentTarget.value)}
+                  aria-label={conflicts().length === 1 ? "Surviving net" : `Surviving net for connection group ${index() + 1}`}
+                  value={survivor()[index()]}
+                  onChange={(e) => setSurvivor(values => values.map((value, i) => i === index() ? e.currentTarget.value : value))}
                 >
                   <For
                     each={props.store.visual
                       .activePcb()
-                      ?.nets?.filter((n) => conflicts().includes(n.id))}
+                      ?.nets?.filter((n) => group.includes(n.id))}
                   >
                     {(n) => <option value={n.id}>{n.name}</option>}
                   </For>
                 </select>
-              </label>
+              </label>}</For>
             </Show>
             <button
               onClick={() => {
@@ -222,17 +224,20 @@ export function VisualSettingsModal(props: {
                   pendingCount()!,
                   destination(),
                 );
-                if (!plan) return;
-                if (plan.conflicts.length && !conflicts().length) {
-                  setConflicts(plan.conflicts);
-                  setSurvivor(plan.conflicts[0]);
+                if (!plan) { window.alert("Unlock elements on removed layers before reassigning them."); return; }
+                if (plan.conflicts.length && (!conflicts().length || reviewedPcb !== pcb)) {
+                  reviewedPcb = pcb;
+                  setConflicts(plan.conflictGroups);
+                  setSurvivor(plan.conflictGroups.map(group => group[0]));
                   return;
                 }
                 if (!confirmNonCopperLosses(pcb, pendingCount()!)) return;
+                if (plan.newNc.length && !window.confirm(`Clear NC on ${plan.newNc.length} contacted terminals and connect?`)) return;
                 props.store.visual.resizeLayers(
                   pendingCount()!,
                   destination(),
                   survivor(),
+                  true,
                 );
                 setPendingCount(null);
                 setConflicts([]);

@@ -4,6 +4,7 @@ import type { PlacementStore } from "../placement/store";
 import { mergeNets, netElementsByNet, newNet, type NetElement } from "./copper";
 import type { CopperNet, VisualPcb } from "./model";
 import { NetElementsModal } from "./NetElementsModal";
+import { netEditDraft } from "./netEdits";
 import "./visual.css";
 
 export function NetsPanel(props: {
@@ -25,7 +26,7 @@ export function NetsPanel(props: {
   const edit = (fn: (p: VisualPcb) => void) => {
     const p = pcb();
     if (!p) return;
-    const next = JSON.parse(JSON.stringify(p)) as VisualPcb;
+    const next = netEditDraft(p);
     fn(next);
     props.store.visual.replaceCopper(next.id, next);
   };

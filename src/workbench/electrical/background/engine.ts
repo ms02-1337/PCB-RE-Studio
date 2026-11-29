@@ -200,12 +200,12 @@ function* validate(previous: VisualPcb, edit: BoardEdit): Validation {
     }
   }
   if (!edit.seeds.length && !edit.schematic) return next;
-  const resolve = createElectricalConnectivity(next);
+  const geometricPins = edit.changes.some(change => change.path[0] === "schematic");
+  let resolve = createElectricalConnectivity(next, geometricPins);
   const groups = edit.component
     ? edit.seeds.map((seed) => [seed])
     : [edit.seeds];
-  for (const seeds of groups) {
-    const members = [
+  const collect = (seeds: string[]) => [
       ...new Set([
         ...resolve(seeds),
         ...(next.schematic?.wires.filter((w) =>
@@ -216,6 +216,16 @@ function* validate(previous: VisualPcb, edit: BoardEdit): Validation {
         ) ?? []),
       ]),
     ];
+  for (const seeds of groups) {
+    let members = collect(seeds);
+    for (;;) {
+      const ncMembers = members.filter(m => "nc" in m && m.nc);
+      if (!ncMembers.length || !members.some(m => "points" in m && !("width" in m))) break;
+      yield { title: "Clear NC terminals", description: `Clear NC on ${ncMembers.length} schematic contacts and connect?` };
+      for (const member of ncMembers) if ("nc" in member) member.nc = false;
+      resolve = createElectricalConnectivity(next, geometricPins);
+      members = collect(seeds);
+    }
     let ids = [
       ...new Set(
         [edit.schematic?.netId, ...members.map((m) => m.netId)].filter(
@@ -343,7 +353,7 @@ export function createEngine() {
         const generator = (function* (): BatchValidation {
           const result: Record<string, VisualPcb> = {};
           for (const entry of edits) {
-            const before = boards[entry.pcbId];
+            const before = result[entry.pcbId] ?? boards[entry.pcbId];
             if (!before) throw new Error("A target PCB no longer exists.");
             result[entry.pcbId] = yield* validate(before, entry.edit);
           }

@@ -7,18 +7,23 @@ import {
   project,
 } from "../visual/copper";
 import { pruneSchematicAnchors } from "./domain";
+import { schematicPoint, symbolPins } from "./schematicGeometry";
 interface NetMember {
   netId?: string;
   nc?: boolean;
 }
 /** One edit may query many pins. Build its geometry once, after NC changes. */
-export function createElectricalConnectivity(pcb: VisualPcb) {
+export function createElectricalConnectivity(pcb: VisualPcb, includeGeometricPins = false) {
   const physical = createCopperConnectivity(pcb);
   const terminals = new Map(
     (pcb.components ?? []).flatMap((c) =>
       c.terminals.map((t) => [c.id + ":" + t.number, t] as const),
     ),
   );
+  const schematicPins = (includeGeometricPins ? pcb.schematic?.units ?? [] : []).flatMap(unit => {
+    const c = pcb.components?.find(c => c.id === unit.componentId);
+    return c ? symbolPins(c, unit.unit, unit.bodyStyle ?? 1).filter(p => p.terminal).map(p => ({ ...schematicPoint(unit, p), key: `${c.id}:${p.terminal}` })) : [];
+  });
   return (seeds: string[]): NetMember[] => {
     const keys = new Set(seeds),
       members: NetMember[] = [],
@@ -76,7 +81,7 @@ export function createElectricalConnectivity(pcb: VisualPcb) {
         );
         if (
           !visited.has(w.id) &&
-          (anchors.some((a) => keys.has(anchorKey(a))) || touchesVisited)
+          (anchors.some((a) => keys.has(anchorKey(a))) || touchesVisited || schematicPins.some(pin => keys.has(pin.key) && on(pin, w)))
         ) {
           visited.add(w.id);
           reachedWires.push(w);
@@ -99,6 +104,11 @@ export function createElectricalConnectivity(pcb: VisualPcb) {
             ))
         ) {
           members.push(l);
+          more = true;
+        }
+      for (const pin of schematicPins)
+        if (!keys.has(pin.key) && reachedWires.some(w => w.points.slice(1).some((p, i) => distance(pin, project(pin, w.points[i], p)) < 1e-6))) {
+          keys.add(pin.key);
           more = true;
         }
     }

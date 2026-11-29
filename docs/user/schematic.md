@@ -2,6 +2,8 @@
 
 # Drawing a schematic
 
+Moving, rotating or mirroring a symbol keeps its attached wiring connected. Pins attached to the middle of a wire receive visible branches when they move away. New pin-to-wire contacts participate in the net-conflict and NC confirmation flow. KiCad export preserves assigned nets on standalone wire groups even before a component is attached.
+
 The **Schematic** tab gives each PCB one schematic sheet, where the components you placed in the Visual Editor appear as symbol units you can wire together. Wiring is optional but makes the reverse-engineered connectivity explicit — and unfinished wiring is reported honestly rather than silently guessed (see [Checking your work](checking-your-work.md)).
 
 ## The sheet

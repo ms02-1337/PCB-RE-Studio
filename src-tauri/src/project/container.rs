@@ -66,6 +66,25 @@ pub fn write_container(
     project_json: &str,
     blobs: &BTreeMap<String, BlobSource>,
 ) -> ProjectResult<u64> {
+    write_container_inner(target, project_json, blobs, None)
+}
+
+/// Production writes verify each original while streaming it into the ZIP.
+pub fn write_verified_container(
+    target: &Path,
+    project_json: &str,
+    blobs: &BTreeMap<String, BlobSource>,
+    sizes: &BTreeMap<String, u64>,
+) -> ProjectResult<u64> {
+    write_container_inner(target, project_json, blobs, Some(sizes))
+}
+
+fn write_container_inner(
+    target: &Path,
+    project_json: &str,
+    blobs: &BTreeMap<String, BlobSource>,
+    sizes: Option<&BTreeMap<String, u64>>,
+) -> ProjectResult<u64> {
     if project_json.len() > PROJECT_JSON_CAP {
         return Err(ProjectError::invalid_data(&[format!(
             "project.json exceeds the {PROJECT_JSON_CAP} byte limit"
@@ -76,7 +95,7 @@ pub fn write_container(
     // Build, stat, and fsync the temp file, then rename it over the target -
     // all inside one Result chain. No early `?` sits between temp creation
     // and the cleanup below, so every failure path removes the temp file.
-    let outcome = write_container_file(&temp, project_json, blobs)
+    let outcome = write_container_file(&temp, project_json, blobs, sizes)
         .and_then(|file| {
             let bytes = file
                 .metadata()
@@ -109,6 +128,7 @@ fn write_container_file(
     temp: &Path,
     project_json: &str,
     blobs: &BTreeMap<String, BlobSource>,
+    sizes: Option<&BTreeMap<String, u64>>,
 ) -> ProjectResult<File> {
     let file = File::create(temp).map_err(|error| {
         ProjectError::save_failed(format!("could not create {}: {error}", temp.display()))
@@ -124,6 +144,22 @@ fn write_container_file(
     let blob_options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
     for (hash, source) in blobs {
         let name = format!("{BLOB_DIR}/{hash}");
+        if let Some(sizes) = sizes {
+            writer
+                .start_file(name.as_str(), blob_options.large_file(true))
+                .map_err(zip_write_error)?;
+            with_blob_reader(hash, source, |reader| {
+                copy_verified(
+                    reader,
+                    &mut writer,
+                    hash,
+                    *sizes
+                        .get(hash)
+                        .ok_or_else(|| ProjectError::missing_blob(hash))?,
+                )
+            })?;
+            continue;
+        }
         match source {
             BlobSource::Database(_) => {
                 writer
@@ -157,6 +193,37 @@ fn write_container_file(
     }
     let file = writer.finish().map_err(zip_write_error)?;
     Ok(file)
+}
+
+fn copy_verified(
+    reader: &mut dyn Read,
+    writer: &mut dyn Write,
+    hash: &str,
+    size: u64,
+) -> ProjectResult<()> {
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 64 * 1024];
+    let mut total = 0u64;
+    loop {
+        let n = reader.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > size {
+            return Err(ProjectError::save_failed(format!(
+                "Asset size mismatch: {hash}"
+            )));
+        }
+        digest.update(&buffer[..n]);
+        writer.write_all(&buffer[..n])?;
+    }
+    if total != size || format!("{:x}", digest.finalize()) != hash {
+        return Err(ProjectError::save_failed(format!(
+            "Asset integrity check failed: {hash}"
+        )));
+    }
+    Ok(())
 }
 
 fn zip_write_error(error: zip::result::ZipError) -> ProjectError {
@@ -239,6 +306,16 @@ pub fn read_container(path: &Path) -> ProjectResult<(ProjectDoc, Vec<String>)> {
         return Err(ProjectError::unsupported_schema_version(doc.schema_version));
     }
     validate(&doc)?;
+    for hash in crate::project::schema::referenced_hashes(&doc) {
+        let entry = archive
+            .by_name(&format!("{BLOB_DIR}/{hash}"))
+            .map_err(|_| ProjectError::missing_blob(&hash))?;
+        if Some(entry.size()) != doc.assets.get(&hash).map(|asset| asset.size) {
+            return Err(ProjectError::corrupt_container(format!(
+                "Asset size mismatch: {hash}"
+            )));
+        }
+    }
 
     let mut blob_hashes = Vec::new();
     for name in archive.file_names() {
@@ -298,7 +375,12 @@ pub fn copy_container(source: &Path, target: &Path) -> ProjectResult<()> {
             .open(&temp)
             .and_then(|file| file.sync_all())
             .map_err(ProjectError::from)?;
-        read_container(&temp)?;
+        let (doc, _) = read_container(&temp)?;
+        for hash in crate::project::schema::referenced_hashes(&doc) {
+            with_blob_reader(&hash, &BlobSource::ZipEntry(temp.clone()), |reader| {
+                copy_verified(reader, &mut io::sink(), &hash, doc.assets[&hash].size)
+            })?;
+        }
         // A hard link is an atomic no-clobber install on the same filesystem;
         // unlike rename it cannot replace a destination that appeared after
         // the initial existence check.
@@ -485,6 +567,7 @@ mod tests {
             hash.clone(),
             BlobSource::StagedFile(staged(&dir, &hash, b"shared")),
         );
+        doc.assets.get_mut(&hash).unwrap().size = 6;
         write_container(&target, &serde_json::to_string(&doc).unwrap(), &blobs).unwrap();
         let file = File::open(&target).unwrap();
         let archive = zip::ZipArchive::new(file).unwrap();
@@ -522,7 +605,8 @@ mod tests {
     fn rename_replaces_existing_file_without_tmp_leftovers() {
         let dir = temp_dir("atomic");
         let hash = "11".repeat(32);
-        let doc = doc_with_asset(&hash);
+        let mut doc = doc_with_asset(&hash);
+        doc.assets.get_mut(&hash).unwrap().size = 5;
         let target = dir.join("project.pcbre");
         let mut blobs = BTreeMap::new();
         blobs.insert(
@@ -535,6 +619,7 @@ mod tests {
             hash.clone(),
             BlobSource::StagedFile(staged(&dir, &hash, b"second-version")),
         );
+        doc.assets.get_mut(&hash).unwrap().size = 14;
         write_container(&target, &serde_json::to_string(&doc).unwrap(), &blobs).unwrap();
         assert!(fs::metadata(&target).unwrap().len() != first_size);
         let leftovers: Vec<_> = fs::read_dir(&dir)
@@ -604,7 +689,8 @@ mod tests {
     fn blobs_stream_copy_from_an_existing_container() {
         let dir = temp_dir("zip-source");
         let hash = "44".repeat(32);
-        let doc = doc_with_asset(&hash);
+        let mut doc = doc_with_asset(&hash);
+        doc.assets.get_mut(&hash).unwrap().size = 12;
         let first = dir.join("first.pcbre");
         let mut blobs = BTreeMap::new();
         blobs.insert(

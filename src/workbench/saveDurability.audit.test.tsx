@@ -1,4 +1,4 @@
-// Diagnostic tests: some assertions intentionally expose unsafe current behavior.
+// Regression coverage for close protection, save revisions and bounded autosave.
 import { render, screen, fireEvent, cleanup } from "@solidjs/testing-library";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
@@ -94,13 +94,13 @@ it("keeps newer edits visibly unsaved when an older revision completes", async (
   expect(m.save.mock.calls[1][0].name).toBe("Revision B");
 });
 
-it("continuous edits can postpone the first autosave for a full minute", async () => {
+it("continuous edits save within one minute", async () => {
   const store = createPlacementStore(); await store.openProject(saved.path);
   for (let second = 0; second < 60; second++) {
     store.updateProjectMeta({ name: `Edit ${second}` });
     await vi.advanceTimersByTimeAsync(1000);
   }
-  expect(m.save).not.toHaveBeenCalled(); expect(store.saveState()).toBe("dirty");
+  expect(m.save).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(AUTOSAVE_DELAY_MS);
   expect(m.save).toHaveBeenCalledTimes(1);
 });

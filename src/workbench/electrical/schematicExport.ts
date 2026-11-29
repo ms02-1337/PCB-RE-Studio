@@ -411,6 +411,17 @@ export function buildSchematicFiles(
         `(label ${q(net.name)} (at ${n(l.x)} ${n(l.y)} 0) ${effects()} (uuid ${stableUuid(`${pcb.id}/${l.id}`)}))`,
       );
   }
+  // A netted wire need not reach any component yet. Preserve its explicit
+  // identity even when the only other member is a disconnected wire group.
+  for (const wire of displayedWires) {
+    if (!wire.netId || !wire.points.length) continue;
+    const net = pcb.nets?.find(net => net.id === wire.netId);
+    if (!net) throw new Error(`Wire ${wire.id}: missing net.`);
+    const p = wire.points[0];
+    labels.push(`(label ${q(net.name)} (at ${n(p.x)} ${n(p.y)} 0) ${effects()} (uuid ${stableUuid(`${pcb.id}/${wire.id}/net-label`)}))`);
+    if (!terminalPoints.some(pin => onWire(pin.point, wire)))
+      warnings.push(`Wire ${wire.id}: logical net ${net.name} preserved with a label; no component terminal attached.`);
+  }
   const junctions = new Map<string, Point>();
   for (const w of displayedWires)
     for (const p of [w.points[0], w.points.at(-1)!]) {

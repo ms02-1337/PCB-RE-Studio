@@ -232,7 +232,7 @@ fn killing_after_save_returns_preserves_complete_new_revision_and_blob_hash() {
 }
 
 #[test]
-fn loader_accepts_metadata_referencing_a_missing_blob() {
+fn loader_rejects_metadata_referencing_a_missing_blob() {
     let f = Fixture::new();
     let mut doc = new_doc("Incomplete", NOW);
     let hash = "a".repeat(64);
@@ -252,13 +252,11 @@ fn loader_accepts_metadata_referencing_a_missing_blob() {
         &BTreeMap::new(),
     )
     .unwrap();
-    let (loaded, blobs) = read_container(&target).unwrap();
-    assert_eq!(loaded.boards[0].asset_hash, hash);
-    assert!(blobs.is_empty());
+    assert_eq!(read_container(&target).unwrap_err().code, "missing_blob");
 }
 
 #[test]
-fn save_can_commit_wrong_bytes_under_a_valid_asset_hash() {
+fn save_rejects_wrong_bytes_under_a_valid_asset_hash() {
     let f = Fixture::new();
     let staging = f.0.join("staging");
     fs::create_dir_all(&staging).unwrap();
@@ -275,14 +273,49 @@ fn save_can_commit_wrong_bytes_under_a_valid_asset_hash() {
     );
     doc.boards.push(Board::plain("b", "Photo", &hash, 10, 10));
     let target = f.0.join("unverified.pcbre");
-    save_doc(&mut doc, &target, None, &staging, NOW).unwrap();
-    assert!(read_container(&target).is_ok());
-    let mut zip = zip::ZipArchive::new(File::open(&target).unwrap()).unwrap();
-    let mut actual = Vec::new();
-    zip.by_name(&format!("blobs/{hash}"))
-        .unwrap()
-        .read_to_end(&mut actual)
-        .unwrap();
-    assert_eq!(actual, b"evil");
-    assert_ne!(format!("{:x}", Sha256::digest(&actual)), hash);
+    old_revision(&target);
+    let before = fs::read(&target).unwrap();
+    assert_eq!(
+        save_doc(&mut doc, &target, None, &staging, NOW)
+            .unwrap_err()
+            .code,
+        "save_failed"
+    );
+    assert_eq!(fs::read(&target).unwrap(), before);
+}
+
+#[test]
+fn corrupt_archive_blob_cannot_be_saved_or_imported_as_a_valid_copy() {
+    let f = Fixture::new();
+    let hash = format!("{:x}", Sha256::digest(b"good"));
+    let mut doc = new_doc("Corrupt source", NOW);
+    doc.assets.insert(
+        hash.clone(),
+        AssetInfo {
+            hash: hash.clone(),
+            size: 4,
+            name: "photo.png".into(),
+        },
+    );
+    doc.boards.push(Board::plain("b", "Photo", &hash, 10, 10));
+    let bytes = f.0.join("wrong-bytes");
+    fs::write(&bytes, b"evil").unwrap();
+    let source = f.0.join("corrupt.pcbre");
+    let blobs = BTreeMap::from([(
+        hash,
+        pcb_re_studio_lib::project::container::BlobSource::StagedFile(bytes),
+    )]);
+    write_container(&source, &serde_json::to_string(&doc).unwrap(), &blobs).unwrap();
+    let destination = f.0.join("copy.pcbre");
+    assert!(save_doc(
+        &mut doc,
+        &destination,
+        Some(&source),
+        &f.0.join("empty-staging"),
+        NOW
+    )
+    .is_err());
+    assert!(!destination.exists());
+    assert!(pcb_re_studio_lib::project::container::copy_container(&source, &destination).is_err());
+    assert!(!destination.exists());
 }

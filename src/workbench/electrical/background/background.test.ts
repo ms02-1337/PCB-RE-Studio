@@ -229,6 +229,48 @@ describe("electrical worker protocol", () => {
 });
 
 describe("ordered electrical queue", () => {
+  it("rechecks physical copper after a schematic edit clears an NC terminal", () => {
+    const p = board();
+    const c = createInstance(p, definition, { x: 0, y: 0 }, "front");
+    c.terminals[0].nc = true;
+    p.components = [c];
+    p.schematic = { units: [{ id: "u", componentId: c.id, unit: 1, x: 100, y: 0, rotation: 0 }], labels: [], wires: [{ id: "w", netId: "gnd", points: [{ x: -20, y: -5 }, { x: 20, y: -5 }] }] };
+    const next = structuredClone(p);
+    next.schematic!.units[0].x = 0;
+    const engine = engineFor(p);
+    const request: Request = { ...stamp, kind: "edit", approvals: [], edit: { kind: "geometry", changes: diff(p, next), seeds: [`${c.id}:1`], component: true, adopt: false, auto: false } };
+    expect(engine(request)).toMatchObject({ kind: "confirm", confirmation: { title: "Clear NC terminals" } });
+    expect(engine({ ...request, approvals: [{}] })).toMatchObject({ kind: "confirm", confirmation: { title: "Join connected nets" } });
+    expect(p.components[0].terminals[0].nc).toBe(true);
+  });
+  it("requires net approval when a moved schematic pin lands on another net's wire", () => {
+    const p = board();
+    p.vias = [];
+    const c = createInstance(p, definition, { x: 100, y: 0 }, "front");
+    c.terminals[0].netId = "gnd";
+    p.components = [c];
+    p.schematic = { units: [{ id: "u", componentId: c.id, unit: 1, x: 100, y: 0, rotation: 0 }], labels: [], wires: [{ id: "w", netId: "sig", points: [{ x: -20, y: -5 }, { x: 20, y: -5 }] }] };
+    const next = structuredClone(p);
+    next.schematic!.units[0].x = 0;
+    const engine = engineFor(p);
+    const response = engine({ ...stamp, kind: "edit", approvals: [], edit: { kind: "geometry", changes: diff(p, next), seeds: [`${c.id}:1`], component: true, adopt: false, auto: false } });
+    expect(response.kind).toBe("confirm");
+    expect(p.components[0].terminals[0].netId).toBe("gnd");
+  });
+  it("applies every replacement in a same-PCB batch without overwriting earlier replacements", () => {
+    const p = board();
+    p.vias = [];
+    p.components = [createInstance(p, definition, { x: 20, y: 0 }, "front")];
+    p.components.push(createInstance(p, definition, { x: 40, y: 0 }, "front"));
+    const engine = engineFor(p);
+    const changed = { ...definition, name: "Replacement", value: "100k" };
+    const response = engine({ ...stamp, kind: "edit", approvals: [], edit: { kind: "batch", edits: p.components.map(c => ({ pcbId: "p", edit: { kind: "replace", componentId: c.id, definition: changed } })) } });
+    expect(response.kind).toBe("patch");
+    if (response.kind !== "patch") throw new Error(JSON.stringify(response));
+    const next = apply(electricalPcb(p), response.boards?.p ?? response.changes);
+    expect(next.components!.map(c => c.definition.name)).toEqual(["Replacement", "Replacement"]);
+    expect(p.components.map(c => c.definition.name)).toEqual(["R", "R"]);
+  });
   it("previews ten placements immediately, allocates unique references and commits in order", async () => {
     const h = harness();
     for (let i = 0; i < 10; i++) {

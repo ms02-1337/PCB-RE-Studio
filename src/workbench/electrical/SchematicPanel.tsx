@@ -1,4 +1,5 @@
-import { symbolPins, schematicPoint, orthogonal, resolveWireGeometry } from "./schematicGeometry";
+import { cloneDocument } from "../documentMemory";
+import { symbolPins, schematicPoint, orthogonal, resolveWireGeometry, reconcileSchematicGeometry } from "./schematicGeometry";
 export { symbolPins, schematicPoint, orthogonal, resolveWireGeometry } from "./schematicGeometry";
 import { collectPcbIssues } from "../issues";
 import { SchematicComponentList } from "./SchematicComponentList";
@@ -237,10 +238,13 @@ export function SchematicPanel(props: {
   const edit = (change: (p: VisualPcb) => void) => {
     const p = pcb();
     if (!p) return;
-    const next = structuredClone(p);
+    const next = cloneDocument(p);
     change(next);
-    for (const w of next.schematic?.wires ?? [])
-      w.points = resolveWireGeometry(next, w);
+    reconcileSchematicGeometry(p, next);
+    if (props.store.electrical.enabled) {
+      props.store.electrical.edit(p, next, (next.components ?? []).flatMap(c => c.terminals.map(t => `${c.id}:${t.number}`)), true, false, false);
+      return;
+    }
     props.store.visual.replacePcb(next);
   };
   const cancel = () => {
@@ -513,7 +517,7 @@ export function SchematicPanel(props: {
       : [...draft()];
     const points = path.filter((p, i) => !i || distance(p, path[i - 1]) > 1e-8);
     if (points.length < 2) return;
-    const next = structuredClone(previous);
+    const next = cloneDocument(previous);
     next.schematic ??= emptySchematic();
     const wire: SchematicWire = {
       id: visualId(),
@@ -546,7 +550,7 @@ export function SchematicPanel(props: {
       }
       const previous = pcb();
       if (!previous) return;
-      const next = structuredClone(previous);
+      const next = cloneDocument(previous);
       next.schematic ??= emptySchematic();
       next.schematic.labels.push({
         id: visualId(),
@@ -599,7 +603,7 @@ export function SchematicPanel(props: {
     if (tool() === "junction") {
       const previous = pcb();
       if (!previous) return;
-      const next = structuredClone(previous);
+      const next = cloneDocument(previous);
       next.schematic ??= emptySchematic();
       const hits: SchematicWire[] = [];
       for (const w of [...next.schematic.wires])
@@ -722,7 +726,7 @@ export function SchematicPanel(props: {
         draft = wireDraft();
       wireDrag = null;
       if (pcb() === d.previous && draft) {
-        const next = structuredClone(d.previous),
+        const next = cloneDocument(d.previous),
           w = next.schematic?.wires.find((w) => w.id === d.id);
         if (w) {
           w.points = draft.points.flatMap((p, i) =>
@@ -796,7 +800,7 @@ export function SchematicPanel(props: {
       b = seg >= 0 ? resolved[seg + 1] : undefined;
     if (!spot || !a || !b || distance(a, b) < 1e-6) return;
     if (distance(spot, a) < 1e-6 || distance(spot, b) < 1e-6) return;
-    const next = structuredClone(previous);
+    const next = cloneDocument(previous);
     next.schematic ??= emptySchematic();
     const target = next.schematic.wires.find((x) => x.id === w.id);
     if (!target) return;
@@ -821,7 +825,7 @@ export function SchematicPanel(props: {
     if (!previous || !w) return;
     const resolved = resolveWireGeometry(previous, w);
     if (index < 0 || index + 3 > resolved.length) return;
-    const next = structuredClone(previous);
+    const next = cloneDocument(previous);
     next.schematic ??= emptySchematic();
     const target = next.schematic.wires.find((x) => x.id === w.id);
     if (!target) return;

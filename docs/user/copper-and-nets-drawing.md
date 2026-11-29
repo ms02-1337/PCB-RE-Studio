@@ -10,6 +10,8 @@ Copper tools require **calibration** — copper dimensions are real-world, so th
 
 ## Choosing the layer
 
+When reducing the number of copper layers in Visual editor settings, elements on removed layers need reassignment. Unlock affected components and copper first. The review checks contacts introduced by moved pads and traces, asks before clearing contacted NC terminals, and gives each independent net-conflict group its own surviving-net choice. Cancelling preserves the original PCB; accepting the review is one undo step.
+
 The **Layer** selector at the left end of the toolbar chooses which copper layer you are looking at and drawing on. It filters copper and components to that layer. Photographs follow their eye and opacity controls regardless of layer assignment, so you can compare Front and Back photos together. Through-vias are visible on every layer.
 
 Several photos may share a layer. Selecting a photograph on the canvas or its card activates its assigned drawing layer in the toolbar, even if it was already selected. Unassigned photographs leave the drawing layer unchanged. Eye, lock and other card controls do not select the photograph; hiding/showing photos therefore does not switch the drawing layer. Changing a card's Layer assignment still switches to that assigned layer.

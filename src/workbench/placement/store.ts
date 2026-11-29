@@ -3,6 +3,7 @@ import { createElectricalService, type WorkerPort } from "../electrical/backgrou
 import { diff } from "../electrical/background/patch";
 import { electricalPcb } from "../electrical/background/protocol";
 import { jsonEqual } from "../jsonEqual";
+import { cloneDocument, shareDocument, retainedBytes } from "../documentMemory";
 import { initialVisualEditor } from "../visual/model";
 // Placement store: document slice, UI slice, and the autosave scheduler
 // (2s debounce, promise-chain queue so saves never overlap, trailing save,
@@ -36,6 +37,7 @@ import { addRecent, removeRecent } from "../projects/recent";
 export const AUTOSAVE_DELAY_MS = 2000;
 export const MIN_AUTOSAVE_DELAY_MS = 500;
 export const MAX_AUTOSAVE_DELAY_MS = 60000;
+export const AUTOSAVE_MAX_WAIT_MS = 60000;
 
 export type Tool = "select" | "rect" | "ellipse" | "square" | "circle" | "polygon" | "pan" | "crop";
 export type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
@@ -211,6 +213,7 @@ export function createPlacementStore(
   let saving = false;
   let pendingSave = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let autosaveDeadline: number | undefined;
   let mutationCount = 0;
   const autosaveSettings = { enabled: true, delayMs: AUTOSAVE_DELAY_MS };
   // Tail of the save queue: every save (autosave, Ctrl+S, save-as) runs after
@@ -234,9 +237,11 @@ export function createPlacementStore(
 
   const scheduleAutosave = () => {
     clearTimer();
+    autosaveDeadline ??= Date.now() + AUTOSAVE_MAX_WAIT_MS;
     timer = setTimeout(() => {
+      autosaveDeadline = undefined;
       void performAutosave();
-    }, autosaveSettings.delayMs);
+    }, Math.max(0, Math.min(autosaveSettings.delayMs, autosaveDeadline - Date.now())));
   };
 
   /** Runtime autosave configuration: clamp the delay, then reschedule (or
@@ -246,7 +251,7 @@ export function createPlacementStore(
     if (config.delayMs !== undefined) {
       autosaveSettings.delayMs = clamp(config.delayMs, MIN_AUTOSAVE_DELAY_MS, MAX_AUTOSAVE_DELAY_MS);
     }
-    if (!autosaveSettings.enabled) clearTimer();
+    if (!autosaveSettings.enabled) { clearTimer(); autosaveDeadline = undefined; }
     else if (dirty) scheduleAutosave();
   }
 
@@ -271,6 +276,7 @@ export function createPlacementStore(
     await serializeSave(async () => {
       if (!doc()) return;
       saving = true;
+      autosaveDeadline = undefined;
       pendingSave = false;
       // The snapshot below includes every mutation made so far; anything that
       // lands during the await stays dirty and schedules the trailing save.
@@ -632,7 +638,7 @@ export function createPlacementStore(
   function mutate(change: (draft: ProjectDoc) => void): void {
     const current = doc();
     if (!current) return;
-    const next: ProjectDoc = JSON.parse(JSON.stringify(current)) as ProjectDoc;
+    const next = cloneDocument(current);
     change(next);
     commitMutation(current,next);
   }
@@ -688,13 +694,15 @@ export function createPlacementStore(
       });
       next.visualEditor = { ...next.visualEditor, pcbs };
     }
-    if (jsonEqual(next, current)) return;
+    next = shareDocument(current, next);
+    if (next === current) return;
     // Asset GC runs on save. History never resurrects blobs that may have
     // been collected: crossing an asset-reference boundary clears history.
     if (assetReferences(next) !== assetReferences(current)) clearHistory();
     else {
       undoStack.push(current);
       if (undoStack.length > HISTORY_LIMIT) undoStack.shift();
+      while (undoStack.length > 1 && retainedBytes([next, ...undoStack]) > 64 * 1024 * 1024) undoStack.shift();
       redoStack.length = 0;
       refreshHistory();
     }
@@ -765,6 +773,7 @@ export function createPlacementStore(
   }
 
   function resetFor(loaded: LoadedProject): void {
+    autosaveDeadline = undefined;
     answerConfirmation(false); // a prompt about the previous project is moot
     clearHistory();
     componentClipboard = null; // a copied marking never crosses projects
@@ -818,6 +827,7 @@ export function createPlacementStore(
   /** Full reset after the Rust side closed/cleared the project: document,
    * path, selection, tool, pending crop, and the save pipeline go idle. */
   function clearProjectState(): void {
+    autosaveDeadline = undefined;
     answerConfirmation(false); // a prompt about the closed project is moot
     clearHistory();
     componentClipboard = null;

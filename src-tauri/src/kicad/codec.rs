@@ -1,10 +1,63 @@
-//! Container-only definition interning. IPC documents remain fully hydrated.
+//! Persisted content-hash interning and bounded IPC snapshot hydration.
 use super::parser::hash;
 use crate::project::{
     error::{ProjectError, ProjectResult},
     schema::ProjectDoc,
 };
 use serde_json::{Map, Value};
+
+/// IPC interning uses session-local keys; persisted definitions still use SHA-256.
+/// Hydration runs inside the command's blocking job, followed by domain validation.
+pub fn decode_snapshot(mut value: Value) -> ProjectResult<ProjectDoc> {
+    let definitions = value
+        .as_object_mut()
+        .and_then(|v| v.remove("definitionSnapshots"));
+    if let Some(definitions) = definitions {
+        let table = definitions.as_object().ok_or_else(|| {
+            ProjectError::invalid_data(&["Invalid definition snapshot table.".into()])
+        })?;
+        let sizes: std::collections::HashMap<_, _> = table
+            .iter()
+            .map(|(key, value)| (key.clone(), value.to_string().len()))
+            .collect();
+        let mut expanded = value.to_string().len();
+        if let Some(pcbs) = value
+            .pointer_mut("/visualEditor/pcbs")
+            .and_then(Value::as_array_mut)
+        {
+            for pcb in pcbs {
+                if let Some(components) = pcb.get_mut("components").and_then(Value::as_array_mut) {
+                    for component in components {
+                        let object = component.as_object_mut().ok_or_else(|| {
+                            ProjectError::corrupt_container("Invalid component snapshot.")
+                        })?;
+                        if let Some(key) = object.remove("definitionKey") {
+                            let key = key.as_str().ok_or_else(|| {
+                                ProjectError::corrupt_container("Invalid definition key.")
+                            })?;
+                            if object.contains_key("definition") {
+                                return Err(ProjectError::corrupt_container(
+                                    "Ambiguous definition snapshot.",
+                                ));
+                            }
+                            let definition = table.get(key).ok_or_else(|| {
+                                ProjectError::corrupt_container("Missing definition snapshot.")
+                            })?;
+                            expanded += sizes[key];
+                            if expanded > 128 * 1024 * 1024 {
+                                return Err(ProjectError::corrupt_container(
+                                    "Expanded snapshots exceed 128 MiB.",
+                                ));
+                            }
+                            object.insert("definition".into(), definition.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    serde_json::from_value(value).map_err(|e| ProjectError::invalid_data(&[e.to_string()]))
+}
 pub fn encode(doc: &ProjectDoc) -> ProjectResult<String> {
     let mut value =
         serde_json::to_value(doc).map_err(|e| ProjectError::save_failed(e.to_string()))?;
@@ -235,5 +288,25 @@ mod tests {
                 comment: None,
             });
         assert!(crate::project::schema::validate(&doc).is_err());
+    }
+    #[test]
+    fn ipc_snapshots_round_trip_and_reject_missing_or_ambiguous_keys() {
+        let doc = document();
+        let mut value = serde_json::to_value(&doc).unwrap();
+        let components = value["visualEditor"]["pcbs"][0]["components"]
+            .as_array_mut()
+            .unwrap();
+        let definition = components[0]["definition"].clone();
+        for c in components {
+            c.as_object_mut().unwrap().remove("definition");
+            c["definitionKey"] = json!("d0");
+        }
+        value["definitionSnapshots"] = json!({"d0": definition});
+        assert_eq!(decode_snapshot(value.clone()).unwrap(), doc);
+        let mut ambiguous = value.clone();
+        ambiguous["visualEditor"]["pcbs"][0]["components"][0]["definition"] = json!({});
+        assert!(decode_snapshot(ambiguous).is_err());
+        value["definitionSnapshots"] = json!({});
+        assert!(decode_snapshot(value).is_err());
     }
 }

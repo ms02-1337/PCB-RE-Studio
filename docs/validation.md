@@ -1,5 +1,9 @@
 ﻿# Validation record
 
+2026-11-29, remaining logic review repairs, Windows / Node 24.21.0. Repaired component-manager batch replacement, schematic mid-wire and new geometric contacts, NC/copper revalidation, populated-board calibration, independent layer-conflict groups, assigned-wire export, footprint curves/bounds, portable archive integrity, bounded autosave wait, shared edit/history payloads and interned save IPC. See [repair scope, regressions and measurements](reviews/2026-11-28-remaining-repairs.md).
+
+Passed: 1,366 frontend tests across 105 files with one worker; 142 native tests with one test thread (five ignored); frontend check/lint/build; agent/document checker; Rust formatting; all-target Clippy with warnings denied; new-file Prettier and Git whitespace checks. The build retains its main-chunk size warning. Desktop visual QA and actual large-project performance remain unmeasured. Earlier interrupted/concurrent test failures and fixes are recorded in the repair notes; no checks were bypassed.
+
 2026-11-17, user guide (docs/user) — documentation batch, Windows. Added the end-user manual modeled on the PCB-RevEng wiki: a home page plus 13 task-based chapters under docs/user, a 38-entry screenshot shot list with the exact capture setup for every image, and a README link. Content was sourced from docs/design.md, docs/architecture.md, the decision notes, and direct verification of UI labels, tool orders, dialog texts and shortcuts in src/workbench (toolbar arrays, menus, inspector fields, panel actions).
 
 Passed: node scripts/check-agents.mjs; Prettier check over docs/user/**/*.md and README.md; a link/image cross-check confirmed all 38 image references match shot-list entries, all internal links resolve, and no placeholder image file exists yet. Application behavior was not modified, so frontend, native, and desktop checks were not rerun for this batch. Screenshots remain to be captured against docs/user/images/shot-list.md.

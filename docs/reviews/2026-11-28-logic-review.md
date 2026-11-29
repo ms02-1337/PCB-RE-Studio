@@ -1,5 +1,7 @@
 # PCB RE Studio logic and performance review
 
+Repair status: findings 2–10 and the maximum autosave wait have implementations and regression coverage in the [remaining repairs record](2026-11-28-remaining-repairs.md). The findings below describe the original reviewed state; consult that record for current validation and limits. Window-close protection was committed separately as `619a179`.
+
 Reviewed 2026-11-28 against the existing working tree, including its substantial uncommitted changes. This is a review, not a repair: no production implementation was changed and no commit was created. New diagnostic tests deliberately assert the observed defective behavior; passing those tests confirms reproduction, not correctness.
 
 **Verdict: the application is not logically consistent in all supported workflows.** Several ordinary operations bypass reconciliation used elsewhere. The findings below prevent a claim that edits, exports, or unsaved work are always safe. No finite review can establish perfect correctness; the concrete defects here already answer that question negatively.

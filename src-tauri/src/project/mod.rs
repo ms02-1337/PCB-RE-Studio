@@ -13,7 +13,7 @@ pub mod reveal;
 pub mod schema;
 
 use crate::project::assets::staging_root;
-use crate::project::container::{read_container, source_for, write_container, BlobSource};
+use crate::project::container::{read_container, source_for, write_verified_container, BlobSource};
 use crate::project::error::{ProjectError, ProjectResult};
 use crate::project::schema::{referenced_hashes, validate, ProjectDoc};
 use std::collections::{BTreeMap, HashSet};
@@ -135,7 +135,12 @@ fn save_doc_inner(
             replace && target.exists(),
         )?
     } else {
-        write_container(target, &json, &blobs)?
+        let sizes = doc
+            .assets
+            .iter()
+            .map(|(hash, info)| (hash.clone(), info.size))
+            .collect();
+        write_verified_container(target, &json, &blobs, &sizes)?
     };
     Ok(SaveOutcome {
         path: target.to_string_lossy().into_owned(),
@@ -258,12 +263,14 @@ mod tests {
 
         let now = "2026-11-15T00:00:00Z";
         let mut both = doc_with_boards(now, &[("a", &a_hash, 4, 4), ("b", &b_hash, 4, 4)]);
+        both.assets.values_mut().for_each(|asset| asset.size = 7);
         let outcome = save_doc(&mut both, &target, None, &staging, now).unwrap();
         assert_eq!(outcome.blob_count, 2);
         let (_, hashes) = load_doc(&target).unwrap();
         assert_eq!(hashes.len(), 2);
 
         let mut only_a = doc_with_boards(now, &[("a", &a_hash, 4, 4)]);
+        only_a.assets.values_mut().for_each(|asset| asset.size = 7);
         let outcome = save_doc(&mut only_a, &target, Some(&target), &staging, now).unwrap();
         assert_eq!(outcome.blob_count, 1);
         let (_, hashes) = load_doc(&target).unwrap();
@@ -307,7 +314,7 @@ mod tests {
             image_hash.clone(),
             AssetInfo {
                 hash: image_hash.clone(),
-                size: 9,
+                size: 10,
                 name: "chip.png".to_string(),
             },
         );
@@ -363,6 +370,7 @@ mod tests {
 
         let now = "2026-11-15T12:00:00Z";
         let mut doc = doc_with_boards(now, &[("board-1", &hash, 8, 8)]);
+        doc.assets.get_mut(&hash).unwrap().size = 5;
         // An asset index entry nothing references must be pruned on save.
         let orphan = hash_of(b"orphan");
         doc.assets.insert(

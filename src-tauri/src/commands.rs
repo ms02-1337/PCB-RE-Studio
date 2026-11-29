@@ -197,16 +197,18 @@ pub async fn project_import_copy(
 pub async fn project_save(
     app: tauri::AppHandle,
     state: tauri::State<'_, ProjectState>,
-    doc: ProjectDoc,
+    doc: serde_json::Value,
 ) -> ProjectResult<SaveResult> {
     let _operation = state.operation.lock().await;
     let path = open_path(&state)?;
     let previous = path.clone();
     let staging = staging_path(&app)?;
     let now = now_rfc3339();
-    let mut doc = doc;
-    let outcome =
-        blocking(move || save_doc(&mut doc, &path, Some(&previous), &staging, &now)).await?;
+    let outcome = blocking(move || {
+        let mut doc = crate::kicad::codec::decode_snapshot(doc)?;
+        save_doc(&mut doc, &path, Some(&previous), &staging, &now)
+    })
+    .await?;
     set_open(&state, Some(PathBuf::from(&outcome.path)))?;
     Ok(save_result(outcome))
 }
@@ -216,7 +218,7 @@ pub async fn project_save(
 pub async fn project_save_as(
     app: tauri::AppHandle,
     state: tauri::State<'_, ProjectState>,
-    doc: ProjectDoc,
+    doc: serde_json::Value,
     path: String,
 ) -> ProjectResult<SaveResult> {
     let _operation = state.operation.lock().await;
@@ -224,9 +226,11 @@ pub async fn project_save_as(
     let previous = open_path(&state)?;
     let staging = staging_path(&app)?;
     let now = now_rfc3339();
-    let mut doc = doc;
-    let outcome =
-        blocking(move || save_doc(&mut doc, &target, Some(&previous), &staging, &now)).await?;
+    let outcome = blocking(move || {
+        let mut doc = crate::kicad::codec::decode_snapshot(doc)?;
+        save_doc(&mut doc, &target, Some(&previous), &staging, &now)
+    })
+    .await?;
     set_open(&state, Some(PathBuf::from(&outcome.path)))?;
     Ok(save_result(outcome))
 }
@@ -273,15 +277,18 @@ fn export_copy(
 pub async fn project_export_copy(
     app: tauri::AppHandle,
     state: tauri::State<'_, ProjectState>,
-    doc: ProjectDoc,
+    doc: serde_json::Value,
     path: String,
 ) -> ProjectResult<SaveResult> {
     let _operation = state.operation.lock().await;
     let target = absolute(&path)?;
     let previous = open_path(&state)?;
     let staging = staging_path(&app)?;
-    let mut doc = doc;
-    let outcome = blocking(move || export_copy(&mut doc, &target, &previous, &staging)).await?;
+    let outcome = blocking(move || {
+        let mut doc = crate::kicad::codec::decode_snapshot(doc)?;
+        export_copy(&mut doc, &target, &previous, &staging)
+    })
+    .await?;
     Ok(save_result(outcome))
 }
 

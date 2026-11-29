@@ -478,8 +478,13 @@ mod tests {
             "LPT1.txt".to_string(),
         ];
         for name in bad_names {
-            let outcomes =
-                import_files(&dir, &mut registry, &[footprint.clone()], &[name.clone()]).unwrap();
+            let outcomes = import_files(
+                &dir,
+                &mut registry,
+                std::slice::from_ref(&footprint),
+                std::slice::from_ref(&name),
+            )
+            .unwrap();
             assert!(
                 outcomes[0].error.is_some(),
                 "expected this name to be rejected"
@@ -502,7 +507,7 @@ mod tests {
         let dir = workspace("dedupe");
         let footprint = download(&dir, "R_0603.kicad_mod", FOOTPRINT);
         let mut registry = Registry::default();
-        import_files(&dir, &mut registry, &[footprint.clone()], &[]).unwrap();
+        import_files(&dir, &mut registry, std::slice::from_ref(&footprint), &[]).unwrap();
         let first: Vec<LibraryEntry> = local_entries(&registry).into_iter().cloned().collect();
         let outcomes = import_files(&dir, &mut registry, &[footprint], &[]).unwrap();
         assert!(outcomes[0].error.is_none());

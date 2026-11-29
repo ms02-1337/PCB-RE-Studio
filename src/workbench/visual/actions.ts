@@ -150,10 +150,9 @@ export function createVisualActions(
       for (const c of pcb.components ?? []) {
         if (!c.markingId) continue;
         const m = draft.components.find((m) => m.id === c.markingId);
-        if (!m) {
-          delete c.markingId;
-          continue;
-        }
+        // commitMutation prunes missing links with owned component records.
+        // Snapshot replacement drafts may share this component with history.
+        if (!m) continue;
         m.refdes = c.reference;
         m.value = c.value;
         m.partNumber = c.partName;
@@ -250,13 +249,17 @@ export function createVisualActions(
         if (!value.pcbs.some((pcb) => pcb.id === value.activePcbId))
           value.activePcbId = value.pcbs[0].id;
       }),
-    resizeLayers: (count: number, destination?: string, survivor?: string) =>
+    resizeLayers: (count: number, destination?: string, survivor?: string | string[], clearNc = false) =>
       editPcb((pcb) => {
         const plan = layerResizePlan(pcb, count, destination);
         if (!plan) return;
-        if (plan.conflicts.length) {
-          if (!survivor || !plan.conflicts.includes(survivor)) return;
-          mergeNets(plan.next, plan.conflicts, survivor);
+        const choices = typeof survivor === "string" ? [survivor] : (survivor ?? []);
+        if (plan.conflictGroups.some((group, i) => !choices[i] || !group.includes(choices[i]))) return;
+        if (plan.newNc.length && !clearNc) return;
+        for (const c of plan.next.components ?? []) for (const t of c.terminals)
+          if (plan.newNc.includes(`${c.id}:${t.number}`)) t.nc = false;
+        for (const [i, group] of plan.conflictGroups.entries()) {
+          mergeNets(plan.next, group, choices[i]);
         }
         // Mirror the reconciled plan into the LIVE pcb without replacing any
         // nested object: every other visual action mutates in place, and
@@ -449,7 +452,12 @@ export function createVisualActions(
     /** Set the active PCB's world px-per-mm calibration; finite > 0 only. */
     calibratePcb: (pxPerMm: number) =>
       editPcb((pcb) => {
-        if (Number.isFinite(pxPerMm) && pxPerMm > 0) pcb.pxPerMm = pxPerMm;
+        if (!Number.isFinite(pxPerMm) || pxPerMm <= 0) return;
+        const ratio = (pcb.pxPerMm ?? 1) / pxPerMm;
+        const scales = (pcb.components ?? []).map(c => c.scale * ratio);
+        if (scales.some(scale => !Number.isFinite(scale) || scale <= 0)) return;
+        for (const [i, component] of (pcb.components ?? []).entries()) component.scale = scales[i];
+        pcb.pxPerMm = pxPerMm;
       }),
     deleteImage: (id: string) =>
       editPcb((pcb) => {
