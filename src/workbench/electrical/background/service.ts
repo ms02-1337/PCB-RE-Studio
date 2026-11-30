@@ -104,9 +104,12 @@ export function createElectricalService(options: {
   commitMany?: (pcbs: VisualPcb[]) => void;
   status: (message: string) => void;
   worker?: () => WorkerPort;
+  /** Replica stores (detached panel windows) mirror the authority's results
+   * and never run a worker of their own. */
+  disabled?: boolean;
 }) {
   // Unit tests without a worker transport retain their synchronous editor harness.
-  const enabled = Boolean(options.worker) || import.meta.env.MODE !== "test";
+  const enabled = !options.disabled && (Boolean(options.worker) || import.meta.env.MODE !== "test");
   const [queue, setQueue] = createSignal<Operation[]>([]);
   const [confirmation, setConfirmation] = createSignal<{
     operation: Operation;

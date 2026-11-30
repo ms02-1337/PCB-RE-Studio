@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod image_commands;
 pub mod kicad;
+pub mod panel_windows;
 pub mod project;
 
 use tauri::Manager;
@@ -22,6 +23,7 @@ fn app_info() -> AppInfo {
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .on_window_event(panel_windows::handle_window_event)
         .manage(commands::ProjectState::default())
         .manage(image_commands::ImageState::default())
         .manage(kicad::LibraryState::default())
@@ -74,7 +76,11 @@ pub fn run() {
             kicad::commands::kicad_import_files,
             kicad::commands::kicad_preview_import_file,
             kicad::commands::kicad_export_text,
-            kicad::commands::kicad_export_files
+            kicad::commands::kicad_export_files,
+            panel_windows::panel_window_open,
+            panel_windows::panel_window_close,
+            panel_windows::main_window_focus,
+            panel_windows::panel_link_send
         ])
         .run(tauri::generate_context!())
         .expect("failed to launch PCB RE Studio");

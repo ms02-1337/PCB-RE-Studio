@@ -28,6 +28,19 @@ import { loadRecent } from "./projects/recent";
 import { AutosaveSettingsModal } from "./projects/AutosaveSettingsModal";
 import { OpenRecentMenu } from "./OpenRecentMenu";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { WindowControls } from "./WindowControls";
+import { DetachedPanelNotice } from "./DetachedPanelNotice";
+import { savedTheme, themeKey, type Theme } from "./theme";
+import { createPanelLinkHost, type PanelLinkHost } from "./placement/panelLinkHost";
+import { parseGuestMessage } from "./placement/panelLinkProtocol";
+import {
+  MAPPING_PANEL,
+  closePanelWindow,
+  listenPanelMessages,
+  listenPanelWindowClosed,
+  openPanelWindow,
+  sendPanelMessage,
+} from "../bridge/panelLink";
 import {
   loadAutosaveSettings,
   saveAutosaveSettings,
@@ -42,15 +55,6 @@ const tabs: TabName[] = [
   "BOM",
   "Nets",
 ];
-type Theme = "dark" | "light";
-const themeKey = "pcb-re-studio.theme";
-function savedTheme(): Theme {
-  try {
-    return localStorage.getItem(themeKey) === "light" ? "light" : "dark";
-  } catch {
-    return "dark";
-  }
-}
 function AboutDialog(props: {
   appInfo: string;
   restoreFocusTo: HTMLElement | null;
@@ -185,6 +189,94 @@ export default function App(props: { projectName?: string }) {
       setStatus(error.message);
     });
   };
+  // Board Mapping can live in its own window (docs/decisions/0017). This
+  // window stays the document authority: while detached, a panel link
+  // replays the guest's edits here and streams document frames back. Rust
+  // reports the guest's destruction, which re-attaches the panel.
+  const [mappingDetached, setMappingDetached] = createSignal(false);
+  let panelLink: PanelLinkHost | null = null;
+  createEffect(() => {
+    if (!mappingDetached()) {
+      panelLink = null;
+      return;
+    }
+    const link = createPanelLinkHost({
+      store: placement,
+      theme: () => theme(),
+      send: (message) => {
+        void sendPanelMessage(MAPPING_PANEL, message).catch(() => undefined);
+      },
+      listen: (handler) =>
+        listenPanelMessages((raw) => {
+          const message = parseGuestMessage(raw);
+          if (message) handler(message);
+        }),
+      onShowTab: (tab) => setActiveTab(tab),
+    });
+    panelLink = link;
+    onCleanup(() => {
+      panelLink = null;
+      link.dispose();
+    });
+    // The listener must be in place before the guest can say hello.
+    void link.ready
+      .then(() => openPanelWindow(MAPPING_PANEL))
+      .catch((error: Error) => {
+        placement.setPanelError(error.message);
+        setMappingDetached(false);
+      });
+  });
+  onMount(() => {
+    let active = true;
+    let stop: (() => void) | undefined;
+    void listenPanelWindowClosed((label) => {
+      if (!active || label !== MAPPING_PANEL) return;
+      // "Move back" re-attaches on Rust's confirmation and this event usually
+      // finds the panel attached already; closing the guest itself needs it.
+      if (!mappingDetached()) return;
+      setMappingDetached(false);
+      setActiveTab(1);
+    })
+      .then((unlisten) => {
+        if (active) stop = unlisten;
+        else unlisten();
+      })
+      .catch((error: Error) => setStatus(error.message));
+    onCleanup(() => {
+      active = false;
+      stop?.();
+    });
+  });
+  /** Window actions report failures in the panel's error banner: the footer
+   * only shows the app status while no project is open, and a panel window
+   * only ever opens with one. */
+  const panelWindowAction = (action: () => Promise<void>, done?: () => void) => {
+    placement.setPanelError("");
+    void action()
+      .then(() => {
+        placement.setPanelError("");
+        done?.();
+      })
+      .catch((error: Error) => placement.setPanelError(error.message));
+  };
+  const detachMapping = () => {
+    if (mappingDetached()) return;
+    placement.setPanelError("");
+    setMappingDetached(true);
+  };
+  const showMappingWindow = () => panelWindowAction(() => openPanelWindow(MAPPING_PANEL));
+  const returnMapping = () =>
+    // The panel returns as soon as Rust confirms the close rather than on
+    // the destruction event, so a failed listener cannot strand it. Should
+    // the event land first it has re-attached already and this is a no-op.
+    panelWindowAction(
+      () => closePanelWindow(MAPPING_PANEL),
+      () => {
+        if (!mappingDetached()) return;
+        setMappingDetached(false);
+        setActiveTab(1);
+      },
+    );
   const closeMenus = (restoreFocus = false) => {
     setRecentOpen(false); // the flyout never outlives the File menu
     const openMenus = Array.from(
@@ -478,59 +570,7 @@ export default function App(props: { projectName?: string }) {
         >
           PCB RE Studio <span>- {projectTitle() || "No project open"}</span>
         </div>
-        <div class="window-controls">
-          <button
-            disabled={!native}
-            aria-label="Minimize"
-            title={
-              native
-                ? "Minimize"
-                : "Window controls are available in the desktop app"
-            }
-            onClick={() => action("minimize")}
-          >
-            <svg viewBox="0 0 12 12" aria-hidden="true">
-              <path d="M1 6h10" />
-            </svg>
-          </button>
-          <button
-            disabled={!native}
-            aria-label={maximized() ? "Restore" : "Maximize"}
-            title={
-              native
-                ? maximized()
-                  ? "Restore"
-                  : "Maximize"
-                : "Window controls are available in the desktop app"
-            }
-            onClick={() => action("toggleMaximize")}
-          >
-            <svg viewBox="0 0 12 12" aria-hidden="true">
-              <Show
-                when={maximized()}
-                fallback={<rect x="1.5" y="1.5" width="9" height="9" />}
-              >
-                <path d="M4 3V1.5h6.5V8H9" />
-                <rect x="1.5" y="4" width="6.5" height="6.5" />
-              </Show>
-            </svg>
-          </button>
-          <button
-            class="window-close"
-            disabled={!native}
-            aria-label="Close window"
-            title={
-              native
-                ? "Close"
-                : "Window controls are available in the desktop app"
-            }
-            onClick={() => action("close")}
-          >
-            <svg viewBox="0 0 12 12" aria-hidden="true">
-              <path d="m1.5 1.5 9 9m0-9-9 9" />
-            </svg>
-          </button>
-        </div>
+        <WindowControls native={native} maximized={maximized()} onAction={action} />
       </header>
 
       <div class="workspace-tabs">
@@ -610,10 +650,16 @@ export default function App(props: { projectName?: string }) {
             if (request.session !== placement.projectSession()) return;
             const mapping = request.issue.mapping;
             if (mapping) {
-              // Board Mapping issue: activate the duplicated markings' scene tab,
-              // select every member, and frame the scene once the tab's canvas
-              // reports a real viewport (it is still hidden on this tick).
+              // Board Mapping issue: activate the duplicated markings' scene tab
+              // and select every member. With the panel detached the tab switch
+              // travels in a frame and the guest selects and frames the scene;
+              // the authority only has to raise the guest window.
               placement.activateMappingTab(mapping.tabId);
+              if (mappingDetached()) {
+                panelLink?.reveal({ session: request.session, tabId: mapping.tabId, componentIds: mapping.componentIds });
+                showMappingWindow();
+                return;
+              }
               placement.setSelectedId(mapping.componentIds[0] ?? null);
               placement.selectMany(mapping.componentIds);
               setActiveTab(1);
@@ -726,10 +772,22 @@ export default function App(props: { projectName?: string }) {
                     </Show>
                   }
                 >
-                  <PlacementPanel
-                    store={placement}
-                    onOpenProjectsTab={() => setActiveTab(0)}
-                  />
+                  <Show
+                    when={!mappingDetached()}
+                    fallback={
+                      <DetachedPanelNotice
+                        error={() => placement.panelError()}
+                        onShow={showMappingWindow}
+                        onReturn={returnMapping}
+                      />
+                    }
+                  >
+                    <PlacementPanel
+                      store={placement}
+                      onOpenProjectsTab={() => setActiveTab(0)}
+                      onDetach={detachMapping}
+                    />
+                  </Show>
                 </Show>
               </section>
             )}

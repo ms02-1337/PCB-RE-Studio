@@ -6,15 +6,27 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn(),
   startDragging: vi.fn(),
   isMaximized: vi.fn(),
+  setTitle: vi.fn(),
   onResized: vi.fn(),
   onCloseRequested: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => mocks.native }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => mocks }));
-import { runWindowAction, watchMaximized, watchPendingClose } from "./window";
+import { runWindowAction, setWindowTitle, watchMaximized, watchPendingClose } from "./window";
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.native = false;
+});
+it("sets the OS title natively and shrugs off a cosmetic failure", async () => {
+  await setWindowTitle("Board Mapping");
+  expect(mocks.setTitle).not.toHaveBeenCalled();
+  mocks.native = true;
+  mocks.setTitle.mockResolvedValue(undefined);
+  await setWindowTitle("Board Mapping - Demo");
+  expect(mocks.setTitle).toHaveBeenCalledOnce();
+  expect(mocks.setTitle).toHaveBeenCalledWith("Board Mapping - Demo");
+  mocks.setTitle.mockRejectedValue("native detail");
+  await expect(setWindowTitle("Board Mapping - Demo")).resolves.toBeUndefined();
 });
 it("keeps browser preview free of native calls", async () => {
   await runWindowAction("close");

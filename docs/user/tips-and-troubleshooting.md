@@ -13,7 +13,14 @@ The application disables tools honestly instead of failing later. The common rea
 | Photograph tools disabled while a component is selected | A copper element or component holds the canvas selection      | Switch the selection to the photograph                                                                                |
 | Picture transform buttons disabled in Board Mapping     | The selected picture is locked, or nothing is selected        | Unlock the picture in its inspector footer, or select it                                                              |
 | **Reset view orientation** greyed out in Board Mapping  | The view is already upright                                   | Nothing to restore; use a turn or flip command first                                                                  |
+| **Open Board Mapping in a new window** disabled         | No project is open, or the app runs in a browser preview      | Open or create a project; use the desktop app                                                                         |
 | Save blocked                                            | A validation problem (usually duplicate component references) | Open the [Issues browser](checking-your-work.md#diagnostics-vs-real-errors) and fix the reported items                |
+
+## A separate Board Mapping window
+
+- **The Board Mapping tab only says the panel is open in a separate window.** The panel is not lost: click **Show window** to bring that window to the front (it may sit on another monitor or behind other windows), or **Move back** to close it and show Board Mapping in the main window again. Closing the separate window does the same. See [Board Mapping in its own window](board-mapping.md#board-mapping-in-its-own-window).
+- **The separate window says "The main window did not answer."** Click **Retry**. If it says it cannot receive updates, close it and open Board Mapping in its own window again.
+- **A change made in one window does not show in the other.** Edits are forwarded as you make them, so this only happens when the link between the windows failed. Choose **Move back** to continue in the main window, then open Board Mapping in its own window again.
 
 ## Save failed
 

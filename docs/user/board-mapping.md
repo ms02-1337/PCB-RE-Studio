@@ -154,6 +154,28 @@ Do not confuse this with **Mirror horizontal/vertical** in the Picture group: th
 - **Ctrl/Cmd+Z** undoes, **Ctrl/Cmd+Y** redoes.
 - Reference labels are drawn inside their shape in a contrasting color and shrink or disappear when the shape is too small on screen — zoom in to read them.
 
+## Board Mapping in its own window
+
+To look at the board photographs and the board layout at the same time — on two monitors, or on one large screen — move Board Mapping into a window of its own:
+
+1. Open the **Board Mapping** tab and click the icon-only button at the far right of the header row, after **Save**. Hover it for _Show Board Mapping in its own window, e.g. on a second monitor_. The button needs an open project and the desktop app.
+2. Board Mapping opens in a separate window with everything it has in the main window: the tool column, the inspector, the header row, the context menu and every shortcut. Both windows show the same project: **whatever you change in one window appears in the other at once**, and it is all saved together — there is one project, one undo history and one save.
+3. The **Board Mapping** tab in the main window stays where it is and says that the panel is open in a separate window. **Show window** brings that window to the front; **Move back** closes it and shows Board Mapping in the main window again.
+
+<!-- TODO(capture): both windows side by side — the separate Board Mapping window with a marked board, and the main window on its Board Mapping tab showing the notice. -->
+
+![The separate Board Mapping window next to the main window](images/board-mapping-separate-window.png)
+
+To return, close the separate window — its ✕ button, or **Move back** in its title bar or in the main window. The main window then switches to the **Board Mapping** tab.
+
+Good to know:
+
+- **Undo, redo and save belong to the main window.** `Ctrl/Cmd+Z`, `Ctrl/Cmd+Y` and `Ctrl/Cmd+S` work in the separate window too and act on the shared history and the shared file. Project actions (new, open, save as, close…) stay in the main window: with no project open, the separate window offers **Open the Projects tab**, which brings the main window forward.
+- **Each window keeps its own view.** Zoom, pan and view orientation in the separate window are independent of the main window's and are not saved. **Show on canvas** in the [Issues browser](checking-your-work.md#diagnostics-vs-real-errors) switches the separate window to the affected sheet, selects the markings and brings it to the front.
+- **The window's size and position are not remembered** — move it to the second monitor again next time.
+- **Closing the main window closes the separate window as well.**
+- If the separate window says **The main window did not answer**, click **Retry**. If it says it cannot receive updates, close it and open Board Mapping in its own window again.
+
 ---
 
 [← Previous: Projects, saving and autosave](projects-and-saving.md) · [User guide](README.md) · [Next: Photographs: measure, calibrate and align](photos-align-calibrate.md)

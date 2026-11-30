@@ -20,6 +20,9 @@ import { createPlacementStore, type PlacementStore } from "./store";
 export function PlacementPanel(props: {
   store?: PlacementStore;
   onOpenProjectsTab: () => void;
+  /** Shows the panel in its own window (docs/decisions/0017); absent in the
+   * detached window itself and wherever detaching is not offered. */
+  onDetach?: () => void;
 }) {
   const store = props.store ?? createPlacementStore();
   const preview = () => !isTauri();
@@ -82,6 +85,23 @@ export function PlacementPanel(props: {
           Export HTML…
         </button>
         <button disabled={!store.doc()} onClick={() => void store.requestSave()}><ActionIcon name="Save" />Save</button>
+        <Show when={props.onDetach}>
+          <button
+            class="pl-detach-button"
+            onClick={() => props.onDetach?.()}
+            disabled={!store.doc() || preview()}
+            aria-label="Open Board Mapping in a new window"
+            title={
+              preview()
+                ? "Separate windows are available in the desktop app."
+                : store.doc()
+                  ? "Show Board Mapping in its own window, e.g. on a second monitor"
+                  : "Open or create a project to use a separate window"
+            }
+          >
+            <ActionIcon name="Open in new window" />
+          </button>
+        </Show>
       </div>
       <Show when={store.panelError()}>
         <p class="pl-error pl-panel-error" role="alert">

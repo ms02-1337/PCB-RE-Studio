@@ -60,3 +60,12 @@ export async function watchMaximized(
     throw new Error("Window state could not be loaded.");
   }
 }
+/** Sets the OS window title (taskbar, Alt+Tab); a failure keeps the current title. */
+export async function setWindowTitle(title: string): Promise<void> {
+  if (!isTauri()) return;
+  try {
+    await getCurrentWindow().setTitle(title);
+  } catch {
+    /* The title is cosmetic; the in-app title bar still shows it. */
+  }
+}

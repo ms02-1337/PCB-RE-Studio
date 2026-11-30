@@ -3,6 +3,7 @@ import { it, expect, beforeEach, afterEach, vi } from "vitest";
 import App from "./App";
 import { SEED_TYPES, type ProjectDoc } from "./placement/projectDoc";
 import { addRecent } from "./projects/recent";
+import { pack } from "./placement/panelLinkProtocol";
 
 const mocks = vi.hoisted(() => ({
   isTauri: vi.fn<() => boolean>(),
@@ -20,6 +21,27 @@ const mocks = vi.hoisted(() => ({
   projectExportHtml: vi.fn(),
   projectDelete: vi.fn(),
   assetRead: vi.fn(),
+}));
+/** The panel-link bridge (detached Board Mapping window, docs/decisions/0017):
+ * Rust's window commands are named here; the tests drive the relay by hand. */
+type RelayedMessage = { kind: string; session?: number; [key: string]: unknown };
+const panel = vi.hoisted(() => ({
+  openPanel: vi.fn<() => Promise<void>>(async () => undefined),
+  closePanel: vi.fn<() => Promise<void>>(async () => undefined),
+  focusMain: vi.fn<() => Promise<void>>(async () => undefined),
+  send: vi.fn<(_target: string, _message: RelayedMessage) => Promise<void>>(async () => undefined),
+  listen: vi.fn<(_handler: (raw: unknown) => void) => Promise<() => void>>(async () => () => {}),
+  listenClosed: vi.fn<(_handler: (label: string) => void) => Promise<() => void>>(async () => () => {}),
+}));
+vi.mock("../bridge/panelLink", () => ({
+  MAPPING_PANEL: "mapping",
+  MAIN_WINDOW_TARGET: "main",
+  openPanelWindow: panel.openPanel,
+  closePanelWindow: panel.closePanel,
+  focusMainWindow: panel.focusMain,
+  sendPanelMessage: panel.send,
+  listenPanelMessages: panel.listen,
+  listenPanelWindowClosed: panel.listenClosed,
 }));
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -576,3 +598,238 @@ it("keeps saved autosave settings applied across restarts", async () => {
   ).toBe("5000");
   second.unmount();
 });
+
+// ---- Detached Board Mapping window (docs/decisions/0017-detached-board-mapping-window.md) ----
+
+/** A project with one duplicate refdes on a mapping tab: a single blocking
+ * issue with a reveal target. */
+function mappingDocFixture(): ProjectDoc {
+  const doc = docFixture();
+  doc.boards = [{ id: "b1", name: "Front", assetHash: "a".repeat(64), width: 800, height: 600 }];
+  doc.mappingTabs = [{ id: "t1", name: "Board 1", boardIds: ["b1"] }];
+  doc.activeMappingTabId = "t1";
+  doc.components = ["c1", "c2"].map((id) => ({
+    id,
+    boardId: "b1",
+    typeId: SEED_TYPES[0].id,
+    refdes: "U1",
+    shape: { rect: { x: 10, y: 10, w: 20, h: 20 } },
+    status: "identified" as const,
+    locked: false,
+    mappingTabId: "t1",
+  }));
+  return doc;
+}
+
+/** Captures what this window hands to Rust, so a test can play the guest. */
+function wireGuest() {
+  let fromGuest!: (raw: unknown) => void;
+  let closed!: (label: string) => void;
+  panel.listen.mockImplementation(async (handler: (raw: unknown) => void) => {
+    fromGuest = handler;
+    return () => {};
+  });
+  panel.listenClosed.mockImplementation(async (handler: (label: string) => void) => {
+    closed = handler;
+    return () => {};
+  });
+  return {
+    fromGuest: (raw: unknown) => fromGuest(raw),
+    closed: (label: string) => closed(label),
+  };
+}
+
+/** Opens `doc` in the desktop app and lands on the Board Mapping tab. The
+ * panel-link bridge is wired first: this window subscribes while mounting. */
+async function openInMappingTab(doc: ProjectDoc = docFixture()) {
+  const guest = wireGuest();
+  mocks.isTauri.mockReturnValue(true);
+  mocks.assetRead.mockResolvedValue(new ArrayBuffer(8));
+  mocks.pickOpen.mockResolvedValue("C:\\proj\\demo.pcbre");
+  mocks.projectOpen.mockResolvedValue({ doc, assets: {}, path: "C:\\proj\\demo.pcbre" });
+  const view = render(() => <App />);
+  fireEvent.click(screen.getByText("File", { selector: "summary" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Open…" }));
+  await waitFor(() => expect(view.container.querySelector(".tab-save-badge")).toBeTruthy());
+  fireEvent.click(screen.getByRole("tab", { name: "Board Mapping" }));
+  await waitFor(() => expect(detachButton()).toBeTruthy());
+  return { view, guest };
+}
+
+const detachButton = () => screen.queryByRole("button", { name: "Open Board Mapping in a new window" });
+const notice = () => screen.queryByText("Board Mapping is open in a separate window");
+const mappingTab = () => screen.getByRole("tab", { name: "Board Mapping" });
+const frames = () => panel.send.mock.calls.filter(([, message]) => message.kind === "frame");
+
+
+it("moves Board Mapping into a separate window, stays the authority, and takes the panel back", async () => {
+  const { view, guest } = await openInMappingTab();
+  expect(detachButton()!.getAttribute("title")).toContain("second monitor");
+  fireEvent.click(detachButton()!);
+  // The listener is in place before the window opens, so no hello is missed.
+  await waitFor(() => expect(panel.openPanel).toHaveBeenCalledWith("mapping"));
+  expect(panel.listen.mock.invocationCallOrder[0]).toBeLessThan(
+    panel.openPanel.mock.invocationCallOrder[0],
+  );
+  // The panel left this window; its tab stays where it was and says where.
+  await waitFor(() => expect(notice()).toBeTruthy());
+  expect(detachButton()).toBeNull();
+  expect(view.container.querySelector('.placement-host [role="application"]')).toBeNull();
+  expect(mappingTab().getAttribute("aria-selected")).toBe("true");
+
+  // Nothing is streamed before the guest says hello; then it gets everything.
+  expect(panel.send).not.toHaveBeenCalled();
+  guest.fromGuest({ kind: "hello" });
+  await waitFor(() => expect(frames()).toHaveLength(1));
+  const attach = frames()[0][1];
+  expect(attach).toMatchObject({ session: 1, path: "C:\\proj\\demo.pcbre", doc: { name: "Demo board" } });
+
+  // An edit in the guest is replayed here, and a change made here is
+  // streamed back: one document, this window's.
+  guest.fromGuest({
+    kind: "op",
+    session: attach.session,
+    method: "updateProjectMeta",
+    args: [pack({ description: "Noted in the other window" })],
+    ids: [],
+  });
+  await waitFor(() => expect(frames().length).toBeGreaterThan(1));
+  fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+  await waitFor(() =>
+    expect((screen.getByLabelText("Description") as HTMLTextAreaElement).value).toBe(
+      "Noted in the other window",
+    ),
+  );
+  const streamed = frames().length;
+  fireEvent.input(screen.getByLabelText("Project name"), { target: { value: "Demo board v2" } });
+  fireEvent.blur(screen.getByLabelText("Project name"));
+  await waitFor(() => expect(frames().length).toBeGreaterThan(streamed));
+  fireEvent.click(mappingTab());
+
+  // "Show window" raises the existing guest; it never opens a second one.
+  const opens = panel.openPanel.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Show window" }));
+  await waitFor(() => expect(panel.openPanel.mock.calls.length).toBe(opens + 1));
+  expect(notice()).toBeTruthy();
+
+  // "Move back" closes it; the panel returns as soon as Rust confirms.
+  fireEvent.click(screen.getByRole("button", { name: "Move back" }));
+  await waitFor(() => expect(detachButton()).toBeTruthy());
+  expect(panel.closePanel).toHaveBeenCalledWith("mapping");
+  expect(notice()).toBeNull();
+  expect(view.container.querySelector('.placement-host [role="application"]')).toBeTruthy();
+  // The destruction Rust also reports finds the panel attached already.
+  guest.closed("mapping");
+  expect(detachButton()).toBeTruthy();
+
+  // Closing the guest's own window re-attaches the panel and brings its tab
+  // forward, wherever the user was.
+  fireEvent.click(detachButton()!);
+  await waitFor(() => expect(notice()).toBeTruthy());
+  fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+  guest.closed("mapping");
+  await waitFor(() => expect(detachButton()).toBeTruthy());
+  expect(notice()).toBeNull();
+  expect(mappingTab().getAttribute("aria-selected")).toBe("true");
+  // Other guests' events are not this panel's.
+  guest.closed("schematic");
+  expect(detachButton()).toBeTruthy();
+}, 20000);
+
+it("takes the panel back when the destruction is reported before Rust answers Move back, and on the next close", async () => {
+  const { guest } = await openInMappingTab();
+  fireEvent.click(detachButton()!);
+  await waitFor(() => expect(notice()).toBeTruthy());
+  // The window is gone and Rust has said so, while its answer to "Move back"
+  // is still on its way: the event and the answer travel independently.
+  let answer!: () => void;
+  panel.closePanel.mockImplementationOnce(
+    () => new Promise<void>((resolve) => { answer = resolve; }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Move back" }));
+  guest.closed("mapping");
+  await waitFor(() => expect(detachButton()).toBeTruthy());
+  answer();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(notice()).toBeNull();
+  // The late answer found the panel attached. The next genuine close must
+  // still return it instead of being taken for that answer's echo.
+  fireEvent.click(detachButton()!);
+  await waitFor(() => expect(notice()).toBeTruthy());
+  fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+  guest.closed("mapping");
+  await waitFor(() => expect(detachButton()).toBeTruthy());
+  expect(notice()).toBeNull();
+  expect(mappingTab().getAttribute("aria-selected")).toBe("true");
+}, 20000);
+
+it("keeps Board Mapping here when the window cannot be opened, and reports failures where they happen", async () => {
+  const { view } = await openInMappingTab();
+  const banner = () => view.container.querySelector('.placement-host [role="alert"]')?.textContent;
+  panel.openPanel.mockRejectedValueOnce(new Error("The window could not be opened."));
+  fireEvent.click(detachButton()!);
+  await waitFor(() => expect(banner()).toContain("The window could not be opened."));
+  // The panel never left, and the tab stays usable.
+  expect(notice()).toBeNull();
+  expect((detachButton() as HTMLButtonElement).disabled).toBe(false);
+  expect(view.container.querySelector('.placement-host [role="application"]')).toBeTruthy();
+
+  // A second attempt that works clears the message with the window.
+  fireEvent.click(detachButton()!);
+  await waitFor(() => expect(notice()).toBeTruthy());
+  expect(banner()).toBeUndefined();
+
+  // While detached the notice carries the banner: a failed "Show window".
+  panel.openPanel.mockRejectedValueOnce(new Error("The window could not be shown."));
+  fireEvent.click(screen.getByRole("button", { name: "Show window" }));
+  await waitFor(() => expect(banner()).toContain("The window could not be shown."));
+  // A failed "Move back" leaves the panel detached and says so.
+  panel.closePanel.mockRejectedValueOnce(new Error("The panel window is not open."));
+  fireEvent.click(screen.getByRole("button", { name: "Move back" }));
+  await waitFor(() => expect(banner()).toContain("The panel window is not open."));
+  expect(notice()).toBeTruthy();
+  // Retrying works and clears the banner with it.
+  fireEvent.click(screen.getByRole("button", { name: "Move back" }));
+  await waitFor(() => expect(detachButton()).toBeTruthy());
+  expect(banner()).toBeUndefined();
+}, 20000);
+
+it("reveals a Board Mapping issue in the guest window while detached, and on the canvas otherwise", async () => {
+  const { guest } = await openInMappingTab(mappingDocFixture());
+  const revealDuplicate = () => {
+    fireEvent.click(screen.getByRole("button", { name: /^Issues \(\d+\)$/ }));
+    const dialog = screen.getByRole("dialog", { name: "Project issues" });
+    // Categories stay as they were left between openings.
+    const category = within(dialog).getByRole("button", { name: /Component issues/ });
+    if (category.getAttribute("aria-expanded") !== "true") fireEvent.click(category);
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: "Show on canvas: Refdes U1 is used by 2 markings on Board 1 - saving is blocked",
+      }),
+    );
+  };
+  // Attached: the reveal selects the markings and brings their tab forward.
+  fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+  revealDuplicate();
+  expect(mappingTab().getAttribute("aria-selected")).toBe("true");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(panel.send).not.toHaveBeenCalled();
+
+  // Detached: this window raises the guest and names the markings; the
+  // guest selects and frames them.
+  fireEvent.click(detachButton()!);
+  await waitFor(() => expect(notice()).toBeTruthy());
+  guest.fromGuest({ kind: "hello" });
+  await waitFor(() => expect(frames()).toHaveLength(1));
+  const session = frames()[0][1].session;
+  const opens = panel.openPanel.mock.calls.length;
+  revealDuplicate();
+  expect(panel.openPanel.mock.calls.length).toBe(opens + 1);
+  expect(panel.send).toHaveBeenLastCalledWith("mapping", {
+    kind: "reveal",
+    session,
+    tabId: "t1",
+    componentIds: ["c1", "c2"],
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+}, 20000);

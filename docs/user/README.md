@@ -33,7 +33,7 @@ Everything runs locally and lives inside one `.pcbrew` working project file, wit
 | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | [Getting started](getting-started.md)                                  | Running the app, the window, creating a project                                      |
 | [Projects, saving and autosave](projects-and-saving.md)                | The `.pcbre` file, the dashboard, save states, undo/redo                             |
-| [Marking components](board-mapping.md)                                 | Board Mapping: shapes, types, component details, photos                              |
+| [Marking components](board-mapping.md)                                 | Board Mapping: shapes, types, component details, photos, a window of its own         |
 | [Photographs: measure, calibrate and align](photos-align-calibrate.md) | Image management, Measure, Calibrate, Rotate, Align, Crop, Resize, Deskew, mirroring |
 | [Drawing copper and assigning nets](copper-and-nets-drawing.md)        | Traces, zones, vias, net assignment, open ends                                       |
 | [Components and KiCad libraries](components-and-libraries.md)          | Library sources, the component wizard, placement, pin nets                           |

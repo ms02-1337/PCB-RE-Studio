@@ -2084,3 +2084,133 @@ describe("blank component ID guard", () => {
     expect(bridge.save).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("replica mode (detached panel window, docs/decisions/0017)", () => {
+  function makeReplicaStore() {
+    const bridge = {
+      newProject: vi.fn(),
+      openProject: vi.fn(),
+      importProjectCopy: vi.fn(),
+      save: vi.fn().mockResolvedValue(okSave()),
+      saveAs: vi.fn(),
+      close: vi.fn(),
+      exportHtml: vi.fn().mockResolvedValue(2048),
+      revealPath: vi.fn().mockResolvedValue(null),
+      projectExportCopy: vi.fn().mockResolvedValue(okSave("C:\\proj\\fixture-copy.pcbre")),
+      projectDelete: vi.fn().mockResolvedValue(null),
+    };
+    const store = createPlacementStore(bridge, undefined, undefined, { replica: true });
+    return { store, bridge };
+  }
+  /** A replica after its first full frame. */
+  function attached() {
+    const { store, bridge } = makeReplicaStore();
+    const port = store.replica!;
+    port.adopt(seededDoc(), "C:\\proj\\fixture.pcbre", 7);
+    return { store, bridge, port };
+  }
+  const marking = () => ({
+    boardId: "b",
+    typeId: "resistor",
+    refdes: "R1",
+    shape: { rect: { x: 0, y: 0, w: 10, h: 10 } },
+    status: "identified" as const,
+    locked: false,
+  });
+
+  it("exposes the mirror port in replica mode only", () => {
+    expect(makeStore().store.replica).toBeUndefined();
+    expect(attached().port).toBeTruthy();
+  });
+
+  it("mirrors what the authority reports instead of saving, dirtying or keeping history", async () => {
+    const { store, bridge, port } = attached();
+    expect(store.doc()!.name).toBe("Unit fixture");
+    expect(store.projectPath()).toBe("C:\\proj\\fixture.pcbre");
+    expect(store.projectSession()).toBe(7);
+    store.addComponent(marking());
+    expect(store.doc()!.components).toHaveLength(1);
+    // The edit is visible at once and claims nothing about saving.
+    expect(store.saveState()).toBe("idle");
+    expect(store.statusMessage()).toBe("Ready");
+    expect(store.canUndo()).toBe(false);
+    // No save path runs, however it is reached or long it waits.
+    await store.requestSave();
+    await store.saveProjectAs("C:\\proj\\other.pcbre");
+    store.configureAutosave({ enabled: true });
+    await vi.advanceTimersByTimeAsync(MAX_AUTOSAVE_DELAY_MS * 4);
+    expect(bridge.save).not.toHaveBeenCalled();
+    expect(bridge.saveAs).not.toHaveBeenCalled();
+    expect(store.saveState()).toBe("idle");
+    // What the authority reports is what the panel shows.
+    port.setSaveState("dirty");
+    port.setStatusMessage("Unsaved changes");
+    port.setHistory({ canUndo: true });
+    expect(store.saveState()).toBe("dirty");
+    expect(store.statusMessage()).toBe("Unsaved changes");
+    expect(store.canUndo()).toBe(true);
+    expect(store.canRedo()).toBe(false);
+    port.setHistory({ canRedo: true });
+    expect(store.canRedo()).toBe(true);
+    expect(store.canUndo()).toBe(true);
+    // In-session document updates replace the document without a session change.
+    const next = seededDoc("Renamed");
+    port.setDocument(next);
+    expect(store.doc()).toBe(next);
+    expect(store.projectSession()).toBe(7);
+  });
+
+  it("runs no electrical worker and refuses the project lifecycle itself", async () => {
+    const { store, bridge } = attached();
+    expect(store.electrical.enabled).toBe(false);
+    await expect(store.newProject("C:\\proj\\x.pcbre", "x")).rejects.toThrow("This action runs in the main window.");
+    await expect(store.openProject("C:\\proj\\x.pcbre")).rejects.toThrow("This action runs in the main window.");
+    // The injected bridge, which would have answered, is never reached.
+    expect(bridge.newProject).not.toHaveBeenCalled();
+    expect(bridge.openProject).not.toHaveBeenCalled();
+    // A flow reports the refusal in the panel instead of rejecting, and
+    // leaves the mirrored project untouched. It would still run its own
+    // picker first, which is why the guest never runs these flows here: its
+    // link forwards them to the main window (panelLinkProtocol.ts).
+    dialogs.pickProjectSave.mockResolvedValue("C:\\proj\\new.pcbre");
+    await store.newProjectFlow();
+    expect(dialogs.pickProjectSave).toHaveBeenCalledTimes(1);
+    expect(store.panelError()).toBe("This action runs in the main window.");
+    expect(bridge.newProject).not.toHaveBeenCalled();
+    await store.closeProjectFlow();
+    expect(store.panelError()).toBe("This action runs in the main window.");
+    expect(bridge.close).not.toHaveBeenCalled();
+    expect(store.doc()).not.toBeNull();
+    expect(store.projectPath()).toBe("C:\\proj\\fixture.pcbre");
+    // The window-level setter reaches the same banner a failed flow does.
+    store.setPanelError("Elsewhere");
+    expect(store.panelError()).toBe("Elsewhere");
+    store.setPanelError("");
+    expect(store.panelError()).toBe("");
+  });
+
+  it("adopts a full frame: a new session resets the view-state, the same session keeps it", () => {
+    const { store, port } = attached();
+    store.setTool("rect");
+    store.setSelectedId("c1");
+    store.setBoardSelected(true);
+    store.setCropDraft({ x: 0, y: 0, w: 10, h: 10 });
+    // A resync of the same project keeps what the user is doing.
+    port.adopt(seededDoc(), "C:\\proj\\fixture.pcbre", 7);
+    expect(store.tool()).toBe("rect");
+    expect(store.selectedIds()).toEqual(["c1"]);
+    expect(store.boardSelected()).toBe(true);
+    expect(store.cropDraft()).toEqual({ x: 0, y: 0, w: 10, h: 10 });
+    // Another project starts over, like a load does.
+    port.adopt(seededDoc(), "C:\\proj\\other.pcbre", 8);
+    expect(store.tool()).toBe("select");
+    expect(store.selectedIds()).toEqual([]);
+    expect(store.boardSelected()).toBe(false);
+    expect(store.cropDraft()).toBeNull();
+    expect(store.projectSession()).toBe(8);
+    expect(store.projectPath()).toBe("C:\\proj\\other.pcbre");
+    port.adopt(null, null, 9);
+    expect(store.doc()).toBeNull();
+    expect(store.projectPath()).toBeNull();
+  });
+});

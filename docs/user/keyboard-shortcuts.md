@@ -36,6 +36,8 @@ Shortcuts are shown on button tooltips throughout the application. **Ctrl/Cmd** 
 | `Escape`                              | Clear selection / cancel crop or drag                            |
 | `Ctrl/Cmd+V`                          | Paste an image onto the selected component; when the OS clipboard has no image, paste the copied marking instead |
 
+Every shortcut in this table also works in a [separate Board Mapping window](board-mapping.md#board-mapping-in-its-own-window), and so do Save, Undo and Redo from the global table above — they act on the project, history and file the two windows share.
+
 ## Visual Editor
 
 | Keys                                      | Action                                                |

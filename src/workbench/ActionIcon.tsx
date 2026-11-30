@@ -10,6 +10,13 @@ export function ActionIcon(props: { name: string }) {
       <Match when={/^place zone$/i.test(props.name)}><path d="M10 4l6 4.5-2.3 7H6.3L4 8.5z" /></Match>
       <Match when={/^place via$/i.test(props.name)}><><circle cx="10" cy="10" r="6.2" /><circle cx="10" cy="10" r="2.6" /></></Match>
       <Match when={/^place component$/i.test(props.name)}><><rect x="5.5" y="5.5" width="9" height="9" /><path d="M5.5 8.5h-2M5.5 11.5h-2M14.5 8.5h2M14.5 11.5h2M8.5 5.5v-2M11.5 5.5v-2M8.5 14.5v2M11.5 14.5v2" /></></Match>
+      {/* Detached panel window (docs/decisions/0017): the panel leaves through
+          the corner of a frame; "Show window" raises a frame, "Move back" is
+          an arrow re-entering one. Specific, so they precede the generic
+          open/show matches below. */}
+      <Match when={/^open in new window$/i.test(props.name)}><path d="M3 8v9h12v-5M11 3h6v6M8 12l9-9" /></Match>
+      <Match when={/^show window$/i.test(props.name)}><path d="M3 6h14v10H3zM10 15V9M7.5 11.5L10 9l2.5 2.5" /></Match>
+      <Match when={/^move back$/i.test(props.name)}><path d="M3 6h14v10H3zM3 11h9M9.5 8.5L12 11l-2.5 2.5" /></Match>
       {/* Overlay-family visibility (Visual Editor toolbar): each element
           glyph gains the Hide slash while its family is hidden, mirroring
           the View/Hide eye pair. */}

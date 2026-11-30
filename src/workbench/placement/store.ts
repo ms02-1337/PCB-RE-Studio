@@ -19,6 +19,7 @@ import type { AssetInfo, Board, Component, ComponentType, Point, ProjectDoc, Sha
 import { normalizeMappingTabs, UNASSIGNED_TYPE_ID } from "./projectDoc";
 import { moveShape, alignOffset, alignReference, bbox, matchShapeSize, rotateShape, shapeKind, type AlignMode, type SizeMatchMode } from "./geometry";
 import { nextRefdes, duplicateRefdes, refdesNumber } from "./refdes";
+import { uid } from "./ids";
 import { displaySize, effectiveBoardTransform } from "./boardTransform";
 import { buildProjectHtml } from "./htmlExport";
 import { collectAssetUsages, type AssetUsage } from "../issues";
@@ -116,12 +117,6 @@ function fileBaseName(path: string): string {
   return file.replace(/\.[^.]+$/, "") || "Untitled";
 }
 
-let uidCounter = 0;
-function uid(prefix: string): string {
-  uidCounter += 1;
-  return `${prefix}-${uidCounter}-${Math.random().toString(36).slice(2, 8)}`;
-}
-
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : "Unknown error";
 }
@@ -156,12 +151,51 @@ export function clockText(savedAt?: string): string {
   return `${pad(used.getHours())}:${pad(used.getMinutes())}:${pad(used.getSeconds())}`;
 }
 
+/** Mirror port of a replica store (docs/decisions/0017-detached-board-mapping-window.md):
+ * the detached window's store receives the authority's document, save state
+ * and history flags through these setters instead of producing them itself. */
+export interface ReplicaPort {
+  /** Adopts an authoritative document: a new project session resets the
+   * view-state like a load does; the same session keeps it (resync). */
+  adopt(doc: ProjectDoc | null, path: string | null, session: number): void;
+  /** Replaces the document with an in-session update (patched or local). */
+  setDocument(doc: ProjectDoc): void;
+  setPath(path: string | null): void;
+  setSaveState(state: SaveState): void;
+  setStatusMessage(message: string): void;
+  /** Mirrors the authority's history flags. A frame carries only what changed
+   * there, so either flag may arrive alone; the other one stays as it is. */
+  setHistory(flags: { canUndo?: boolean; canRedo?: boolean }): void;
+}
+
+export interface PlacementStoreOptions {
+  /** Replica mode for a detached panel window: no autosave, no history, no
+   * project lifecycle and no electrical worker - the main window owns all of
+   * those and this store mirrors them through the `replica` port. */
+  replica?: boolean;
+}
+
 export function createPlacementStore(
   deps: Partial<PlacementBridge> = {},
   assets: PlacementAssets = defaultAssets,
   worker?: () => WorkerPort,
+  options: PlacementStoreOptions = {},
 ) {
+  const replica = Boolean(options.replica);
   const api: PlacementBridge = { ...defaultBridge(), ...deps };
+  if (replica) {
+    // Only the authority may touch the project file; a stray call surfaces
+    // as an honest panel error instead of a second writer.
+    const refused = async (): Promise<never> => {
+      throw new Error("This action runs in the main window.");
+    };
+    for (const key of [
+      "newProject", "openProject", "importProjectCopy", "save", "saveAs", "close",
+      "projectExportCopy", "projectDelete",
+    ] as const) {
+      Object.assign(api, { [key]: refused });
+    }
+  }
   const [doc, setDoc] = createSignal<ProjectDoc | null>(null);
   const [projectPath, setProjectPath] = createSignal<string | null>(null);
   const [projectSession, setProjectSession] = createSignal(0);
@@ -200,6 +234,12 @@ export function createPlacementStore(
   const HISTORY_LIMIT = 60;
   const refreshHistory = () => { setCanUndo(undoStack.length > 0); setCanRedo(redoStack.length > 0); };
   const clearHistory = () => { undoStack.length = 0; redoStack.length = 0; refreshHistory(); };
+  /** Replica mode mirrors the authority's history flags (the local stacks
+   * stay empty); each flag is written only when the frame carries it. */
+  const setHistory = (flags: { canUndo?: boolean; canRedo?: boolean }) => {
+    if (flags.canUndo !== undefined) setCanUndo(flags.canUndo);
+    if (flags.canRedo !== undefined) setCanRedo(flags.canRedo);
+  };
   const assetReferences = (value: ProjectDoc) => [...new Set([
     ...value.boards.map((board) => board.assetHash),
     ...(value.visualEditor?.pcbs.flatMap((pcb) => pcb.images.map((image) => image.assetHash)) ?? []),
@@ -215,7 +255,7 @@ export function createPlacementStore(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let autosaveDeadline: number | undefined;
   let mutationCount = 0;
-  const autosaveSettings = { enabled: true, delayMs: AUTOSAVE_DELAY_MS };
+  const autosaveSettings = { enabled: !replica, delayMs: AUTOSAVE_DELAY_MS };
   // Tail of the save queue: every save (autosave, Ctrl+S, save-as) runs after
   // the previous one settles, so two saves never overlap and the saving state
   // stays accurate. Jobs handle their own errors; the chain never rejects.
@@ -245,9 +285,10 @@ export function createPlacementStore(
   };
 
   /** Runtime autosave configuration: clamp the delay, then reschedule (or
-   * drop) the pending timer so a dirty document still saves on schedule. */
+   * drop) the pending timer so a dirty document still saves on schedule.
+   * A replica never saves, so it stays disabled there. */
   function configureAutosave(config: { enabled?: boolean; delayMs?: number }): void {
-    if (config.enabled !== undefined) autosaveSettings.enabled = config.enabled;
+    if (config.enabled !== undefined && !replica) autosaveSettings.enabled = config.enabled;
     if (config.delayMs !== undefined) {
       autosaveSettings.delayMs = clamp(config.delayMs, MIN_AUTOSAVE_DELAY_MS, MAX_AUTOSAVE_DELAY_MS);
     }
@@ -259,6 +300,8 @@ export function createPlacementStore(
     dirty = true;
     mutationCount += 1;
     if (saving) pendingSave = true;
+    // A replica mirrors save state and status from the authority's frames.
+    if (replica) return;
     setSaveState("dirty");
     setStatusMessage("Unsaved changes");
     if (autosaveSettings.enabled) scheduleAutosave();
@@ -273,6 +316,7 @@ export function createPlacementStore(
   }
 
   async function runSave(job: () => Promise<SaveResult>, rememberPath: boolean): Promise<void> {
+    if (replica) return;
     await serializeSave(async () => {
       if (!doc()) return;
       saving = true;
@@ -322,7 +366,7 @@ export function createPlacementStore(
   /** Manual save with the UI-side refdes guards, mirroring the backend
    * validator: no blank component IDs, no duplicates. */
   async function requestSave(): Promise<void> {
-    if (!doc()) return;
+    if (replica || !doc()) return;
     const blank = doc()!.components.filter((component) => !component.refdes.trim()).length;
     if (blank > 0) {
       setSaveState("error");
@@ -365,12 +409,13 @@ export function createPlacementStore(
   }
 
   /** Runs a dialog-backed flow, surfacing failures through `panelError`. */
-  async function guarded(action: () => Promise<void>): Promise<void> {
+  async function guarded<T>(action: () => Promise<T>): Promise<T | undefined> {
     setPanelError("");
     try {
-      await action();
+      return await action();
     } catch (error) {
       setPanelError(error instanceof Error ? error.message : "The operation could not be completed.");
+      return undefined;
     }
   }
 
@@ -483,18 +528,24 @@ export function createPlacementStore(
 
   const closeProjectFlow = () => guarded(closeProject);
 
-  const addBoardFlow = () =>
-    guarded(async () => {
+  /** Picks and imports a board image - the picker, the asset import and the
+   * size read - without changing the document yet. Null when nothing was
+   * picked or the project changed meanwhile; a failure is reported like any
+   * flow's. A detached panel window runs this part itself (the dialog belongs
+   * to its window) and forwards the two document mutations instead, see
+   * placement/replicaStore.ts. */
+  const importBoardImage = () =>
+    guarded(async (): Promise<NewBoard | null> => {
       const session = projectSession();
       const tabId = activeMappingTab()?.id;
       const valid = () => projectSession() === session && activeMappingTab()?.id === tabId && Boolean(doc());
-      if (!valid()) return;
+      if (!valid()) return null;
       const path = await pickImageImport();
-      if (!path || !valid()) return;
+      if (!path || !valid()) return null;
       const asset = await assets.importAsset(path);
-      if (!valid()) return;
+      if (!valid()) return null;
       const buffer = await assets.readAsset(asset.hash);
-      if (!valid()) return;
+      if (!valid()) return null;
       if (typeof createImageBitmap !== "function") {
         throw new Error("Board images are available in the desktop app.");
       }
@@ -502,10 +553,17 @@ export function createPlacementStore(
       const width = bitmap.width;
       const height = bitmap.height;
       bitmap.close();
-      if (!valid()) return;
+      if (!valid()) return null;
       if (!width || !height) throw new Error("The image has no usable dimensions.");
-      registerAsset(asset);
-      addBoard({ name: fileBaseName(path), asset, width, height });
+      return { name: fileBaseName(path), asset, width, height };
+    });
+
+  const addBoardFlow = () =>
+    guarded(async () => {
+      const board = await importBoardImage();
+      if (!board) return;
+      registerAsset(board.asset);
+      addBoard(board);
     });
 
   /** Exports a standalone HTML report. Never touches saveState/dirty - the
@@ -696,6 +754,13 @@ export function createPlacementStore(
     }
     next = shareDocument(current, next);
     if (next === current) return;
+    // A replica keeps no history: the authority owns undo/redo and the
+    // replica mirrors canUndo/canRedo from its frames.
+    if (replica) {
+      setDoc(next);
+      markDirty();
+      return;
+    }
     // Asset GC runs on save. History never resurrects blobs that may have
     // been collected: crossing an asset-reference boundary clears history.
     if (assetReferences(next) !== assetReferences(current)) clearHistory();
@@ -808,7 +873,7 @@ export function createPlacementStore(
    * in-flight save so saves never overlap. A successful save-as records the
    * new target as the most recent project. */
   async function saveProjectAs(path: string): Promise<void> {
-    if (!doc()) return;
+    if (replica || !doc()) return;
     if (electrical.queue().length && !await electrical.flush()) return;
     let current: ProjectDoc | null = null;
     let snapshot: ProjectDoc | null = null;
@@ -1442,6 +1507,7 @@ export function createPlacementStore(
   const electrical = createElectricalService({
     boards: () => doc()?.visualEditor?.pcbs ?? [], session: projectSession,
     commit: pcb => replaceValidatedPcb(pcb), commitMany: replaceValidatedPcbs, status: setStatusMessage, worker,
+    disabled: replica,
   });
   const committedActivePcb = visual.activePcb;
   visual.activePcb = () => {
@@ -1505,8 +1571,37 @@ export function createPlacementStore(
       setVisualLoadingMessage(null);
     }
   });
+  /** Present in replica mode only; see ReplicaPort. */
+  const replicaPort: ReplicaPort | undefined = replica ? {
+    adopt(loaded, path, session) {
+      autosaveDeadline = undefined;
+      answerConfirmation(false);
+      clearHistory();
+      componentClipboard = null;
+      setPendingPlacement(null);
+      clearTimer();
+      dirty = false;
+      pendingSave = false;
+      const fresh = session !== projectSession();
+      setProjectSession(session);
+      setDoc(loaded);
+      setProjectPath(path);
+      if (fresh) {
+        setSelectedIds([]);
+        setBoardSelected(false);
+        setTool("select");
+        setCropDraft(null);
+      }
+    },
+    setDocument: setDoc,
+    setPath: setProjectPath,
+    setSaveState,
+    setStatusMessage,
+    setHistory,
+  } : undefined;
   return {
     visual, electrical, finishElectricalBeforeLeave, addVisualImageFlow, visualLoadingMessage,
+    replica: replicaPort,
     undo, redo, canUndo: () => electrical.queue().length > 0 || canUndo(), canRedo: () => !electrical.queue().length && canRedo(), sceneComponents,
     doc,
     projectPath,
@@ -1515,6 +1610,9 @@ export function createPlacementStore(
     statusMessage,
     statusAction,
     panelError,
+    /** Shows (or, with "", clears) a failure in the panel's error banner -
+     * the one surface for panel-window failures too, see App.tsx. */
+    setPanelError,
     pendingConfirmation,
     answerConfirmation,
     tool,
@@ -1542,6 +1640,7 @@ export function createPlacementStore(
     saveAsFlow,
     closeProjectFlow,
     addBoardFlow,
+    importBoardImage,
     exportHtmlFlow,
     exportCopyFlow,
     deleteProjectFlow,

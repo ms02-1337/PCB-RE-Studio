@@ -283,3 +283,46 @@ it("surfaces flow failures as panel errors", async () => {
     expect(screen.getByRole("alert").textContent).toBe("The file picker could not be opened."),
   );
 });
+
+it("offers a separate window only to a host that asked, with a project, in the desktop app", async () => {
+  const name = "Open Board Mapping in a new window";
+  // A host without window support (a single-window layout) gets no button.
+  const bare = makeStore(doc());
+  await waitFor(() => expect(bare.doc()).toBeTruthy());
+  const plain = render(() => <PlacementPanel store={bare} onOpenProjectsTab={vi.fn()} />);
+  expect(screen.queryByRole("button", { name })).toBeNull();
+  plain.unmount();
+
+  // Browser preview: present but disabled, and it says why.
+  mocks.isTauri.mockReturnValue(false);
+  const onDetach = vi.fn();
+  const preview = render(() => <PlacementPanel store={bare} onDetach={onDetach} onOpenProjectsTab={vi.fn()} />);
+  const inPreview = screen.getByRole("button", { name }) as HTMLButtonElement;
+  expect(inPreview.disabled).toBe(true);
+  expect(inPreview.getAttribute("title")).toBe("Separate windows are available in the desktop app.");
+  fireEvent.click(inPreview);
+  expect(onDetach).not.toHaveBeenCalled();
+  preview.unmount();
+
+  // No project: disabled as well.
+  mocks.isTauri.mockReturnValue(true);
+  const empty = render(() => <PlacementPanel store={makeStore()} onDetach={onDetach} onOpenProjectsTab={vi.fn()} />);
+  expect((screen.getByRole("button", { name }) as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.getByRole("button", { name }).getAttribute("title")).toBe(
+    "Open or create a project to use a separate window",
+  );
+  empty.unmount();
+
+  // Icon-only: the tooltip carries the explanation, the name the meaning.
+  render(() => <PlacementPanel store={bare} onDetach={onDetach} onOpenProjectsTab={vi.fn()} />);
+  const button = screen.getByRole("button", { name }) as HTMLButtonElement;
+  expect(button.disabled).toBe(false);
+  expect(button.textContent?.trim()).toBe("");
+  expect(button.getAttribute("title")).toBe(
+    "Show Board Mapping in its own window, e.g. on a second monitor",
+  );
+  // The last header action, after Save.
+  expect(button.parentElement!.lastElementChild).toBe(button);
+  fireEvent.click(button);
+  expect(onDetach).toHaveBeenCalledTimes(1);
+});

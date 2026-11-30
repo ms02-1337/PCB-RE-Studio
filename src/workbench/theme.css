@@ -1228,3 +1228,41 @@ h1 {
 .canvas-wrap > canvas:focus-visible {
   outline: none;
 }
+
+/* Detached Board Mapping window (docs/decisions/0017): the main window's
+   frameless chrome with a narrower left tool group, so the centered title
+   keeps less clearance; its lone tab is a label, not a control. */
+.mapping-window .title-tools > .title-move-back {
+  width: auto;
+  flex: 0 0 auto;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.mapping-window .window-title {
+  padding: 0 150px;
+}
+.mapping-tab-label {
+  display: inline-flex;
+  align-items: center;
+  padding: 7px 18px;
+  border-right: 1px solid var(--border);
+  border-bottom: 2px solid var(--indicator);
+  background: var(--bg);
+  color: var(--text);
+  white-space: nowrap;
+  font-size: 12px;
+}
+.mapping-connection {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--muted);
+}
+/* The main window did not answer: a guest's honest failure state. */
+.mapping-connection[role="alert"] {
+  flex-direction: column;
+  color: var(--danger);
+}

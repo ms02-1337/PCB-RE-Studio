@@ -1241,3 +1241,51 @@ td.pl-cl-images {
   padding-top: 6px;
   padding-bottom: 6px;
 }
+
+/* Detach button (docs/decisions/0017): the last header action, icon-only with
+   a tooltip and accessible name; a hairline separates it from the Save
+   button it follows. */
+.pl-actions > .pl-detach-button {
+  margin-left: 4px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+.pl-detach-button .action-icon {
+  margin-right: 0;
+}
+/* Board Mapping tab while the panel lives in its own window: a centered
+   notice with the two ways back. */
+.pl-detached {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  text-align: center;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.pl-detached h2 {
+  margin: 0;
+  font-size: 13px;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+}
+.pl-detached p {
+  margin: 0;
+  max-width: 52ch;
+}
+.pl-detached .pl-empty-actions {
+  margin-top: 6px;
+}
+/* A window action that failed shows in the panel's banner, inside the notice. */
+.pl-detached .pl-panel-error {
+  padding: 6px 12px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+}

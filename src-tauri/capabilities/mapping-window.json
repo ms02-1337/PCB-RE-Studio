@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "mapping-window",
+  "description": "Detached Board Mapping window: frameless window controls (incl. its own title), panel-link events and native open/save pickers for images and HTML export; no window creation, no focus on other windows and no event emission (the relay is a command). Custom app commands are not capability-gated: the replica store keeps the project lifecycle in the main window.",
+  "windows": ["mapping"],
+  "permissions": [
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-close",
+    "core:window:allow-start-dragging",
+    "core:window:allow-is-maximized",
+    "core:window:allow-set-title",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "dialog:allow-open",
+    "dialog:allow-save"
+  ]
+}

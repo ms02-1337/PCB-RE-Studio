@@ -37,7 +37,8 @@ function preview(): ProjectBridgeError {
   return new ProjectBridgeError("preview_unavailable", PREVIEW_MESSAGE);
 }
 
-function normalize(error: unknown, fallback: string): ProjectBridgeError {
+/** Normalizes a native failure to a ProjectBridgeError with a typed code. */
+export function bridgeError(error: unknown, fallback: string): ProjectBridgeError {
   if (error instanceof ProjectBridgeError) return error;
   if (error && typeof error === "object" && "message" in error) {
     const raw = error as { code?: unknown; message?: unknown; detail?: unknown };
@@ -55,7 +56,7 @@ async function call<T>(command: string, payload: Record<string, unknown>, fallba
   try {
     return await invoke<T>(command, payload);
   } catch (error) {
-    throw normalize(error, fallback);
+    throw bridgeError(error, fallback);
   }
 }
 
