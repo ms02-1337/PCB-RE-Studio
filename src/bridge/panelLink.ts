@@ -1,4 +1,5 @@
-// Detached panel windows (docs/decisions/0017-detached-board-mapping-window.md).
+// Detached panel windows (docs/decisions/0017-detached-board-mapping-window.md,
+// docs/decisions/0018-detached-schematic-window-and-cross-probe.md).
 // Rust creates, shows and closes the guest windows and relays the JSON
 // messages through which the main window stays the single document
 // authority; this bridge only names those commands. Browser preview throws
@@ -6,14 +7,25 @@
 
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { bridgeError, ProjectBridgeError } from "./project";
 
-/** A panel that can live in its own window. */
-export type PanelId = "mapping";
+/** The panels that can live in their own window; each is its window label. */
+export const PANEL_IDS = ["mapping", "schematic"] as const;
+export type PanelId = (typeof PANEL_IDS)[number];
 /** Relay addressees: the authoritative main window or a known guest. */
 export type PanelTarget = "main" | PanelId;
 export const MAPPING_PANEL: PanelId = "mapping";
+export const SCHEMATIC_PANEL: PanelId = "schematic";
 export const MAIN_WINDOW_TARGET = "main" as const;
+/** Prefix of the event every window listens on; Rust completes it with the
+ * recipient's label, so a window only receives what was addressed to it. */
+export const LINK_EVENT_PREFIX = "panel-link:";
+
+/** Type guard for untrusted input (a relayed message's `from`). */
+export function isPanelId(value: unknown): value is PanelId {
+  return typeof value === "string" && (PANEL_IDS as readonly string[]).includes(value);
+}
 
 /** A relayed message as received: a JSON object with a string `kind`. The
  * workbench layer owns the concrete shapes and validates them on receipt
@@ -71,9 +83,11 @@ async function subscribe<T>(
   }
 }
 
-/** Receives relayed messages addressed to this window. */
+/** Receives relayed messages addressed to this window: the event is named
+ * after the window's own label, read synchronously before any IPC. */
 export function listenPanelMessages(handler: (message: PanelMessage) => void): Promise<UnlistenFn> {
-  return subscribe<PanelMessage>("panel-link", handler, "The panel link could not be started.");
+  const address = isTauri() ? getCurrentWindow().label : MAIN_WINDOW_TARGET;
+  return subscribe<PanelMessage>(`${LINK_EVENT_PREFIX}${address}`, handler, "The panel link could not be started.");
 }
 
 /** Receives the label of each guest window that was destroyed. */

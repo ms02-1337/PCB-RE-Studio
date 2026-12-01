@@ -1,6 +1,8 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, fireEvent, within, waitFor } from "@solidjs/testing-library";
-import { createPlacementStore } from "../placement/store";
+import { createSignal } from "solid-js";
+import { createPlacementStore, type CrossProbe } from "../placement/store";
+import { fixtureComponent } from "../electrical/testFixtures";
 import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
 import { VisualPanel } from "./VisualPanel";
 import { centerBoxOn } from "./VisualCanvas";
@@ -73,7 +75,11 @@ it("shows the tool toolbar with gated enablement and independent PCB tabs", () =
   expect(within(tools).getByRole("heading", { name: "Visual Editor" })).toBeTruthy();
   const buttons = within(tools).getAllByRole("button");
   // The copper placement tools are icon-only (aria-labels carry their names).
-  expect(buttons.map((button) => button.textContent)).toEqual(["", "", "", "", "", "Measure", "Calibrate", "Rotate", "Align", "Crop", "Resize", "Deskew", "", "", "", "", "", "", "", "", ""]);
+  expect(buttons.map((button) => button.textContent)).toEqual([
+    "", "", "", "", "",
+    "Measure", "Calibrate", "Rotate", "Align", "Crop", "Resize", "Deskew",
+    "", "", "", "▾", "",
+  ]);
   expect(within(tools).getAllByRole("button").slice(0, 5).map((button) => button.getAttribute("aria-label"))).toEqual(["Select", "Place trace", "Place zone", "Place via", "Place component"]);
   // Measure is always enabled; the photograph tools stay gated.
   expect(buttons[5].hasAttribute("disabled")).toBe(false);
@@ -87,21 +93,36 @@ it("shows the tool toolbar with gated enablement and independent PCB tabs", () =
   expect(within(tools).getByRole("button", { name: "Flip view horizontally" }).hasAttribute("disabled")).toBe(false);
   expect(within(tools).getByRole("button", { name: "Flip view vertically" }).hasAttribute("disabled")).toBe(false);
   expect(within(tools).getByRole("button", { name: "Flip board view" }).hasAttribute("disabled")).toBe(false);
-  // Overlay visibility toggles sit after the view mirrors, unpressed by default.
+
+  // Overlay visibility and transparency dropdown button in the toolbar.
+  const overlaysBtn = within(tools).getByRole("button", { name: "Overlays and transparency" });
+  expect(overlaysBtn.hasAttribute("disabled")).toBe(false);
+  expect(overlaysBtn.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(overlaysBtn);
+  expect(overlaysBtn.getAttribute("aria-expanded")).toBe("true");
+
+  // Overlay visibility toggles sit inside the dropdown, unpressed by default.
   for (const name of ["components", "traces", "vias", "zones"]) {
-    const toggle = within(tools).getByRole("button", { name: `Hide ${name}` });
+    const toggle = screen.getByRole("button", { name: `Hide ${name}` });
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     expect(toggle.hasAttribute("disabled")).toBe(false);
   }
-  // The labels toggle hides references/footprint text: view-only, unpressed
+  // The references toggle hides references/footprint text: view-only, unpressed
   // by default, and flips its accessible name like the overlay family.
-  const labels = within(tools).getByRole("button", { name: "Hide labels" });
+  const labels = screen.getByRole("button", { name: "Hide references" });
   expect(labels.hasAttribute("disabled")).toBe(false);
   fireEvent.click(labels);
   expect(labels.getAttribute("aria-pressed")).toBe("true");
-  expect(within(tools).getByRole("button", { name: "Show labels" })).toBe(labels);
-  fireEvent.click(within(tools).getByRole("button", { name: "Show labels" }));
+  expect(screen.getByRole("button", { name: "Show references" })).toBe(labels);
+  fireEvent.click(screen.getByRole("button", { name: "Show references" }));
   expect(labels.getAttribute("aria-pressed")).toBe("false");
+
+  // Opacity sliders exist for all overlays and master "All elements".
+  const masterSlider = screen.getByRole("slider", { name: "All overlays opacity" });
+  expect(masterSlider).toBeTruthy();
+  fireEvent.input(masterSlider, { target: { value: "50" } });
+  expect(screen.getByRole("slider", { name: "traces opacity" })).toHaveProperty("value", "50");
+
   expect(screen.getByRole("complementary", { name: "Selection details" }).textContent).toContain("Calibrate the PCB");
   // Collapsing the Images sidebar hides the heading Add image button.
   fireEvent.click(screen.getByRole("button", { name: "Hide images" }));
@@ -620,4 +641,205 @@ it("centers a world box in view with the zoom clamped", () => {
   const wide = centerBoxOn({ left: 0, right: 1000, top: 0, bottom: 1000 }, 200, 200);
   expect(wide.scale).toBeCloseTo(120 / 1000, 6);
   expect(wide.offsetX + 500 * wide.scale).toBeCloseTo(100, 4);
+});
+
+describe("cross-probe between the Visual Editor and the Schematic", () => {
+  /** The harness board with four resistors at 10 px/mm: R1 at world
+   * (100, 100) and R2 30 px below it, both on screen at the default camera
+   * (scale 1, +30/+30); R3 at (2000, 2000) and R4 30 px below it, far off
+   * it. The canvas is 800×600. The camera is observed through where a
+   * neighbour sits on screen afterwards: a click there selects it, and that
+   * is reported. */
+  function probeFixture(shown?: () => boolean) {
+    const pcb = store.visual.activePcb()!;
+    const front = pcb.layers[0];
+    const at = (id: string, reference: string, x: number, y: number) => ({ ...fixtureComponent(id, reference), x, y, layerId: front });
+    store.visual.replacePcb({ ...pcb, pxPerMm: 10, components: [
+      at("a", "R1", 100, 100), at("b", "R2", 100, 130), at("c", "R3", 2000, 2000), at("d", "R4", 2000, 2030),
+    ] });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+    const view = render(() => <VisualPanel store={store} active={shown ? shown() : true} />);
+    const canvas = view.container.querySelector("canvas")!;
+    Object.defineProperties(canvas, {
+      setPointerCapture: { value: vi.fn() }, hasPointerCapture: { value: () => false }, releasePointerCapture: { value: vi.fn() },
+    });
+    const click = (x: number, y: number, shiftKey = false) => {
+      for (const type of ["pointerdown", "pointerup"]) {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y, shiftKey });
+        Object.defineProperty(event, "pointerId", { value: 1 });
+        fireEvent(canvas, event);
+      }
+    };
+    /** What the Schematic reports: a probe of the active session and board,
+     * unless overridden. */
+    const fromSchematic = (componentIds: string[], intent: CrossProbe["intent"] = "select", over: Partial<CrossProbe> = {}) => {
+      const probe: CrossProbe = { session: store.projectSession(), pcbId: store.visual.activePcb()!.id, componentIds, source: "schematic", intent, ...over };
+      store.setCrossProbe(probe);
+      return probe;
+    };
+    /** The reference of the one selected component, or null. */
+    const inspected = () =>
+      (screen.queryByLabelText("Component reference") as HTMLInputElement | null)?.value ?? null;
+    return { click, fromSchematic, inspected };
+  }
+  it("reports what the canvas selects to the Schematic, and an emptied selection", () => {
+    const { click, inspected } = probeFixture();
+    click(130, 130); // R1
+    expect(inspected()).toBe("R1");
+    expect(store.crossProbe()).toEqual({ session: store.projectSession(), pcbId: store.visual.activePcb()!.id, componentIds: ["a"], source: "visual", intent: "select" });
+    click(130, 160, true); // + R2
+    expect(store.crossProbe()).toMatchObject({ componentIds: ["a", "b"], intent: "select" });
+    click(400, 400); // empty canvas
+    expect(inspected()).toBeNull();
+    expect(store.crossProbe()).toMatchObject({ componentIds: [], source: "visual" });
+  });
+  it("selects what the Schematic selected without answering, moving the camera only for what is out of view", () => {
+    const { click, fromSchematic, inspected } = probeFixture();
+    // On screen: selected, and the camera stays (R2 is where it was).
+    const near = fromSchematic(["a"]);
+    expect(inspected()).toBe("R1");
+    expect(store.crossProbe()).toBe(near);
+    click(130, 160);
+    expect(store.crossProbe()).toMatchObject({ componentIds: ["b"], source: "visual" });
+    // Off screen: centered at the same zoom (R4 stays 30 px under R3).
+    const far = fromSchematic(["c"]);
+    expect(inspected()).toBe("R3");
+    expect(store.crossProbe()).toBe(far);
+    click(400, 330);
+    expect(store.crossProbe()).toMatchObject({ componentIds: ["d"], source: "visual" });
+    // An explicit jump frames its target: "go to element" zooms to 8×.
+    const jump = fromSchematic(["a"], "locate");
+    expect(inspected()).toBe("R1");
+    expect(store.crossProbe()).toBe(jump);
+    click(400, 540); // R2, 30 × 8 px under the centered R1
+    expect(store.crossProbe()).toMatchObject({ componentIds: ["b"], source: "visual" });
+  });
+  it("ignores probes of another project session or board", () => {
+    const { click, fromSchematic, inspected } = probeFixture();
+    click(130, 130); // R1, selected here
+    fromSchematic(["c"], "select", { session: store.projectSession() + 1 });
+    const elsewhere = fromSchematic(["c"], "locate", { pcbId: "another-board" });
+    expect(inspected()).toBe("R1"); // untouched
+    expect(store.crossProbe()).toBe(elsewhere);
+    // The camera never moved for it: R2 is still at its default position.
+    click(130, 160);
+    expect(inspected()).toBe("R2");
+    expect(store.crossProbe()).toMatchObject({ componentIds: ["b"], source: "visual" });
+  });
+  it("frames a probe that arrived while hidden once shown", () => {
+    const [shown, setShown] = createSignal(false);
+    const { click, fromSchematic, inspected } = probeFixture(shown);
+    const jump = fromSchematic(["c"], "locate");
+    expect(inspected()).toBe("R3"); // selected at once; framed only once shown
+    expect(store.crossProbe()).toBe(jump);
+    setShown(true);
+    click(400, 540); // R4, 30 × 8 px under the centered R3
+    expect(inspected()).toBe("R4");
+    expect(store.crossProbe()).toMatchObject({ componentIds: ["d"], source: "visual" });
+  });
+});
+
+describe("element clipboard (copy, ghost paste, duplicate)", () => {
+  /** The harness board with R1 at world (100, 100) and R2 30 px below it at
+   * the default camera (scale 1, +30/+30): R1 on screen at (130, 130), R2 at
+   * (130, 160). The canvas is 800×600, so an armed ghost with no pointer
+   * history arms at its centre, world (370, 270). */
+  function pasteFixture() {
+    const pcb = store.visual.activePcb()!;
+    const front = pcb.layers[0];
+    const at = (id: string, reference: string, x: number, y: number) => ({ ...fixtureComponent(id, reference), x, y, layerId: front });
+    store.visual.replacePcb({ ...pcb, pxPerMm: 10, components: [at("a", "R1", 100, 100), at("b", "R2", 100, 130)] });
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 800, 600));
+    const view = render(() => <VisualPanel store={store} active={true} />);
+    const canvas = view.container.querySelector("canvas")!;
+    Object.defineProperties(canvas, {
+      setPointerCapture: { value: vi.fn() }, hasPointerCapture: { value: () => false }, releasePointerCapture: { value: vi.fn() },
+    });
+    const click = (x: number, y: number) => {
+      for (const type of ["pointerdown", "pointerup"]) {
+        const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y });
+        Object.defineProperty(event, "pointerId", { value: 1 });
+        fireEvent(canvas, event);
+      }
+    };
+    const move = (x: number, y: number) => fireEvent.pointerMove(canvas, { clientX: x, clientY: y, pointerId: 1 });
+    const key = (key: string, mods: Record<string, unknown> = {}) =>
+      fireEvent.keyDown(canvas, { key, bubbles: true, cancelable: true, ...mods });
+    const menu = (x: number, y: number) => fireEvent.contextMenu(canvas, { clientX: x, clientY: y });
+    /** The hint banners and toasts share role="status"; the paste banner is
+     * the one that says what a click will do. */
+    const banner = () => screen.queryAllByRole("status").map((el) => el.textContent).join(" ");
+    const inspected = () => (screen.queryByLabelText("Component reference") as HTMLInputElement | null)?.value ?? null;
+    const refs = () => store.visual.activePcb()!.components!.map((c) => c.reference);
+    return { click, move, key, menu, banner, inspected, refs };
+  }
+
+  it("pastes the copied selection where clicked, turned, through one undo entry", () => {
+    const { click, move, key, banner, inspected, refs } = pasteFixture();
+    click(130, 130); // select R1
+    key("c", { ctrlKey: true });
+    key("v", { ctrlKey: true });
+    expect(banner()).toContain("Click to paste");
+    move(430, 330); // the ghost rides to world (400, 300)
+    key("r"); // the ghost turns a quarter
+    click(430, 330); // place it there
+    expect(banner()).not.toContain("Click to paste");
+    // A lone part's centre rides the cursor: it lands exactly there, turned.
+    const copy = store.visual.activePcb()!.components!.find((c) => c.reference === "R3")!;
+    expect(copy).toMatchObject({ x: 400, y: 300, rotation: 90 });
+    expect(inspected()).toBe("R3"); // the copies are the selection
+    store.undo();
+    expect(refs()).toEqual(["R1", "R2"]); // one undo entry removed the paste
+  });
+
+  it("an empty clipboard refuses Ctrl+V, and Escape keeps the board untouched", () => {
+    const { click, key, banner, refs } = pasteFixture();
+    key("v", { ctrlKey: true }); // nothing copied yet
+    expect(banner()).not.toContain("Click to paste");
+    expect(refs()).toEqual(["R1", "R2"]);
+    click(130, 130); // select R1
+    key("c", { ctrlKey: true });
+    key("v", { ctrlKey: true });
+    expect(banner()).toContain("Click to paste");
+    key("Escape");
+    expect(banner()).not.toContain("Click to paste");
+    expect(refs()).toEqual(["R1", "R2"]); // nothing placed
+    key("v", { ctrlKey: true }); // the copy survives the cancel
+    expect(banner()).toContain("Click to paste");
+    key("Escape");
+  });
+
+  it("duplicate lands an offset copy at once, selected, from key and menu", () => {
+    const { click, key, menu, inspected, refs } = pasteFixture();
+    click(130, 130); // select R1
+    key("d", { ctrlKey: true });
+    expect(store.visual.activePcb()!.components!.find((c) => c.reference === "R3")).toMatchObject({ x: 112, y: 112 });
+    expect(inspected()).toBe("R3");
+    store.undo();
+    expect(refs()).toEqual(["R1", "R2"]);
+    // The menu command duplicates what a right-click selected just the same.
+    menu(130, 160); // on R2: selects it before showing the menu
+    expect(inspected()).toBe("R2");
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Duplicate/ }));
+    expect(store.visual.activePcb()!.components!.find((c) => c.reference === "R3")).toMatchObject({ x: 112, y: 142 });
+    expect(inspected()).toBe("R3");
+  });
+
+  it("the menu copies and pastes, with Paste disabled while nothing is copied", () => {
+    const { click, menu, banner, inspected } = pasteFixture();
+    menu(130, 160); // right-click R2 unselected: it joins the selection first
+    expect(inspected()).toBe("R2");
+    const pasteItem = () => screen.getByRole("menuitem", { name: /^Paste/ }) as HTMLButtonElement;
+    expect(pasteItem().disabled).toBe(true); // nothing copied yet
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Copy/ }));
+    expect(inspected()).toBe("R2"); // the menu closed, the selection stayed
+    menu(400, 300); // empty space this time
+    expect(pasteItem().disabled).toBe(false);
+    fireEvent.click(pasteItem()); // arms the ghost where the menu opened
+    expect(banner()).toContain("Click to paste");
+    click(530, 530); // world (500, 500)
+    const copy = store.visual.activePcb()!.components!.find((c) => c.reference === "R3")!;
+    expect(copy).toMatchObject({ x: 500, y: 500 });
+    expect(inspected()).toBe("R3");
+  });
 });

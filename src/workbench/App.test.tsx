@@ -22,11 +22,12 @@ const mocks = vi.hoisted(() => ({
   projectDelete: vi.fn(),
   assetRead: vi.fn(),
 }));
-/** The panel-link bridge (detached Board Mapping window, docs/decisions/0017):
- * Rust's window commands are named here; the tests drive the relay by hand. */
+/** The panel-link bridge (detached panel windows, docs/decisions/0017 and
+ * 0018): Rust's window commands are named here; the tests drive the relay by
+ * hand, stamping each guest message with its sender as Rust does. */
 type RelayedMessage = { kind: string; session?: number; [key: string]: unknown };
 const panel = vi.hoisted(() => ({
-  openPanel: vi.fn<() => Promise<void>>(async () => undefined),
+  openPanel: vi.fn<(panel: string) => Promise<void>>(async () => undefined),
   closePanel: vi.fn<() => Promise<void>>(async () => undefined),
   focusMain: vi.fn<() => Promise<void>>(async () => undefined),
   send: vi.fn<(_target: string, _message: RelayedMessage) => Promise<void>>(async () => undefined),
@@ -34,8 +35,11 @@ const panel = vi.hoisted(() => ({
   listenClosed: vi.fn<(_handler: (label: string) => void) => Promise<() => void>>(async () => () => {}),
 }));
 vi.mock("../bridge/panelLink", () => ({
+  PANEL_IDS: ["mapping", "schematic"],
   MAPPING_PANEL: "mapping",
+  SCHEMATIC_PANEL: "schematic",
   MAIN_WINDOW_TARGET: "main",
+  isPanelId: (label: unknown) => label === "mapping" || label === "schematic",
   openPanelWindow: panel.openPanel,
   closePanelWindow: panel.closePanel,
   focusMainWindow: panel.focusMain,
@@ -116,6 +120,8 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.clearAllMocks();
+  // Hand-offs between panels (e.g. a pending replacement flow) never outlive a test.
+  sessionStorage.clear();
 });
 
 it("removes palette, sidebar and bottom panel and adds File/Edit/About menus", () => {
@@ -621,12 +627,14 @@ function mappingDocFixture(): ProjectDoc {
   return doc;
 }
 
-/** Captures what this window hands to Rust, so a test can play the guest. */
+/** Captures what this window hands to Rust, so a test can play the guest.
+ * Every detached panel installs a listener; Rust delivers each guest message
+ * to all of them, so the relay here reaches every link as well. */
 function wireGuest() {
-  let fromGuest!: (raw: unknown) => void;
+  const handlers: ((raw: unknown) => void)[] = [];
   let closed!: (label: string) => void;
   panel.listen.mockImplementation(async (handler: (raw: unknown) => void) => {
-    fromGuest = handler;
+    handlers.push(handler);
     return () => {};
   });
   panel.listenClosed.mockImplementation(async (handler: (label: string) => void) => {
@@ -634,14 +642,17 @@ function wireGuest() {
     return () => {};
   });
   return {
-    fromGuest: (raw: unknown) => fromGuest(raw),
+    fromGuest: (raw: unknown) => {
+      for (const handler of [...handlers]) handler(raw);
+    },
     closed: (label: string) => closed(label),
   };
 }
 
-/** Opens `doc` in the desktop app and lands on the Board Mapping tab. The
- * panel-link bridge is wired first: this window subscribes while mounting. */
-async function openInMappingTab(doc: ProjectDoc = docFixture()) {
+/** Opens `doc` in the desktop app and lands on `tab` (Board Mapping or the
+ * Schematic). The panel-link bridge is wired first: this window subscribes
+ * while mounting. */
+async function openInTab(tab: "Board Mapping" | "Schematic", doc: ProjectDoc = docFixture()) {
   const guest = wireGuest();
   mocks.isTauri.mockReturnValue(true);
   mocks.assetRead.mockResolvedValue(new ArrayBuffer(8));
@@ -651,15 +662,39 @@ async function openInMappingTab(doc: ProjectDoc = docFixture()) {
   fireEvent.click(screen.getByText("File", { selector: "summary" }));
   fireEvent.click(screen.getByRole("menuitem", { name: "Open…" }));
   await waitFor(() => expect(view.container.querySelector(".tab-save-badge")).toBeTruthy());
-  fireEvent.click(screen.getByRole("tab", { name: "Board Mapping" }));
-  await waitFor(() => expect(detachButton()).toBeTruthy());
+  fireEvent.click(screen.getByRole("tab", { name: tab }));
+  await waitFor(() =>
+    expect(tab === "Board Mapping" ? detachButton() : schematicDetachButton()).toBeTruthy(),
+  );
   return { view, guest };
 }
+const openInMappingTab = (doc?: ProjectDoc) => openInTab("Board Mapping", doc);
 
 const detachButton = () => screen.queryByRole("button", { name: "Open Board Mapping in a new window" });
 const notice = () => screen.queryByText("Board Mapping is open in a separate window");
 const mappingTab = () => screen.getByRole("tab", { name: "Board Mapping" });
-const frames = () => panel.send.mock.calls.filter(([, message]) => message.kind === "frame");
+const schematicDetachButton = () => screen.queryByRole("button", { name: "Open Schematic in a new window" });
+const schematicNotice = () => screen.queryByText("Schematic is open in a separate window");
+const schematicTab = () => screen.getByRole("tab", { name: "Schematic" });
+/** The Schematic panel itself (tab 3), present only while it is attached;
+ * the BOM and Nets panels share its host class. */
+const schematicPanel = (container: HTMLElement) => container.querySelector("#panel-3 .schematic-svg");
+const selectedTab = () => screen.getByRole("tab", { selected: true }).textContent?.trim();
+/** The frames this window streamed to `target` (a guest's name). */
+const frames = (target = "mapping") =>
+  panel.send.mock.calls.filter(([to, message]) => to === target && message.kind === "frame");
+/** An edit of the project metadata from `panel`'s guest: the simplest op a
+ * link replays, whatever panel made it. */
+const guestEdit = (guest: ReturnType<typeof wireGuest>, panel: string, session: number, description: string) =>
+  guest.fromGuest({
+    kind: "op",
+    from: panel,
+    session,
+    method: "updateProjectMeta",
+    args: pack([{ description }]),
+    ids: [],
+  });
+const described = () => (screen.getByLabelText("Description") as HTMLTextAreaElement).value;
 
 
 it("moves Board Mapping into a separate window, stays the authority, and takes the panel back", async () => {
@@ -679,7 +714,7 @@ it("moves Board Mapping into a separate window, stays the authority, and takes t
 
   // Nothing is streamed before the guest says hello; then it gets everything.
   expect(panel.send).not.toHaveBeenCalled();
-  guest.fromGuest({ kind: "hello" });
+  guest.fromGuest({ kind: "hello", from: "mapping" });
   await waitFor(() => expect(frames()).toHaveLength(1));
   const attach = frames()[0][1];
   expect(attach).toMatchObject({ session: 1, path: "C:\\proj\\demo.pcbre", doc: { name: "Demo board" } });
@@ -688,6 +723,7 @@ it("moves Board Mapping into a separate window, stays the authority, and takes t
   // streamed back: one document, this window's.
   guest.fromGuest({
     kind: "op",
+    from: "mapping",
     session: attach.session,
     method: "updateProjectMeta",
     args: [pack({ description: "Noted in the other window" })],
@@ -819,7 +855,7 @@ it("reveals a Board Mapping issue in the guest window while detached, and on the
   // guest selects and frames them.
   fireEvent.click(detachButton()!);
   await waitFor(() => expect(notice()).toBeTruthy());
-  guest.fromGuest({ kind: "hello" });
+  guest.fromGuest({ kind: "hello", from: "mapping" });
   await waitFor(() => expect(frames()).toHaveLength(1));
   const session = frames()[0][1].session;
   const opens = panel.openPanel.mock.calls.length;
@@ -832,4 +868,162 @@ it("reveals a Board Mapping issue in the guest window while detached, and on the
     componentIds: ["c1", "c2"],
   });
   expect(screen.queryByRole("dialog")).toBeNull();
+}, 20000);
+
+// ---- Detached Schematic window (docs/decisions/0018) ----
+
+it("moves the Schematic into a separate window, stays the authority, and takes the panel back", async () => {
+  const { view, guest } = await openInTab("Schematic");
+  expect(schematicDetachButton()!.getAttribute("title")).toContain("second monitor");
+  fireEvent.click(schematicDetachButton()!);
+  await waitFor(() => expect(panel.openPanel).toHaveBeenCalledWith("schematic"));
+  expect(panel.listen.mock.invocationCallOrder[0]).toBeLessThan(
+    panel.openPanel.mock.invocationCallOrder[0],
+  );
+  // The panel left this window; its tab stays where it was and says where.
+  // Board Mapping is not this window's to give away: it stays, still detachable.
+  await waitFor(() => expect(schematicNotice()).toBeTruthy());
+  expect(schematicDetachButton()).toBeNull();
+  expect(schematicPanel(view.container)).toBeNull();
+  expect(schematicTab().getAttribute("aria-selected")).toBe("true");
+  expect(view.container.querySelector('.placement-host [role="application"]')).toBeTruthy();
+
+  // Nothing is streamed before the guest says hello; then it gets everything,
+  // addressed to it alone.
+  expect(panel.send).not.toHaveBeenCalled();
+  guest.fromGuest({ kind: "hello", from: "schematic" });
+  await waitFor(() => expect(frames("schematic")).toHaveLength(1));
+  expect(frames("mapping")).toEqual([]);
+  const attach = frames("schematic")[0][1];
+  expect(attach).toMatchObject({ session: 1, path: "C:\\proj\\demo.pcbre", doc: { name: "Demo board" } });
+
+  // An edit in the guest is replayed here, and a change made here is
+  // streamed back: one document, this window's.
+  guestEdit(guest, "schematic", attach.session as number, "Noted in the other window");
+  await waitFor(() => expect(frames("schematic").length).toBeGreaterThan(1));
+  fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+  await waitFor(() => expect(described()).toBe("Noted in the other window"));
+  const streamed = frames("schematic").length;
+  fireEvent.input(screen.getByLabelText("Project name"), { target: { value: "Demo board v2" } });
+  fireEvent.blur(screen.getByLabelText("Project name"));
+  await waitFor(() => expect(frames("schematic").length).toBeGreaterThan(streamed));
+  fireEvent.click(schematicTab());
+
+  // "Show window" raises the existing guest; it never opens a second one.
+  const opens = panel.openPanel.mock.calls.length;
+  fireEvent.click(screen.getByRole("button", { name: "Show window" }));
+  await waitFor(() => expect(panel.openPanel.mock.calls.length).toBe(opens + 1));
+  expect(panel.openPanel).toHaveBeenLastCalledWith("schematic");
+  expect(schematicNotice()).toBeTruthy();
+
+  // "Move back" closes it; the panel returns as soon as Rust confirms.
+  fireEvent.click(screen.getByRole("button", { name: "Move back" }));
+  await waitFor(() => expect(schematicDetachButton()).toBeTruthy());
+  expect(panel.closePanel).toHaveBeenCalledWith("schematic");
+  expect(schematicNotice()).toBeNull();
+  expect(schematicPanel(view.container)).toBeTruthy();
+  // The destruction Rust also reports finds the panel attached already.
+  guest.closed("schematic");
+  expect(schematicDetachButton()).toBeTruthy();
+
+  // Closing the guest's own window re-attaches the panel and brings its tab
+  // forward, wherever the user was; Board Mapping's events leave it be.
+  fireEvent.click(schematicDetachButton()!);
+  await waitFor(() => expect(schematicNotice()).toBeTruthy());
+  fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+  guest.closed("mapping");
+  expect(schematicNotice()).toBeTruthy();
+  expect(selectedTab()).toBe("Projects");
+  guest.closed("schematic");
+  await waitFor(() => expect(schematicDetachButton()).toBeTruthy());
+  expect(schematicNotice()).toBeNull();
+  expect(selectedTab()).toBe("Schematic");
+}, 20000);
+
+it("raises the detached Schematic instead of swapping it in as a tab, and shows the Visual Editor for it", async () => {
+  const { guest } = await openInTab("Schematic");
+  fireEvent.click(schematicDetachButton()!);
+  await waitFor(() => expect(schematicNotice()).toBeTruthy());
+  guest.fromGuest({ kind: "hello", from: "schematic" });
+  await waitFor(() => expect(frames("schematic")).toHaveLength(1));
+
+  // The window asks for the Visual Editor, to change a symbol: this window
+  // shows that tab with the replacement flow armed. (The guest focuses this
+  // window itself.)
+  guest.fromGuest({ kind: "show", from: "schematic", tab: 2, replace: ["c1"] });
+  await waitFor(() => expect(selectedTab()).toBe("Visual Editor"));
+  expect(JSON.parse(sessionStorage.getItem("component-replace")!)).toEqual(["c1"]);
+
+  // A navigation to the Schematic from here ("Show in schematic" in the
+  // Visual Editor) raises the detached window; the tab is not swapped in.
+  const opens = panel.openPanel.mock.calls.length;
+  window.dispatchEvent(new CustomEvent("electrical-navigate", { detail: { tab: 3 } }));
+  await waitFor(() => expect(panel.openPanel.mock.calls.length).toBe(opens + 1));
+  expect(panel.openPanel).toHaveBeenLastCalledWith("schematic");
+  expect(selectedTab()).toBe("Visual Editor");
+  expect(schematicNotice()).toBeTruthy();
+
+  // With the panel attached again, the same navigation swaps the tab in.
+  fireEvent.click(schematicTab());
+  fireEvent.click(screen.getByRole("button", { name: "Move back" }));
+  await waitFor(() => expect(schematicDetachButton()).toBeTruthy());
+  fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+  window.dispatchEvent(new CustomEvent("electrical-navigate", { detail: { tab: 3 } }));
+  await waitFor(() => expect(selectedTab()).toBe("Schematic"));
+}, 20000);
+
+it("hosts Board Mapping and the Schematic in separate windows at once, each under its own name", async () => {
+  const { view, guest } = await openInTab("Board Mapping");
+  fireEvent.click(detachButton()!);
+  await waitFor(() => expect(panel.openPanel).toHaveBeenCalledWith("mapping"));
+  await waitFor(() => expect(notice()).toBeTruthy());
+  // Board Mapping's guest attaches first.
+  guest.fromGuest({ kind: "hello", from: "mapping" });
+  await waitFor(() => expect(frames("mapping")).toHaveLength(1));
+
+  // Then the Schematic leaves as well. Board Mapping's link is left alone: one
+  // listener per link, and its window is not opened (or raised) a second time.
+  fireEvent.click(schematicTab());
+  await waitFor(() => expect(schematicDetachButton()).toBeTruthy());
+  fireEvent.click(schematicDetachButton()!);
+  await waitFor(() => expect(panel.openPanel).toHaveBeenCalledWith("schematic"));
+  await waitFor(() => expect(schematicNotice()).toBeTruthy());
+  expect(panel.listen).toHaveBeenCalledTimes(2);
+  expect(panel.openPanel.mock.calls.map(([label]) => label)).toEqual(["mapping", "schematic"]);
+  expect(view.container.querySelector('.placement-host [role="application"]')).toBeNull();
+  expect(schematicPanel(view.container)).toBeNull();
+
+  // The Schematic's guest attaches while Board Mapping's keeps streaming.
+  guest.fromGuest({ kind: "hello", from: "schematic" });
+  await waitFor(() => expect(frames("schematic")).toHaveLength(1));
+  expect(frames("schematic")[0][1]).toMatchObject({ seq: 1, session: 1 });
+  expect(frames("mapping")[0][1]).toMatchObject({ seq: 1, session: 1 });
+
+  // One document: an edit from either window reaches both, and lands here.
+  guestEdit(guest, "schematic", 1, "From the Schematic window");
+  await waitFor(() => expect(frames("schematic").length).toBeGreaterThan(1));
+  await waitFor(() => expect(frames("mapping").length).toBeGreaterThan(1));
+  const before = [frames("schematic").length, frames("mapping").length];
+  guestEdit(guest, "mapping", 1, "From the Board Mapping window");
+  await waitFor(() => expect(frames("schematic").length).toBeGreaterThan(before[0]));
+  await waitFor(() => expect(frames("mapping").length).toBeGreaterThan(before[1]));
+  fireEvent.click(screen.getByRole("tab", { name: "Projects" }));
+  await waitFor(() => expect(described()).toBe("From the Board Mapping window"));
+  fireEvent.click(mappingTab());
+
+  // "Move back" for one leaves the other where it is.
+  fireEvent.click(mappingTab());
+  fireEvent.click(screen.getByRole("button", { name: "Move back" }));
+  await waitFor(() => expect(detachButton()).toBeTruthy());
+  expect(panel.closePanel).toHaveBeenCalledTimes(1);
+  expect(panel.closePanel).toHaveBeenCalledWith("mapping");
+  fireEvent.click(schematicTab());
+  expect(schematicNotice()).toBeTruthy();
+  // A late destruction report for Board Mapping's window finds it attached.
+  guest.closed("mapping");
+  expect(schematicNotice()).toBeTruthy();
+  guest.closed("schematic");
+  await waitFor(() => expect(schematicDetachButton()).toBeTruthy());
+  expect(schematicNotice()).toBeNull();
+  expect(selectedTab()).toBe("Schematic");
 }, 20000);

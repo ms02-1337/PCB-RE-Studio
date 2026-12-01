@@ -792,3 +792,96 @@ it("renders coloured diagonal hatching lines for a net-assigned zone", () => {
   ]);
 });
 
+it("allows a zone to be mirrored and toggles between Mirror and Mirrored", () => {
+  fireEvent.click(screen.getByRole("button", { name: "Place zone" }));
+  editor.down({ x: 10, y: 20 }, 1, false, 0);
+  editor.down({ x: 40, y: 20 }, 1, false, 0);
+  editor.down({ x: 40, y: 50 }, 1, false, 0);
+  editor.down({ x: 10, y: 50 }, 1, false, 0);
+  editor.finish();
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "Zone net" })).getByRole(
+      "button",
+      { name: "Confirm" },
+    ),
+  );
+
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
+  editor.down({ x: 25, y: 35 }, 1, true, 0);
+  editor.up({ x: 25, y: 35 });
+
+  const mirrorBtn = screen.getByRole("button", { name: "Mirror" });
+  expect(mirrorBtn).toBeTruthy();
+  expect(mirrorBtn.getAttribute("aria-pressed")).toBe("false");
+  expect(mirrorBtn.closest(".component-layer-row")).toBeTruthy();
+
+  fireEvent.click(mirrorBtn);
+
+  const mirroredBtn = screen.getByRole("button", { name: "Mirrored" });
+  expect(mirroredBtn).toBeTruthy();
+  expect(mirroredBtn.getAttribute("aria-pressed")).toBe("true");
+
+  const updatedZone = store.visual.activePcb()!.zones![0];
+  expect(updatedZone.flip).toBe(true);
+  expect(updatedZone.points).toEqual([
+    { x: 40, y: 50 },
+    { x: 10, y: 50 },
+    { x: 10, y: 20 },
+    { x: 40, y: 20 },
+  ]);
+
+  fireEvent.click(mirroredBtn);
+  const unmirroredBtn = screen.getByRole("button", { name: "Mirror" });
+  expect(unmirroredBtn.getAttribute("aria-pressed")).toBe("false");
+  const restoredZone = store.visual.activePcb()!.zones![0];
+  expect(restoredZone.flip).toBeUndefined();
+  expect(restoredZone.points).toEqual([
+    { x: 10, y: 20 },
+    { x: 40, y: 20 },
+    { x: 40, y: 50 },
+    { x: 10, y: 50 },
+  ]);
+});
+
+it("renders lock and delete buttons at the bottom in actions container for vias and traces", () => {
+  // Test via selection
+  fireEvent.click(screen.getByRole("button", { name: "Place via" }));
+  editor.down({ x: 50, y: 50 }, 1, true, 0);
+
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
+  editor.down({ x: 50, y: 50 }, 1, true, 0);
+  editor.up({ x: 50, y: 50 });
+
+  expect(screen.getByText("Through via")).toBeTruthy();
+  const viaTitle = screen.getByText("Through via");
+  expect(viaTitle.className).toContain("ve-copper-title");
+
+  const viaLockBtn = screen.getByRole("button", { name: "Lock element" });
+  const viaDeleteBtn = screen.getByRole("button", { name: "Delete element" });
+  expect(viaLockBtn.className).toContain("component-lock-btn");
+  expect(viaDeleteBtn.className).toContain("component-action-icon-btn danger");
+
+  const viaActions = viaLockBtn.closest(".copper-inspector-actions");
+  expect(viaActions).toBeTruthy();
+  expect(viaDeleteBtn.closest(".copper-inspector-actions")).toBe(viaActions);
+
+  // Test trace selection
+  trace({ x: 0, y: 0 }, { x: 100, y: 0 });
+  fireEvent.click(screen.getByRole("button", { name: "Select" }));
+  editor.down({ x: 50, y: 0 }, 1, true, 0);
+  editor.up({ x: 50, y: 0 });
+
+  expect(screen.getByText("Trace")).toBeTruthy();
+  const traceTitle = screen.getByText("Trace");
+  expect(traceTitle.className).toContain("ve-copper-title");
+
+  const traceLockBtn = screen.getByRole("button", { name: "Lock element" });
+  const traceDeleteBtn = screen.getByRole("button", { name: "Delete element" });
+  expect(traceLockBtn.className).toContain("component-lock-btn");
+  expect(traceDeleteBtn.className).toContain("component-action-icon-btn danger");
+
+  const traceActions = traceLockBtn.closest(".copper-inspector-actions");
+  expect(traceActions).toBeTruthy();
+  expect(traceDeleteBtn.closest(".copper-inspector-actions")).toBe(traceActions);
+});
+

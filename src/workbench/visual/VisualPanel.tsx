@@ -7,14 +7,17 @@ import {
   createSignal,
   For,
   Show,
+  on,
   onCleanup,
+  untrack,
 } from "solid-js";
 import { isTauri } from "@tauri-apps/api/core";
 import type { PlacementStore } from "../placement/store";
 import { ActionIcon } from "../ActionIcon";
 import { TabScroller } from "../TabScroller";
 import { ContextMenu } from "../placement/ContextMenu";
-import { layerLabel, type OverlayKind, type OverlayVisibility } from "./model";
+import { layerLabel, type OverlayVisibility } from "./model";
+import { OverlaysDropdown, type OverlayItemKind } from "./OverlaysDropdown";
 import type { VisualToolId } from "./toolController";
 import type { CropAlignment } from "./editorCrop";
 import { VisualSettingsModal } from "./VisualSettingsModal";
@@ -24,6 +27,7 @@ import type { VisualToolResult } from "./rotation";
 import { VisualCanvas, type VisualToolPrompt } from "./VisualCanvas";
 import "./visual.css";
 import { createCopperEditor } from "./CopperEditor";
+import { createElementClipboard } from "./elementClipboard";
 import { MultiSelectionInspector, type VisualSelection } from "./MultiSelectionInspector";
 
 const TOOLS: Array<{ id: VisualToolId; label: string; title: string }> = [
@@ -64,14 +68,6 @@ const TRANSFORM_TOOLS = new Set<VisualToolId>([
   "resize",
   "deskew",
 ]);
-/** Overlay families the toolbar can hide: element groups drawn over the
- * photographs. Icon-only toggles in the view group, next to the mirrors. */
-const OVERLAY_TOGGLES = [
-  { kind: "components", label: "components" },
-  { kind: "traces", label: "traces" },
-  { kind: "vias", label: "vias" },
-  { kind: "zones", label: "zones" },
-] as const satisfies Array<{ kind: OverlayKind; label: string }>;
 /** Sidebar resize bounds (px). The right floor matches the width the
  * selection-details inspector needs: at 260px the narrowed pad table
  * (Pad/Func/Net/NC with the 110px net input) shows every column without a
@@ -102,10 +98,16 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
     [showTraces, setShowTraces] = createSignal(true),
     [showVias, setShowVias] = createSignal(true),
     [showZones, setShowZones] = createSignal(true);
-  /** Reference/footprint-text visibility: view-only session state like the
-   * overlay families, but purely cosmetic — geometry, hit testing, bounds
-   * (overlap outlines) and nets are unaffected. */
-  const [showLabels, setShowLabels] = createSignal(true);
+  const [showReferences, setShowReferences] = createSignal(true);
+  const [componentOpacity, setComponentOpacity] = createSignal(1),
+    [traceOpacity, setTraceOpacity] = createSignal(1),
+    [viaOpacity, setViaOpacity] = createSignal(1),
+    [zoneOpacity, setZoneOpacity] = createSignal(1),
+    [referenceOpacity, setReferenceOpacity] = createSignal(1);
+  const [allOpacity, setAllOpacity] = createSignal(1);
+  const [overlaysMenuOpen, setOverlaysMenuOpen] = createSignal(false);
+  let overlaysButton: HTMLButtonElement | undefined;
+
   const overlayVisibility: OverlayVisibility = {
     isVisible: (kind) =>
       kind === "components"
@@ -120,14 +122,84 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
       else if (kind === "traces") setShowTraces(true);
       else if (kind === "vias") setShowVias(true);
       else setShowZones(true);
+      setCopperFrame((n) => n + 1);
     },
+    opacity: (kind) =>
+      kind === "components"
+        ? (showComponents() ? componentOpacity() : 0)
+        : kind === "traces"
+          ? (showTraces() ? traceOpacity() : 0)
+          : kind === "vias"
+            ? (showVias() ? viaOpacity() : 0)
+            : (showZones() ? zoneOpacity() : 0),
   };
-  const toggleOverlay = (kind: OverlayKind) => {
-    const next = !overlayVisibility.isVisible(kind);
-    if (kind === "components") setShowComponents(next);
-    else if (kind === "traces") setShowTraces(next);
-    else if (kind === "vias") setShowVias(next);
-    else setShowZones(next);
+
+  const allVisible = () =>
+    showComponents() &&
+    showTraces() &&
+    showVias() &&
+    showZones() &&
+    showReferences();
+
+  const toggleAllVisibility = () => {
+    const next = !allVisible();
+    setShowComponents(next);
+    setShowTraces(next);
+    setShowVias(next);
+    setShowZones(next);
+    setShowReferences(next);
+    setCopperFrame((n) => n + 1);
+  };
+
+  const toggleVisibility = (kind: OverlayItemKind) => {
+    if (kind === "components") setShowComponents((v) => !v);
+    else if (kind === "traces") setShowTraces((v) => !v);
+    else if (kind === "vias") setShowVias((v) => !v);
+    else if (kind === "zones") setShowZones((v) => !v);
+    else if (kind === "references") setShowReferences((v) => !v);
+    setCopperFrame((n) => n + 1);
+  };
+
+  const updateOpacity = (kind: OverlayItemKind, value: number) => {
+    if (kind === "components") setComponentOpacity(value);
+    else if (kind === "traces") setTraceOpacity(value);
+    else if (kind === "vias") setViaOpacity(value);
+    else if (kind === "zones") setZoneOpacity(value);
+    else if (kind === "references") setReferenceOpacity(value);
+    const c = kind === "components" ? value : componentOpacity();
+    const t = kind === "traces" ? value : traceOpacity();
+    const v = kind === "vias" ? value : viaOpacity();
+    const z = kind === "zones" ? value : zoneOpacity();
+    const r = kind === "references" ? value : referenceOpacity();
+    if (c === t && t === v && v === z && z === r) {
+      setAllOpacity(value);
+    }
+    setCopperFrame((n) => n + 1);
+  };
+
+  const updateAllOpacity = (value: number) => {
+    setAllOpacity(value);
+    setComponentOpacity(value);
+    setTraceOpacity(value);
+    setViaOpacity(value);
+    setZoneOpacity(value);
+    setReferenceOpacity(value);
+    setCopperFrame((n) => n + 1);
+  };
+
+  const resetOverlays = () => {
+    setShowComponents(true);
+    setShowTraces(true);
+    setShowVias(true);
+    setShowZones(true);
+    setShowReferences(true);
+    setComponentOpacity(1);
+    setTraceOpacity(1);
+    setViaOpacity(1);
+    setZoneOpacity(1);
+    setReferenceOpacity(1);
+    setAllOpacity(1);
+    setCopperFrame((n) => n + 1);
   };
   /** Align/Rotate progress reported by the canvas controller: {placed, total}
    * while placing reference points, null otherwise. Gates the discard confirmation
@@ -160,8 +232,20 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
     () => setCopperFrame((n) => n + 1),
     copper.selectLayer,
     overlayVisibility,
-    showLabels,
+    () => showReferences() && referenceOpacity() > 0,
+    () => (showReferences() ? referenceOpacity() : 0),
   );
+  // The element clipboard (Ctrl+C / Ctrl+V / Duplicate) builds its copies
+  // against the board as shown and commits them through the component
+  // editor's reconciliation; the canvas drives the ghost.
+  const clipboard = createElementClipboard({
+    pcb: () => props.store.visual.activePcb(),
+    session: () => props.store.projectSession(),
+    activeLayer: copper.layer,
+    placementLayer: components.placementLayerFor,
+    commit: components.commitElements,
+    changed: () => setCopperFrame((n) => n + 1),
+  });
   if(import.meta.env.VITE_ELECTRICAL_TEST === "1"){
     let disposed=false,stop:(()=>void)|undefined;
     void import("../electrical/background/desktopProbe").then(({installDesktopProbe})=>{if(!disposed)stop=installDesktopProbe(props.store,components,copper);});
@@ -170,9 +254,11 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
   createEffect(() => {
     if (!props.active) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && components.placementActive()) {
+      // Escape ends a pending placement or paste from wherever focus is.
+      if (e.key === "Escape" && (components.placementActive() || clipboard.active())) {
         e.preventDefault();
         components.cancel();
+        clipboard.cancel();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -209,6 +295,33 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
     const sel = canvasSelection();
     return sel.copperIds.length + sel.componentIds.length + sel.padIds.length > 1;
   });
+  // Cross-probe (docs/decisions/0018-detached-schematic-window-and-cross-probe.md):
+  // what the canvas selects here selects the units of those components in the
+  // Schematic, as a plain "select" (the Schematic frames them only when they
+  // are out of view). The probe is read untracked, and one that already
+  // matches this selection is not answered: applying the Schematic's probe
+  // changes the selection here, and that must not travel back as a new probe.
+  createEffect(
+    on([canvasSelection, () => visual.activePcb()?.id], ([selection, pcbId]) => {
+      if (!pcbId) return;
+      const ids = [...selection.componentIds].sort();
+      const current = untrack(() => props.store.crossProbe());
+      if (
+        current &&
+        current.pcbId === pcbId &&
+        current.componentIds.length === ids.length &&
+        [...current.componentIds].sort().every((id, index) => id === ids[index])
+      )
+        return;
+      props.store.setCrossProbe({
+        session: props.store.projectSession(),
+        pcbId,
+        componentIds: [...selection.componentIds],
+        source: "visual",
+        intent: "select",
+      });
+    }),
+  );
   const toolButtons: Partial<Record<VisualToolId, HTMLButtonElement>> = {};
   const selectedImage = createMemo(() => {
     const id = selected();
@@ -461,15 +574,14 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
       setActiveTool(null);
       setFlipX(false);
       setFlipY(false);
-      // Overlay visibility is per-scene view state, like the mirrors.
-      setShowComponents(true);
-      setShowTraces(true);
-      setShowVias(true);
-      setShowZones(true);
+      // Overlay visibility and opacity are per-scene view state, like the mirrors.
+      resetOverlays();
+      setOverlaysMenuOpen(false);
       setPrompt(null);
     }
     if (!props.active) {
       setSettingsOpen(false);
+      setOverlaysMenuOpen(false);
       endCardDrag();
       setActiveTool(null);
       setPrompt(null);
@@ -644,30 +756,45 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           <ActionIcon name="Flip board view" />
         </button>
         <span class="ve-tool-separator" aria-hidden="true" />
-        <For each={OVERLAY_TOGGLES}>
-          {({ kind, label }) => (
-            <button
-              aria-label={overlayVisibility.isVisible(kind) ? `Hide ${label}` : `Show ${label}`}
-              title={overlayVisibility.isVisible(kind) ? `Hide ${label} on the canvas` : `Show ${label} on the canvas`}
-              aria-pressed={!overlayVisibility.isVisible(kind)}
-              classList={{ "is-active": !overlayVisibility.isVisible(kind) }}
-              disabled={!visual.activePcb()}
-              onClick={() => toggleOverlay(kind)}
-            >
-              <ActionIcon name={overlayVisibility.isVisible(kind) ? `Show ${label}` : `Hide ${label}`} />
-            </button>
-          )}
-        </For>
         <button
-          aria-label={showLabels() ? "Hide labels" : "Show labels"}
-          title={showLabels() ? "Hide component references and footprint text on the canvas" : "Show component references and footprint text on the canvas"}
-          aria-pressed={!showLabels()}
-          classList={{ "is-active": !showLabels() }}
+          ref={overlaysButton}
+          class="ve-overlays-button"
+          aria-label="Overlays and transparency"
+          title="Overlays visibility and transparency"
+          aria-haspopup="dialog"
+          aria-expanded={overlaysMenuOpen() ? "true" : "false"}
+          classList={{ "is-active": overlaysMenuOpen() || !allVisible() || allOpacity() < 1 }}
           disabled={!visual.activePcb()}
-          onClick={() => setShowLabels((v) => !v)}
+          onClick={() => setOverlaysMenuOpen(!overlaysMenuOpen())}
         >
-          <ActionIcon name={showLabels() ? "Show labels" : "Hide labels"} />
+          <ActionIcon name={allVisible() ? "View" : "Hide"} />
+          <span class="ve-btn-caret" aria-hidden="true">▾</span>
         </button>
+        <OverlaysDropdown
+          isOpen={overlaysMenuOpen()}
+          onClose={() => setOverlaysMenuOpen(false)}
+          triggerRef={overlaysButton ?? null}
+          visibility={{
+            components: showComponents(),
+            traces: showTraces(),
+            vias: showVias(),
+            zones: showZones(),
+            references: showReferences(),
+          }}
+          opacities={{
+            components: componentOpacity(),
+            traces: traceOpacity(),
+            vias: viaOpacity(),
+            zones: zoneOpacity(),
+            references: referenceOpacity(),
+          }}
+          allOpacity={allOpacity()}
+          onToggleVisibility={toggleVisibility}
+          onToggleAllVisibility={toggleAllVisibility}
+          onUpdateOpacity={updateOpacity}
+          onUpdateAllOpacity={updateAllOpacity}
+          onReset={resetOverlays}
+        />
         <button
           ref={settingsButton}
           class="ve-settings-button"
@@ -1033,6 +1160,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           cancelGeneration={cancelGeneration()}
           copper={copper}
           components={components}
+          clipboard={clipboard}
           copperFrame={copperFrame()}
           store={props.store}
           selected={selected()}
@@ -1049,6 +1177,7 @@ export function VisualPanel(props: { store: PlacementStore; active: boolean; iss
           flipY={flipY()}
           overlay={overlayVisibility}
           focusBox={focusBox}
+          probe={props.store.crossProbe}
           issueHighlight={issueHighlight()}
           onToolEnd={() => {
             setActiveTool(null);

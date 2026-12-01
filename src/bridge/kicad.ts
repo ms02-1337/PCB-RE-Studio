@@ -1,7 +1,8 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { ProjectBridgeError } from "./project";
 export interface KPoint { x: number; y: number }
-export interface KGraphic { rotation?: number; fontSize?: {width:number;height:number}; kind: "line"|"rect"|"circle"|"arc"|"polyline"|"bezier"|"text"; points: KPoint[]; width: number; fill: boolean; text?: string; layer?: string }
+export type KFillMode = "none" | "outline" | "background";
+export interface KGraphic { rotation?: number; fontSize?: {width:number;height:number}; kind: "line"|"rect"|"circle"|"arc"|"polyline"|"bezier"|"text"; points: KPoint[]; width: number; fill: boolean; fillMode?: KFillMode; text?: string; layer?: string }
 export interface KPad { anchor?: "rect"|"circle"; type?: "smd"|"thru_hole"|"np_thru_hole"|"connect"; number: string; x: number; y: number; width: number; height: number; rotation: number; shape: "circle"|"rect"|"oval"|"roundrect"|"trapezoid"|"custom"; drill?: { width: number; height: number; x: number; y: number }; plated: boolean; layers: string[]; roundrectRatio?: number; primitives?: KGraphic[] }
 export interface KFootprint { id: string; name: string; source: string; raw: string; pads: KPad[]; graphics: KGraphic[]; diagnostics: string[] }
 export interface KPin { number: string; name: string; x: number; y: number; rotation: number; length: number; electricalType: string; hidden: boolean }

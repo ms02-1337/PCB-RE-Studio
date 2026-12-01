@@ -1,7 +1,8 @@
 import { fixtureComponent } from "./testFixtures";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen, fireEvent, cleanup, waitFor } from "@solidjs/testing-library";
-import { createPlacementStore } from "../placement/store";
+import { createSignal } from "solid-js";
+import { createPlacementStore, type CrossProbe } from "../placement/store";
 import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
 import { SchematicPanel } from "./SchematicPanel";
 import {
@@ -501,4 +502,180 @@ it("renders joint handles only for the selected wire", async () => {
       .getAttribute("height"),
   ).toBe("0.6");
   store.dispose();
+});
+
+describe("cross-probe between the Schematic and the Visual Editor", () => {
+  /** A project with R1's unit at (30, 30) — inside the initial 240×160 view —
+   * and R2's at (`bx`, 30), off it once `bx` passes ~220. A second board
+   * holds R3 at (50, 50). */
+  async function schematic(bx = 70, shown?: () => boolean) {
+    const a = fixtureComponent("a", "R1"),
+      b = fixtureComponent("b", "R2"),
+      c = fixtureComponent("c", "R3");
+    b.x = 100;
+    c.x = 100;
+    const unit = (id: string, componentId: string, x: number, y: number) => ({
+      id, componentId, unit: 1, x, y, rotation: 0,
+    });
+    const doc: ProjectDoc = {
+      schemaVersion: 1, name: "Schematic", createdAt: "t", updatedAt: "t",
+      types: [], boards: [], components: [], assets: {},
+      visualEditor: {
+        activePcbId: "pcb",
+        pcbs: [
+          {
+            id: "pcb", name: "PCB", layers: ["front", "back"], pxPerMm: 10,
+            images: [], components: [a, b], nets: [],
+            schematic: { units: [unit("ua", "a", 30, 30), unit("ub", "b", bx, 30)], wires: [], labels: [] },
+          },
+          {
+            id: "pcb2", name: "PCB 2", layers: ["front", "back"], pxPerMm: 10,
+            images: [], components: [c], nets: [],
+            schematic: { units: [unit("uc", "c", 50, 50)], wires: [], labels: [] },
+          },
+        ],
+      },
+    };
+    const store = createPlacementStore({
+      openProject: async () => ({ doc, assets: {}, path: "schematic.pcbre" }),
+      save: vi.fn(),
+    });
+    await store.openProject("schematic.pcbre");
+    store.configureAutosave({ enabled: false, delayMs: 2000 });
+    const onNavigate = vi.fn();
+    render(() => (
+      <SchematicPanel store={store} active={shown ? shown() : true} onNavigate={onNavigate} />
+    ));
+    const svg = screen.getByLabelText("Schematic canvas");
+    vi.spyOn(svg, "getBoundingClientRect").mockReturnValue({
+      x: 0, y: 0, left: 0, top: 0, right: 240, bottom: 160, width: 240, height: 160,
+      toJSON() {},
+    });
+    const symbol = (name: string) => screen.getByRole("button", { name });
+    /** How many selection frames the unit wears (0 or 1). */
+    const framed = (name: string) => symbol(name).querySelectorAll(".symbol-selection").length;
+    /** What the Visual Editor reports: a probe of the active session and
+     * board, unless overridden. */
+    const fromVisual = (
+      componentIds: string[],
+      intent: CrossProbe["intent"] = "select",
+      over: Partial<CrossProbe> = {},
+    ) => {
+      const probe: CrossProbe = {
+        session: store.projectSession(),
+        pcbId: store.visual.activePcb()!.id,
+        componentIds,
+        source: "visual",
+        intent,
+        ...over,
+      };
+      store.setCrossProbe(probe);
+      return probe;
+    };
+    return { store, svg, symbol, framed, fromVisual, onNavigate };
+  }
+  it("reports the component behind a clicked symbol, and an emptied selection, to the Visual Editor", async () => {
+    const { store, svg, symbol, framed } = await schematic();
+    expect(store.crossProbe()).toBeNull();
+    fireEvent.pointerDown(symbol("R1 unit 1"), { button: 0 });
+    fireEvent.pointerUp(svg);
+    expect(store.crossProbe()).toEqual({
+      session: store.projectSession(), pcbId: "pcb", componentIds: ["a"],
+      source: "schematic", intent: "select",
+    });
+    expect(framed("R1 unit 1")).toBe(1);
+    expect(framed("R2 unit 1")).toBe(0);
+    // A shift-click extends the selection, and so the probe.
+    fireEvent.pointerDown(symbol("R2 unit 1"), { button: 0, shiftKey: true });
+    expect(store.crossProbe()).toMatchObject({ componentIds: ["a", "b"], intent: "select" });
+    expect(framed("R2 unit 1")).toBe(1);
+    // The background, and Escape, both report that nothing is selected.
+    fireEvent.pointerDown(svg, { button: 0, clientX: 5, clientY: 5 });
+    expect(store.crossProbe()).toMatchObject({ componentIds: [] });
+    expect(framed("R1 unit 1")).toBe(0);
+    fireEvent.pointerDown(symbol("R1 unit 1"), { button: 0 });
+    fireEvent.pointerUp(svg);
+    expect(framed("R1 unit 1")).toBe(1);
+    fireEvent.keyDown(svg, { key: "Escape" });
+    expect(store.crossProbe()).toMatchObject({ componentIds: [] });
+    expect(framed("R1 unit 1")).toBe(0);
+    store.dispose();
+  });
+  it("selects the units of what the Visual Editor selected, moving the view only for what is out of it, and never answers", async () => {
+    const { store, svg, framed, fromVisual } = await schematic(400);
+    const view = () => svg.getAttribute("viewBox");
+    // In view: selected, and the view stays where it is.
+    fromVisual(["a"]);
+    expect(framed("R1 unit 1")).toBe(1);
+    expect(framed("R2 unit 1")).toBe(0);
+    expect(view()).toBe("0 0 240 160");
+    // Out of view: centered on it, same zoom.
+    fromVisual(["b"]);
+    expect(framed("R2 unit 1")).toBe(1);
+    expect(framed("R1 unit 1")).toBe(0);
+    expect(view()).toBe("280 -50 240 160");
+    // An explicit jump frames its target.
+    fromVisual(["a"], "locate");
+    expect(framed("R1 unit 1")).toBe(1);
+    expect(view()).toBe("-5 5 100 70");
+    // Nothing here stands for an unknown component.
+    const last = fromVisual(["nope"]);
+    expect(framed("R1 unit 1")).toBe(0);
+    expect(framed("R2 unit 1")).toBe(0);
+    // Applying a probe is not a gesture: it is never answered.
+    expect(store.crossProbe()).toBe(last);
+    store.dispose();
+  });
+  it("ignores probes of another project session or board", async () => {
+    const { store, svg, framed, fromVisual } = await schematic(400);
+    fromVisual(["b"], "select", { session: store.projectSession() + 1 });
+    fromVisual(["b"], "locate", { pcbId: "pcb2" });
+    expect(framed("R2 unit 1")).toBe(0);
+    expect(svg.getAttribute("viewBox")).toBe("0 0 240 160");
+    store.dispose();
+  });
+  it("applies a probe that arrived while hidden once shown", async () => {
+    const [shown, setShown] = createSignal(false);
+    const { store, svg, framed, fromVisual } = await schematic(400, shown);
+    // Never shown yet: there is no board to apply it to, so it waits.
+    fromVisual(["b"]);
+    expect(document.querySelector(".symbol-selection")).toBeNull();
+    setShown(true);
+    expect(framed("R2 unit 1")).toBe(1);
+    expect(svg.getAttribute("viewBox")).toBe("280 -50 240 160");
+    // Hidden again while another board becomes active and is probed there.
+    setShown(false);
+    store.visual.activate("pcb2");
+    fromVisual(["c"]);
+    expect(svg.getAttribute("viewBox")).toBe("280 -50 240 160");
+    setShown(true);
+    expect(framed("R3 unit 1")).toBe(1);
+    expect(document.querySelectorAll(".symbol-selection")).toHaveLength(1);
+    expect(svg.getAttribute("viewBox")).toBe("-70 -30 240 160");
+    store.dispose();
+  });
+  it("asks the Visual Editor to frame the component behind a double-clicked symbol", async () => {
+    const { store, svg, framed, symbol, onNavigate } = await schematic();
+    fireEvent.dblClick(symbol("R2 unit 1"));
+    expect(onNavigate).toHaveBeenCalledWith("b");
+    expect(store.crossProbe()).toEqual({
+      session: store.projectSession(), pcbId: "pcb", componentIds: ["b"],
+      source: "schematic", intent: "locate",
+    });
+    // Selected here; the view stays, as the symbol is under the cursor.
+    expect(framed("R2 unit 1")).toBe(1);
+    expect(svg.getAttribute("viewBox")).toBe("0 0 240 160");
+    store.dispose();
+  });
+  it("renders a transparent hit area inside symbol body bounds so unfilled symbols select when clicked in the center", async () => {
+    const { store, svg, symbol, framed } = await schematic();
+    const hitArea = symbol("R1 unit 1").querySelector<SVGRectElement>(".symbol-hit-area")!;
+    expect(hitArea).toBeTruthy();
+    expect(hitArea.getAttribute("fill")).toBe("transparent");
+    expect(hitArea.getAttribute("pointer-events")).toBe("all");
+    fireEvent.pointerDown(hitArea, { button: 0 });
+    fireEvent.pointerUp(svg);
+    expect(framed("R1 unit 1")).toBe(1);
+    store.dispose();
+  });
 });

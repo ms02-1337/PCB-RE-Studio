@@ -268,4 +268,101 @@ describe("NetsSidebar", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.getByRole("button", { name: "View elements in CLK_OUT" })).toBeTruthy();
   });
+
+  it("sorts nets by name and connections when clicking column headers in the sidebar", () => {
+    render(() => (
+      <NetsSidebar store={store} copper={copper} onFocus={onFocus} />
+    ));
+    fireEvent.click(screen.getByRole("button", { name: "Nets (2)" }));
+
+    const netRows = () =>
+      Array.from(document.querySelectorAll(".ve-nets-section-table tbody tr")).map(
+        (tr) => tr.querySelector(".col-name")?.textContent?.trim(),
+      );
+
+    // Initial order: GND (3 connections), VCC_3V3 (2 connections)
+    expect(netRows()).toEqual(["GND", "VCC_3V3"]);
+
+    // Click "Net" header -> sort name ascending: GND, VCC_3V3
+    const netSortBtn = screen.getByRole("button", { name: /Sort by net name/i });
+    fireEvent.click(netSortBtn);
+    expect(netRows()).toEqual(["GND", "VCC_3V3"]);
+
+    // Click "Net" header again -> sort name descending: VCC_3V3, GND
+    fireEvent.click(netSortBtn);
+    expect(netRows()).toEqual(["VCC_3V3", "GND"]);
+
+    // Click "Connections" header -> sort by size (defaults to descending: largest first)
+    const connSortBtn = screen.getByRole("button", { name: /Sort by connections count/i });
+    fireEvent.click(connSortBtn);
+    // GND has 3 connections, VCC_3V3 has 2
+    expect(netRows()).toEqual(["GND", "VCC_3V3"]);
+
+    // Click "Connections" header again -> ascending (smallest first)
+    fireEvent.click(connSortBtn);
+    expect(netRows()).toEqual(["VCC_3V3", "GND"]);
+  });
+
+  it("allows renaming net and editing element comments inside the modal opened from sidebar", () => {
+    render(() => (
+      <NetsSidebar store={store} copper={copper} onFocus={onFocus} />
+    ));
+    fireEvent.click(screen.getByRole("button", { name: "Nets (2)" }));
+    fireEvent.click(screen.getByRole("button", { name: "View elements in GND" }));
+
+    // Rename net inside modal via top-right "Rename net" button & prompt
+    expect(document.querySelector(".ve-net-elements-table")?.classList.contains("type-table")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Rename net" }));
+    const promptDialog = screen.getByRole("dialog", { name: "Rename net GND" });
+    expect(promptDialog).toBeTruthy();
+    const renameInput = screen.getByRole("textbox", { name: "New net name" }) as HTMLInputElement;
+    expect(renameInput.value).toBe("GND");
+
+    // Empty name shows error
+    fireEvent.input(renameInput, { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(screen.getByRole("alert").textContent).toBe("A net name cannot be empty.");
+    expect(store.visual.activePcb()!.nets!.find((n) => n.id === "net-gnd")!.name).toBe("GND");
+
+    // Duplicate name shows error
+    fireEvent.input(renameInput, { target: { value: "vcc_3v3" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(screen.getByRole("alert").textContent).toBe('A net named "vcc_3v3" already exists.');
+    expect(store.visual.activePcb()!.nets!.find((n) => n.id === "net-gnd")!.name).toBe("GND");
+
+    // Escape closes only the rename prompt, keeping elements modal open
+    fireEvent.keyDown(promptDialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "Rename net GND" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Elements in net GND" })).toBeTruthy();
+
+    // Re-open prompt and commit valid rename
+    fireEvent.click(screen.getByRole("button", { name: "Rename net" }));
+    const renameInput2 = screen.getByRole("textbox", { name: "New net name" }) as HTMLInputElement;
+    fireEvent.input(renameInput2, { target: { value: "GND_CLEAN" } });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Rename net GND_CLEAN" })).toBeNull();
+    expect(store.visual.activePcb()!.nets!.find((n) => n.id === "net-gnd")!.name).toBe("GND_CLEAN");
+    expect(screen.getByRole("heading", { name: "Elements in net GND_CLEAN" })).toBeTruthy();
+
+    // Edit comment for an element
+    const commentInput = screen.getByRole("textbox", { name: /Comment for Trace tr-1/i }) as HTMLInputElement;
+    expect(commentInput.value).toBe("Main ground feed");
+    fireEvent.change(commentInput, { target: { value: "Updated ground feed comment" } });
+    expect(store.visual.activePcb()!.traces!.find((t) => t.id === "tr-1")!.comment).toBe("Updated ground feed comment");
+
+    // Sort elements inside modal by clicking "Element name"
+    const elNameSort = screen.getByRole("button", { name: /Sort by element name/i });
+    fireEvent.click(elNameSort);
+    const elementNames = () =>
+      Array.from(document.querySelectorAll(".ve-net-elements-table tbody tr .col-el-name")).map(
+        (td) => td.textContent?.trim(),
+      );
+    // Ascending by name: Trace tr-1 (0.25mm, 7.07mm), U1 pin 1, Via via-1 (Ø 0.50mm)
+    expect(elementNames()).toEqual([
+      "Trace tr-1 (0.25mm, 7.07mm)",
+      "U1 pin 1",
+      "Via via-1 (Ø 0.50mm)",
+    ]);
+  });
 });

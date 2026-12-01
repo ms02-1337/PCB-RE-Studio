@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createEngine } from "./engine";
 import { createCodec } from "./codec";
 import { apply, diff } from "./patch";
-import { createElectricalService, type WorkerPort } from "./service";
+import { createElectricalService } from "./service";
+import { FakeWorker, fakeWorkerPool } from "./fakeWorker";
 import { electricalPcb, type Request } from "./protocol";
 import type { VisualPcb } from "../../visual/model";
 import type { ComponentDefinition } from "../../../bridge/kicad";
@@ -66,7 +67,7 @@ function engineFor(p = board()) {
   return engine;
 }
 function harness() {
-  const workers: FakeWorker[] = [];
+  const pool = fakeWorkerPool();
   let dispose!: () => void;
   const value = createRoot((stop) => {
     dispose = stop;
@@ -76,11 +77,7 @@ function harness() {
     const service = createElectricalService({
       boards,
       session,
-      worker: () => {
-        const worker = new FakeWorker();
-        workers.push(worker);
-        return worker;
-      },
+      worker: pool.worker,
       status: () => {},
       commit: (p) => {
         commits.push(p);
@@ -89,46 +86,8 @@ function harness() {
     });
     return { service, boards, setBoards, setSession, commits };
   });
-  const drain = async () => {
-    for (let turn = 0; turn < 40; turn++) {
-      await Promise.resolve();
-      let count = 0;
-      for (const worker of workers)
-        if (!worker.stopped)
-          while (worker.messages.length) {
-            worker.deliver();
-            count++;
-          }
-      await Promise.resolve();
-      if (!count && !workers.some((w) => !w.stopped && w.messages.length))
-        break;
-    }
-  };
+  const { workers, drain } = pool;
   return { ...value, workers, drain, dispose };
-}
-class FakeWorker implements WorkerPort {
-  onmessage: WorkerPort["onmessage"] = null;
-  onerror: WorkerPort["onerror"] = null;
-  onmessageerror: WorkerPort["onmessageerror"] = null;
-  stopped = false;
-  messages: unknown[] = [];
-  engine = createEngine();
-  codec = createCodec();
-  postMessage(value: unknown) {
-    this.messages.push(structuredClone(value));
-  }
-  terminate() {
-    this.stopped = true;
-  }
-  deliver() {
-    const request = this.codec.decode<Request>(
-      this.messages.shift() as Parameters<
-        ReturnType<typeof createCodec>["decode"]
-      >[0],
-    );
-    const response = this.codec.encode(this.engine(request));
-    this.onmessage?.({ data: structuredClone(response) } as MessageEvent);
-  }
 }
 
 describe("electrical worker protocol", () => {

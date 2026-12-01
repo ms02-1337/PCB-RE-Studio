@@ -3,6 +3,7 @@ import type { IssueReveal } from "../issues";
 import { applyRotationPatch, rotationPose, type StraightenChoice, type VisualToolResult } from "./rotation";
 import { applyCropPatch, type CropAlignment } from "./editorCrop";
 import { Show, on, createSignal, createEffect, onCleanup, onMount, untrack } from "solid-js";
+import type { JSX } from "solid-js";
 import { assetRead } from "../../bridge/project";
 import { prepareImage, type ImagePyramid } from "../../bridge/imageTiles";
 import { createImageTileCache, needsImageTiles, planImageTiles, type SourceTile, type Tile } from "./imageTiles";
@@ -10,6 +11,7 @@ import { hitVisualImage, type VisualImage, type VisualPcb, type Warp2, type Over
 import { padPoint, footprintBounds, componentWorldBounds, drawFootprint } from "../electrical/domain";
 import { drawTraceDraft, drawZoneDraft } from "./copperHandles";
 import type { PlacementStore } from "../placement/store";
+import type { CrossProbe } from "../placement/store";
 import type { Point } from "../placement/projectDoc";
 import {
   createVisualToolController,
@@ -34,6 +36,7 @@ import { drawVisualOverlays, screenToBase, screenToWorld, worldToScreen } from "
 import type { CopperEditor } from "./CopperEditor";
 import { pruneComponentReferences } from "../electrical/actions";
 import { ContextMenu, type MenuItem } from "../placement/ContextMenu";
+import type { ElementClipboardController, PlacedElements } from "./elementClipboard";
 
 /** Seam overdraw: each clipped mesh triangle is inflated this many CSS px
  * beyond its vertices (radially from the centroid) so adjacent triangles
@@ -63,6 +66,18 @@ const HANDLE_CURSORS = ["ew-resize", "nwse-resize", "ns-resize", "nesw-resize"];
 const MEASURE_PLACEHOLDER: VisualImage = {
   id: "", name: "", assetHash: "", width: 0, height: 0, x: 0, y: 0,
   flipH: false, flipV: false, visible: true, opacity: 1, locked: false,
+};
+
+/** The canvas hint banner: what a pending placement or paste expects. */
+const HINT_STYLE: JSX.CSSProperties = {
+  position: "absolute",
+  top: "12px",
+  left: "12px",
+  "pointer-events": "none",
+  "z-index": 1,
+  background: "var(--bg)",
+  padding: "6px 10px",
+  border: "1px solid var(--border)",
 };
 
 /** Prompt requests forwarded to the panel (which owns the value modal),
@@ -126,6 +141,14 @@ export function VisualCanvas(props: {
   overlay?: OverlayVisibility;
   /** Repeated explicit card selections also advance Align's image-selection step. */
   selectionGeneration?: number;
+  /** The Schematic's cross-probe (docs/decisions/0018): its components become
+   * the selection here; a `locate` frames them, a plain selection only moves
+   * the camera when they are not fully in view. */
+  probe?: () => CrossProbe | null;
+  /** The element clipboard (Ctrl+C / Ctrl+V / Duplicate). While a paste is
+   * armed the canvas is modal: the ghost rides the cursor, a plain left
+   * click places it, Escape or a right click cancels, panning still works. */
+  clipboard?: ElementClipboardController;
   flipX: boolean;
   flipY: boolean;
   /** Camera request from the nets browser: center this world box in view.
@@ -189,6 +212,98 @@ export function VisualCanvas(props: {
       padIds: Array.from(selectedPads),
     });
   }
+  // Element clipboard gestures. The last pointer position in world px is
+  // where Ctrl+V arms the ghost; a right click that cancels an armed paste
+  // also swallows the context menu that follows it.
+  let lastPointer: Point | null = null;
+  let swallowContextMenu = false;
+  const electricalSelection = () => ({
+    componentIds: [...selectedComponents],
+    copperIds: [...selectedCopper],
+    padIds: [...selectedPads],
+  });
+  /** Copy and Duplicate act on electrical elements only: photographs are
+   * never copied. */
+  const hasElectricalSelection = () =>
+    selectedComponents.size + selectedCopper.size + selectedPads.size > 0;
+  /** Makes the copies the selection, reported like a click. */
+  const selectPlaced = (placed: PlacedElements) => {
+    selectedImages.clear();
+    selectedComponents.clear();
+    selectedCopper.clear();
+    selectedPads.clear();
+    for (const c of placed.components) selectedComponents.add(c.id);
+    for (const e of [...placed.traces, ...placed.vias, ...placed.zones]) selectedCopper.add(e.id);
+    props.select(null);
+    props.components?.setSelected(selectedComponents.size === 1 ? placed.components[0]?.id ?? "" : "");
+    props.copper?.setSelected(selectedCopper.size === 1 ? [...selectedCopper][0] : null);
+    notifySelection();
+  };
+  const copySelection = () => {
+    const count = props.clipboard?.copy(electricalSelection()) ?? 0;
+    if (count) showToast(`Copied ${count} element${count === 1 ? "" : "s"}`);
+    return count > 0;
+  };
+  const duplicateSelection = () => {
+    const placed = props.clipboard?.duplicate(electricalSelection()) ?? null;
+    if (!placed) return false;
+    selectPlaced(placed);
+    return true;
+  };
+  const armPaste = (at?: Point) => {
+    if (!props.clipboard?.canPaste()) return false;
+    // The paste takes over the canvas: a copper draft or a placement in
+    // progress is discarded so the next click places the copy.
+    if (props.copper?.drawing?.()) props.copper.key("Escape");
+    if (props.components?.placementActive()) props.components.cancel();
+    boxSelect = null;
+    multiDrag = null;
+    return props.clipboard.arm(at ?? lastPointer ?? screenToWorld(view(), { x: width / 2, y: height / 2 }));
+  };
+  /** The electrical element under a world point with the click handler's
+   * precedence: handles, vias/traces, components, then zones. */
+  const electricalHitAt = (world: Point): { componentId: string } | { copperId: string } | null => {
+    const copperHandle = props.copper?.hitHandle?.(world, scale, selectedCopper);
+    const topCopper = copperHandle?.element ??
+      (props.copper?.hitViaOrTrace
+        ? props.copper.hitViaOrTrace(world, scale)
+        : props.copper?.hit
+          ? (() => {
+              const h = props.copper.hit(world, scale);
+              return h && "points" in h && !("width" in h) ? undefined : h;
+            })()
+          : undefined);
+    const hitComponent = topCopper ? undefined : props.components?.hit(world);
+    const hitCopper = topCopper ??
+      (hitComponent
+        ? undefined
+        : props.copper?.hitZone
+          ? props.copper.hitZone(world, scale)
+          : props.copper?.hit
+            ? props.copper.hit(world, scale)
+            : undefined);
+    if (hitCopper) return { copperId: hitCopper.id };
+    if (hitComponent) return { componentId: hitComponent.id };
+    return null;
+  };
+  /** Selects exactly one electrical element, as a plain click would. */
+  const selectOnly = (hit: { componentId: string } | { copperId: string }) => {
+    selectedComponents.clear();
+    selectedCopper.clear();
+    selectedPads.clear();
+    selectedImages.clear();
+    if ("componentId" in hit) {
+      selectedComponents.add(hit.componentId);
+      props.components?.setSelected(hit.componentId);
+      props.copper?.setSelected(null);
+    } else {
+      selectedCopper.add(hit.copperId);
+      props.copper?.setSelected(hit.copperId);
+      props.components?.setSelected("");
+    }
+    props.select(null);
+    notifySelection();
+  };
   let boxSelect: {
     startWorld: Point;
     currentWorld: Point;
@@ -219,6 +334,20 @@ export function VisualCanvas(props: {
   let appliedSelectionGeneration: number | undefined;
   let loadGeneration = 0;
   let initialFitPending = true;
+  // Cross-probe state (docs/decisions/0018; see selectProbed below). draw()
+  // reads probeIds, so it is declared with the rest of the canvas state.
+  /** The probe last applied, by identity: a repeated gesture is a new object.
+   * Never reset: a probe is a gesture, not state, so it is not applied again
+   * when the user returns to a board or tab it was made on. The Schematic
+   * clears its selection when its board changes without saying so, and a
+   * second application would select here what is no longer selected there. */
+  let appliedProbe: CrossProbe | null = null;
+  /** The probed components while they are exactly the selection (the accent
+   * outline in draw() decides that on its own, so a local pick drops it). */
+  let probeIds: string[] = [];
+  /** Camera work the probe still owes, done once the canvas is shown and
+   * laid out (the same wait "go to element" has). */
+  let probeFrame: { box: { left: number; right: number; top: number; bottom: number }; intent: CrossProbe["intent"] } | null = null;
   // Per-PCB view memory: leaving a PCB snapshots its zoom/pan so switching
   // back restores the last view instead of resetting to the default.
   // Keyed by session:pcbId - session-only, never persisted.
@@ -553,6 +682,8 @@ export function VisualCanvas(props: {
       }
     }
     if (props.tool && !controller.tool()) props.onToolEnd();
+    // A photograph tool owns the pointer: a paste ghost waits no longer.
+    if (controller.tool()) props.clipboard?.cancel();
     props.onToolProgress?.(controller.progress());
     redraw();
   };
@@ -766,12 +897,17 @@ export function VisualCanvas(props: {
   const [contextMenu, setContextMenu] = createSignal<{
     x: number;
     y: number;
+    /** Where the menu opened in world px (Paste arms its ghost there). */
+    world?: Point;
   } | null>(null);
-  /** Context-menu items for family select-alls. Each entry is disabled when
-   * its family would select nothing (empty, hidden by an overlay toggle, or
-   * filtered out by the active layer), with the reason in the item title
-   * like the placement canvas menus. */
-  const selectionMenuItems = (): MenuItem[] => {
+  /** Context-menu items: the element clipboard commands, then the family
+   * select-alls. Each entry is disabled when it would act on nothing (no
+   * electrical selection, nothing copied, or a family that selects nothing:
+   * empty, hidden by an overlay toggle, or filtered out by the active
+   * layer), with the reason in the item title like the placement canvas
+   * menus. `at` is where the menu opened, in world px: Paste arms its ghost
+   * there. */
+  const selectionMenuItems = (at?: Point): MenuItem[] => {
     const all = familyMembers("all");
     const labels: Record<Exclude<SelectionFamily, "all">, string> = {
       components: "Components",
@@ -782,6 +918,27 @@ export function VisualCanvas(props: {
     };
     const families = Object.keys(labels) as Exclude<SelectionFamily, "all">[];
     const items: MenuItem[] = [
+      {
+        label: "Copy",
+        shortcut: "Ctrl+C",
+        disabled: !hasElectricalSelection(),
+        reason: "Select components or copper to copy",
+        run: copySelection,
+      },
+      {
+        label: "Duplicate",
+        shortcut: "Ctrl+D",
+        disabled: !hasElectricalSelection(),
+        reason: "Select components or copper to duplicate",
+        run: duplicateSelection,
+      },
+      {
+        label: "Paste",
+        shortcut: "Ctrl+V",
+        disabled: !props.clipboard?.canPaste(),
+        reason: "Copy elements first",
+        run: () => armPaste(at),
+      },
       {
         label: "Select all",
         shortcut: "Ctrl+A",
@@ -1235,12 +1392,33 @@ export function VisualCanvas(props: {
         ? "foreground"
         : "all",
     );
+    // The paste ghost rides above the overlays, in the same world transform.
+    props.clipboard?.draw(ctx, scale, true);
     if (copperStart)
       performance.measure("pcb.copper", {
         start: copperStart,
         end: performance.now(),
       });
     const issue = props.issueHighlight;
+    // Cross-probe accent (docs/decisions/0018): the components the Schematic
+    // selected keep a bright outline while they are exactly what is selected
+    // here, so "selected from the schematic" reads apart from a local pick.
+    if (probeIds.length && probeIds.length === selectedComponents.size && probeIds.every((id) => selectedComponents.has(id))) {
+      const pcb = props.store.visual.activePcb();
+      const boxes = probeIds.flatMap((id) => {
+        const c = pcb?.components?.find((entry) => entry.id === id);
+        const b = c ? componentWorldBounds(c, pcb!.pxPerMm ?? 1) : undefined;
+        return b ? [b] : [];
+      });
+      if (boxes.length) {
+        ctx.save();
+        ctx.strokeStyle = "#ffcd11";
+        ctx.lineWidth = 3 / scale;
+        for (const b of boxes)
+          ctx.strokeRect(b.minX - 4 / scale, b.minY - 4 / scale, b.maxX - b.minX + 8 / scale, b.maxY - b.minY + 8 / scale);
+        ctx.restore();
+      }
+    }
     const target = issue?.issue.target;
     if (
       target &&
@@ -1553,6 +1731,11 @@ export function VisualCanvas(props: {
       execute(
         controller.begin(tool, image, props.store.visual.activePcb()?.pxPerMm),
       );
+      // The panel may have chosen the crop axes in the same batch that
+      // started the tool (reopening a cropped photo): adopt the request here,
+      // after the tool exists — the plain alignment effect can run before
+      // this one, when there is no tool to sync yet.
+      if (tool === "crop") controller.setCropAlignment(props.cropAlignment ?? "image");
       controller.update(view());
       redraw();
     } else if (!tool && running) {
@@ -1615,6 +1798,103 @@ export function VisualCanvas(props: {
     redraw();
     queueMicrotask(() => { if (props.active && props.components?.placementActive()) canvas?.focus(); });
   }));
+  // ---- cross-probe (docs/decisions/0018-detached-schematic-window-and-cross-probe.md)
+  // A symbol clicked in the Schematic selects its component here, and a
+  // component selected here selects its units there, in the KiCad manner.
+  // The probe lives in the store, so it reaches the other view whether that
+  // is a tab of this window or a detached one. The canvas only answers probes
+  // from the Schematic, and the panel skips emitting a probe that matches what
+  // is selected, so the two views cannot echo each other.
+  /** Makes the probed components the selection, photographs and copper
+   * included in the clearing, like a plain click on a component. */
+  function selectProbed(request: CrossProbe) {
+    const pcb = props.store.visual.activePcb();
+    // A probe of another project or board is stale by the time it lands: it
+    // changes nothing here, not the selection nor a framing still owed.
+    if (!pcb || request.session !== props.store.projectSession() || request.pcbId !== pcb.id) return;
+    probeIds = [];
+    probeFrame = null;
+    probeIds = request.componentIds.filter((id) => pcb.components?.some((c) => c.id === id));
+    boxSelect = null;
+    multiDrag = null;
+    selectedImages.clear();
+    selectedComponents.clear();
+    selectedCopper.clear();
+    selectedPads.clear();
+    for (const id of probeIds) selectedComponents.add(id);
+    // A probe means "show me this": a hidden component family is revealed.
+    if (probeIds.length) props.overlay?.reveal("components");
+    const first = probeIds.length ? pcb.components!.find((c) => c.id === probeIds[0]) : undefined;
+    // The component's layer becomes the active one, so the highlight is in
+    // view on the board side it sits on; a copper tool mid-stroke keeps its
+    // layer until it ends.
+    if (first && first.layerId !== props.copper?.layer() && pcb.layers.includes(first.layerId) && props.copper?.mode() === "select")
+      props.copper.selectLayer(first.layerId);
+    props.select(null);
+    props.components?.setSelected(probeIds.length === 1 ? probeIds[0] : "");
+    props.copper?.setSelected(null);
+    notifySelection();
+    const boxes = probeIds.flatMap((id) => {
+      const c = pcb.components!.find((entry) => entry.id === id);
+      const b = c ? componentWorldBounds(c, pcb.pxPerMm ?? 1) : undefined;
+      return b ? [b] : [];
+    });
+    if (boxes.length)
+      probeFrame = {
+        box: {
+          left: Math.min(...boxes.map((b) => b.minX)),
+          right: Math.max(...boxes.map((b) => b.maxX)),
+          top: Math.min(...boxes.map((b) => b.minY)),
+          bottom: Math.max(...boxes.map((b) => b.maxY)),
+        },
+        intent: request.intent,
+      };
+    redraw();
+  }
+  /** Moves the camera for the probe: a `locate` frames the components (as
+   * "go to element" does); a plain selection only moves it when they are not
+   * fully in view, keeping the zoom unless they do not fit. */
+  function frameProbe() {
+    const due = probeFrame;
+    if (!due || width <= 1 || height <= 1) return;
+    probeFrame = null;
+    initialFitPending = false;
+    const { box, intent } = due;
+    if (intent === "select") {
+      const a = worldToScreen(view(), { x: box.left, y: box.top });
+      const b = worldToScreen(view(), { x: box.right, y: box.bottom });
+      const margin = 24;
+      const inside = (p: Point) => p.x >= margin && p.y >= margin && p.x <= width - margin && p.y <= height - margin;
+      if (inside(a) && inside(b)) {
+        redraw();
+        return;
+      }
+      if (Math.abs(b.x - a.x) + 2 * margin <= width && Math.abs(b.y - a.y) + 2 * margin <= height) {
+        // Fits at this zoom: center it and keep the zoom. The target position
+        // in base coordinates is the canvas center whatever the flips mirror.
+        const cx = (box.left + box.right) / 2,
+          cy = (box.top + box.bottom) / 2;
+        offsetX += width / 2 - (cx * scale + offsetX);
+        offsetY += height / 2 - (cy * scale + offsetY);
+        redraw();
+        return;
+      }
+    }
+    const next = centerBoxOn(box, width, height);
+    scale = next.scale;
+    offsetX = next.offsetX;
+    offsetY = next.offsetY;
+    redraw();
+  }
+  createEffect(() => {
+    const request = props.probe?.();
+    const active = props.active;
+    if (request && request.source === "schematic" && request !== appliedProbe) {
+      appliedProbe = request;
+      untrack(() => selectProbed(request));
+    }
+    if (active) untrack(frameProbe);
+  });
   onMount(() => {
     const resize = (entries?: ResizeObserverEntry[]) => {
       // Fractional CSS size: clientWidth would floor away subpixels that the
@@ -1644,6 +1924,7 @@ export function VisualCanvas(props: {
       fitInitialView();
       applyFocusBox();
       applyIssueFocus();
+      frameProbe();
       if (canvas.width !== w) canvas.width = w;
       if (canvas.height !== h) canvas.height = h;
       // ResizeObserver fires after layout but BEFORE paint; deferring this
@@ -1670,6 +1951,13 @@ export function VisualCanvas(props: {
     for (const job of preparing.values()) job.abort();
     preparing.clear(); tileCache.dispose();
   });
+  // A paste ghost belongs to an idle, shown canvas: hiding the tab, starting
+  // a copper tool or arming a placement ends it (a photograph tool does so in
+  // execute; the controller itself follows the board and the project).
+  createEffect(() => {
+    if (!props.active || props.tool || props.copper?.drawing?.() || props.components?.placementActive())
+      props.clipboard?.cancel();
+  });
   const canvasPoint = (e: { clientX: number; clientY: number }): Point => {
     const rect = canvas.getBoundingClientRect();
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
@@ -1685,17 +1973,34 @@ export function VisualCanvas(props: {
   };
   return (
     <div class="ve-canvas" ref={host}>
-      <Show when={props.components?.placementActive()}><div role="status" style={{ position: "absolute", top: "12px", left: "12px", "pointer-events": "none", "z-index": 1, background: "var(--bg)", padding: "6px 10px", border: "1px solid var(--border)" }}>Click to place | R rotate | Esc cancel</div></Show>
+      <Show when={props.components?.placementActive()}><div role="status" style={HINT_STYLE}>Click to place | R rotate | Esc cancel</div></Show>
+      <Show when={props.clipboard?.active()}><div role="status" style={HINT_STYLE}>Click to paste | R rotate | Esc or right click cancels</div></Show>
       <canvas
         ref={canvas}
         tabIndex={0}
         aria-label="Visual editor photographs"
         onContextMenu={(e) => {
           e.preventDefault();
+          // The right click that cancelled an armed paste is spent.
+          if (swallowContextMenu) {
+            swallowContextMenu = false;
+            return;
+          }
           // No menu while a photograph tool runs — those gestures own the
           // pointer and Escape/right-click already have cancel semantics.
           if (!controller.tool() && !props.tool) {
-            setContextMenu({ x: e.clientX, y: e.clientY });
+            const world = screenToWorld(view(), canvasPoint(e));
+            // Right-clicking an electrical element that is not selected
+            // selects it first, so Copy and Duplicate act on what was
+            // clicked (as in file managers); a click on a selected element
+            // or empty space keeps the selection.
+            const hit = electricalHitAt(world);
+            const inSelection =
+              hit && ("componentId" in hit
+                ? selectedComponents.has(hit.componentId)
+                : selectedCopper.has(hit.copperId));
+            if (hit && !inSelection) selectOnly(hit);
+            setContextMenu({ x: e.clientX, y: e.clientY, world });
           }
         }}
         onDblClick={() => {
@@ -1718,6 +2023,8 @@ export function VisualCanvas(props: {
           offsetY = base.y - world.y * next;
           scale = next;
           controller.update(view());
+          // The ghost stays under the cursor: its world point moved with the zoom.
+          if (!controller.tool()) props.clipboard?.move(screenToWorld(view(), screen));
           redraw();
         }}
         onPointerDown={(e) => {
@@ -1729,6 +2036,29 @@ export function VisualCanvas(props: {
           canvas.setPointerCapture?.(e.pointerId);
           const screen = canvasPoint(e);
           const world = screenToWorld(view(), screen);
+          lastPointer = world;
+          swallowContextMenu = false;
+          // An armed paste is modal: a plain left click places the copy where
+          // the cursor is; a right click cancels it (and spends its context
+          // menu). Panning — middle button, right drag, Alt drag — still
+          // works under it.
+          if (!controller.tool() && props.clipboard?.active()) {
+            if (e.button === 0 && !e.altKey) {
+              // The click point is where it lands, even when no hover move
+              // preceded it (Board Mapping places the same way).
+              props.clipboard.move(world);
+              const placed = props.clipboard.place();
+              if (placed) selectPlaced(placed);
+              redraw();
+              return;
+            }
+            if (e.button === 2) {
+              props.clipboard.cancel();
+              swallowContextMenu = true;
+              redraw();
+              return;
+            }
+          }
           // A right click closes a pending copper outline before the legacy
           // right-drag pan takes ownership of this pointer.
           if (
@@ -2008,13 +2338,19 @@ export function VisualCanvas(props: {
         onPointerMove={(e) => {
           const screen = canvasPoint(e);
           const world = screenToWorld(view(), screen);
+          lastPointer = world;
+          // An armed paste owns the pointer: the ghost follows it and hover
+          // feedback stays off — every interaction is about placing.
+          const pasting = Boolean(props.clipboard?.active());
           if (!controller.tool()) {
             props.components?.move(world);
-            props.copper?.move(world, scale, e.shiftKey);
+            if (pasting) props.clipboard?.move(world);
+            else props.copper?.move(world, scale, e.shiftKey);
           }
           // Idle border-handle hover: announce the drag direction; a live
           // gesture keeps the cursor it started with (no mid-drag flicker).
-          if (!controller.tool() && !props.tool && !resize) {
+          if (pasting) canvas.style.cursor = "copy";
+          else if (!controller.tool() && !props.tool && !resize) {
             const target = resizeTarget();
             const index = target ? handleHit(displayed(target), world) : -1;
             const copperHandle = props.copper?.hitHandle?.(world, scale, selectedCopper);
@@ -2385,18 +2721,33 @@ export function VisualCanvas(props: {
             redraw();
             return;
           }
-          // Ctrl+C / Ctrl+V duplicate the selected placed component (before
-          // the plain-key dispatch: editor.key() only handles r/Escape/Del).
-          // The element clipboard is app-internal; the OS clipboard image is
-          // not involved here. Holding the combo does not repeat a paste.
+          // Escape ends an armed paste first, keeping the selection as it is.
+          if (e.key === "Escape" && props.clipboard?.active()) {
+            e.preventDefault();
+            props.clipboard.cancel();
+            redraw();
+            return;
+          }
+          // Ctrl+C copies the selected elements, Ctrl+V arms the paste ghost,
+          // Ctrl+D duplicates the selection at once (before the plain-key
+          // dispatch: editor.key() only handles r/Escape/Del). The element
+          // clipboard is app-internal; the OS clipboard image is not involved
+          // here. Holding a combo does not repeat it.
           if (!controller.tool() && (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
             const combo = e.key.toLowerCase();
             if (combo === "c" && !e.repeat) {
-              if (props.components?.copySelected()) e.preventDefault();
+              if (copySelection()) e.preventDefault();
               return;
             }
             if (combo === "v" && !e.repeat) {
-              if (props.components?.pasteClipboard()) {
+              if (armPaste()) {
+                e.preventDefault();
+                redraw();
+              }
+              return;
+            }
+            if (combo === "d" && !e.repeat) {
+              if (duplicateSelection()) {
                 e.preventDefault();
                 redraw();
               }
@@ -2410,6 +2761,14 @@ export function VisualCanvas(props: {
               selectFamily("all");
               return;
             }
+          }
+          // R turns an armed paste ghost; only otherwise does it reach the
+          // editors (placement ghost, selected component).
+          if (!controller.tool() && e.key.toLowerCase() === "r" && props.clipboard?.active()) {
+            e.preventDefault();
+            props.clipboard.rotate();
+            redraw();
+            return;
           }
           if (!controller.tool() && props.components?.key(e.key)) {
             e.preventDefault();
@@ -2561,7 +2920,7 @@ export function VisualCanvas(props: {
           <ContextMenu
             x={menu.x}
             y={menu.y}
-            items={selectionMenuItems()}
+            items={selectionMenuItems(menu.world)}
             onClose={() => setContextMenu(null)}
             restoreFocus={canvas}
           />

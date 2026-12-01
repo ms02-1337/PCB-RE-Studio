@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@solidjs/testing-library";
 import { ComponentManager } from "./ComponentManager";
-import { kicad } from "../../bridge/kicad";
+import { kicad, type ComponentDefinition } from "../../bridge/kicad";
 import { pickKiCadLibraryFiles } from "../../bridge/dialog";
 
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => true }));
@@ -22,14 +22,14 @@ const symbolPreview = (count: number) => ({
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-function setup() {
+function setup(initial?: ComponentDefinition) {
   vi.spyOn(kicad, "sources").mockResolvedValue([]);
   vi.spyOn(kicad, "definitions").mockResolvedValue([]);
   vi.spyOn(kicad, "search").mockResolvedValue({ entries: [], total: 0 });
   vi.spyOn(kicad, "importFiles").mockResolvedValue([]);
   vi.spyOn(kicad, "previewImportFile").mockResolvedValue(footprintPreview(2));
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
-  render(() => <ComponentManager onClose={vi.fn()} onPlace={vi.fn()} />);
+  render(() => <ComponentManager initial={initial} onClose={vi.fn()} onPlace={vi.fn()} />);
 }
 async function openFootprintBrowser() {
   fireEvent.click(screen.getByRole("button", { name: "Create new component" }));
@@ -140,4 +140,20 @@ it("does nothing when the picker is cancelled", async () => {
   await waitFor(() => expect(pickKiCadLibraryFiles).toHaveBeenCalled());
   expect(kicad.importFiles).not.toHaveBeenCalled();
   expect(screen.queryByRole("dialog", { name: "Import into local library" })).toBeNull();
+});
+
+it("keeps Import available in the saved footprint/symbol step and refreshes both selectors", async () => {
+  setup({ id: "d", name: "Saved resistor", partName: "R", value: "10k", referencePrefix: "R", pinMap: { "1": "1", "2": "2" }, footprint: footprintPreview(2).footprint });
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  await waitFor(() => expect(kicad.search).toHaveBeenCalledTimes(2));
+  vi.mocked(pickKiCadLibraryFiles).mockResolvedValue(["C:/Downloads/R_0603.kicad_mod"]);
+  vi.mocked(kicad.importFiles).mockResolvedValue([{ file: "R_0603.kicad_mod", library: "Imported", entries: [{ id: "new-fp", name: "R_0603", sourceId: "local", kind: "footprint" }] }]);
+  fireEvent.click(screen.getByRole("button", { name: "Import…" }));
+  await screen.findByRole("dialog", { name: "Import into local library" });
+  fireEvent.click(screen.getByRole("button", { name: "Import" }));
+  await waitFor(() => expect(screen.getByRole("status", { name: "Import result" }).textContent).toContain("Imported 1 entry"));
+  await waitFor(() => expect(kicad.search).toHaveBeenCalledTimes(4));
+  expect(vi.mocked(kicad.search).mock.calls.slice(-2).map(call => call[0]).sort()).toEqual(["footprint", "symbol"]);
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(screen.getByLabelText("Component name")).toHaveProperty("value", "Saved resistor");
 });

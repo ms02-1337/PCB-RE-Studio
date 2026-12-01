@@ -16,10 +16,9 @@ import {
   componentProximities,
   componentWorldBounds,
   padPoint,
-  terminalNumbers,
 } from "./domain";
 import { mergeNets, ncContacts } from "../visual/copper";
-import { layerLabel, visualId, type OverlayVisibility, type VisualPcb } from "../visual/model";
+import { layerLabel, type OverlayVisibility, type VisualPcb } from "../visual/model";
 import { NetSelector } from "../visual/NetSelector";
 import { ComponentManager } from "./ComponentManager";
 import { prepareComponentReplacement } from "./componentReplacement";
@@ -44,6 +43,7 @@ export function createComponentEditor(
   /** View-only gate for footprint annotation: references (U1) and footprint
    * text. Absent = shown. Never affects bounds, hit testing or nets. */
   showLabels?: () => boolean,
+  labelsOpacity?: () => number,
 ) {
   const pcb = store.visual.activePcb,
     [selected, setSelected] = createSignal(""),
@@ -382,60 +382,11 @@ export function createComponentEditor(
       if (restore?.isConnected) restore.focus();
     });
   };
-  // ---- element clipboard (Ctrl+C / Ctrl+V) --------------------------------
-  // App-internal clipboard for ONE placed electrical component. Paste
-  // re-clones it into the ACTIVE PCB: fresh id and reference, +12/+12
-  // offset, unlocked, no marking link (one marking maps to one component),
-  // and FRESH unconnected terminals — net membership is deliberately not
-  // copied, so a pasted part starts unconnected instead of silently joining
-  // the source's nets. The layer survives when the target PCB has it, else
-  // the placement layer applies.
-  let componentClipboard: ElectricalComponent | null = null;
-
-  /** True when a selected component was cloned to the clipboard. */
-  const copySelected = (): boolean => {
-    const c = current();
-    if (!c || !pcb()) return false;
-    componentClipboard = structuredClone(c);
-    return true;
-  };
-
-  /** Pastes the clipboard component into the active PCB (one commit). True
-   * when a paste attempt ran, so the caller consumes the shortcut; the copy
-   * is selected only when it actually landed (commit can bail on a declined
-   * NC dialog). False when the clipboard is empty or the tab is inactive. */
-  const pasteClipboard = (): boolean => {
-    const source = componentClipboard;
-    if (!source || !pcb() || !active()) return false;
-    const next = copy();
-    const clone = structuredClone(source);
-    delete clone.markingId; // one marking maps to one component
-    const layers = next.layers ?? [];
-    let n = 1;
-    const prefix = source.definition.referencePrefix || "U";
-    while (next.components?.some((c) => c.reference === prefix + n)) n++;
-    const c: ElectricalComponent = {
-      ...clone,
-      id: visualId(),
-      reference: prefix + n,
-      x: source.x + 12,
-      y: source.y + 12,
-      layerId: layers.includes(source.layerId) ? source.layerId : targetPlacementLayer(next),
-      locked: false,
-      terminals: terminalNumbers(source.definition).map((number) => ({
-        number,
-        ...(source.definition.ncPins?.includes(number) ? { nc: true } : {}),
-      })),
-    };
-    (next.components ??= []).push(c);
-    ensureSchematic(next);
-    // Placement only positions a fresh component: pads touching existing
-    // copper do not adopt its net (adoption is a net-edit side effect).
-    commit(next, c.terminals.map((t) => c.id + ":" + t.number), false);
-    // commit can bail (declined NC dialog): only select a copy that landed.
-    if (pcb()?.components?.some((x) => x.id === c.id)) setSelected(c.id);
-    return true;
-  };
+  // ---- element clipboard ----------------------------------------------------
+  // Ctrl+C / Ctrl+V / Duplicate copy the WHOLE selection (components, traces,
+  // vias, zones) through `visual/elementClipboard.ts`, which builds the
+  // copies and hands the resulting board to `commitElements` below: the same
+  // reconciliation as placement, one undo entry.
   const open = (ids: string[] = []) => {
     setReplacement(ids);
     setManager(true);
@@ -510,8 +461,14 @@ export function createComponentEditor(
     current,
     open,
     remove,
-    copySelected,
-    pasteClipboard,
+    /** The layer a pasted or placed component gets when its own is missing
+     * on `target`: the back layer when it is active, else the front. */
+    placementLayerFor: (target: VisualPcb) => targetPlacementLayer(target),
+    /** Commits added elements (the element clipboard's copies) through the
+     * placement reconciliation: stale anchors dropped, new NC contacts asked,
+     * distinct nets joined only through the pending merge dialog, and pads
+     * never adopt the nets of copper they land on. */
+    commitElements: (next: VisualPcb, seeds: string[]) => commit(next, seeds, false),
     Inspector: () => {
       const BoardMappingSelector = (props: {
         value: () => string | undefined;
@@ -937,51 +894,53 @@ export function createComponentEditor(
               <p class="component-symbol-text">
                 Symbol: {c().definition.symbol?.name ?? "Generic - unresolved"}
               </p>
-              <label>
-                Layer
-                <select
+              <div class="component-layer-row">
+                <label class="component-layer-field">
+                  <span class="component-layer-label">Layer</span>
+                  <select
+                    disabled={c().locked}
+                    aria-label="Component layer"
+                    value={c().layerId}
+                    onChange={(e) => {
+                      const newLayerId = e.currentTarget.value;
+                      update((v, next) => {
+                        // Front↔back moves auto-set mirroring (KiCad convention):
+                        // a part seen through the board has mirrored local X.
+                        // Flip changes pad positions, so anchored trace endpoints
+                        // follow via the same moveAttached contract as rotation.
+                        const back = next.layers[next.layers.length - 1];
+                        const old = structuredClone(v);
+                        v.layerId = newLayerId;
+                        v.flip = newLayerId === back ? true : undefined;
+                        moveAttached(old, v, next);
+                      });
+                      selectLayer(newLayerId);
+                    }}
+                  >
+                    <For each={layerOptions()}>
+                      {(l) => <option value={l.id}>{l.label}</option>}
+                    </For>
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  class="component-mirror-btn"
+                  aria-pressed={c().flip ? "true" : "false"}
                   disabled={c().locked}
-                  aria-label="Component layer"
-                  value={c().layerId}
-                  onChange={(e) => {
-                    const newLayerId = e.currentTarget.value;
+                  title={c().flip ? "Unmirror component" : "Mirror component (back-side view)"}
+                  onClick={() =>
                     update((v, next) => {
-                      // Front↔back moves auto-set mirroring (KiCad convention):
-                      // a part seen through the board has mirrored local X.
-                      // Flip changes pad positions, so anchored trace endpoints
-                      // follow via the same moveAttached contract as rotation.
-                      const back = next.layers[next.layers.length - 1];
+                      // Manual mirror, same moveAttached contract as rotation:
+                      // anchored trace endpoints re-pin to the mirrored pads.
                       const old = structuredClone(v);
-                      v.layerId = newLayerId;
-                      v.flip = newLayerId === back ? true : undefined;
+                      v.flip = v.flip ? undefined : true;
                       moveAttached(old, v, next);
-                    });
-                    selectLayer(newLayerId);
-                  }}
+                    })
+                  }
                 >
-                  <For each={layerOptions()}>
-                    {(l) => <option value={l.id}>{l.label}</option>}
-                  </For>
-                </select>
-              </label>
-              <button
-                type="button"
-                class="component-lock-btn"
-                aria-pressed={c().flip ? "true" : "false"}
-                disabled={c().locked}
-                title={c().flip ? "Unmirror component" : "Mirror component (back-side view)"}
-                onClick={() =>
-                  update((v, next) => {
-                    // Manual mirror, same moveAttached contract as rotation:
-                    // anchored trace endpoints re-pin to the mirrored pads.
-                    const old = structuredClone(v);
-                    v.flip = v.flip ? undefined : true;
-                    moveAttached(old, v, next);
-                  })
-                }
-              >
-                <ActionIcon name="Mirror" />{c().flip ? "Mirrored" : "Mirror"}
-              </button>
+                  <ActionIcon name="Mirror" />{c().flip ? "Mirrored" : "Mirror"}
+                </button>
+              </div>
               <For each={["rotation", "scale"] as const}>
                 {(key) => (
                   <label class="component-numeric-field">
@@ -1102,10 +1061,16 @@ export function createComponentEditor(
                   type="button"
                   class="component-nav-btn"
                   onClick={() => {
-                    sessionStorage.setItem(
-                      "electrical-schematic-navigation",
-                      JSON.stringify({ componentId: c().id }),
-                    );
+                    // A cross-probe with "locate" makes the Schematic frame
+                    // this component's units (docs/decisions/0018); the main
+                    // window then shows that tab or raises its own window.
+                    store.setCrossProbe({
+                      session: store.projectSession(),
+                      pcbId: pcb()!.id,
+                      componentIds: [c().id],
+                      source: "visual",
+                      intent: "locate",
+                    });
                     window.dispatchEvent(
                       new CustomEvent("electrical-navigate", {
                         detail: { tab: 3 },
@@ -1452,16 +1417,17 @@ export function createComponentEditor(
             )
           : undefined;
         const isDimmed = Boolean(
-          highlightNet && (!hlPads || hlPads.size === 0),
+          !isSel && highlightNet && (!hlPads || hlPads.size === 0),
         );
         // The pad under the cursor joins the net-highlight set so it lights
         // up (full alpha + white outline) without dimming anything else.
         const padSet = new Set(hlPads ?? []);
         if (hoverPad && hoverPad.componentId === c.id) padSet.add(hoverPad.terminal);
+        const selectedPadNumbers = new Set<string>();
         if (selectedPads) {
           for (const key of selectedPads) {
             if (key.startsWith(c.id + ":")) {
-              padSet.add(key.slice(c.id.length + 1));
+              selectedPadNumbers.add(key.slice(c.id.length + 1));
             }
           }
         }
@@ -1469,7 +1435,7 @@ export function createComponentEditor(
           ctx,
           shown[i],
           px,
-          isSel ? "#ffffff" : "#ffcd11",
+          "#ffcd11",
           padSet.size > 0 ? padSet : undefined,
           isDimmed,
           (padNumber) => {
@@ -1479,6 +1445,13 @@ export function createComponentEditor(
           showLabels?.() ?? true,
           true, // unassignedPadStyle: netless pads render black with a white border
           layer(),
+          {
+            viewScale: scale,
+            selected: isSel,
+            selectedPads: selectedPadNumbers,
+            opacity: visibility?.opacity ? visibility.opacity("components") : 1,
+            labelsOpacity: labelsOpacity ? labelsOpacity() : 1,
+          },
         );
         if(c.layerId===layer()&&pendingIds.has(c.id)&&box){ctx.save();ctx.strokeStyle="#ffffff";ctx.lineWidth=2/scale;ctx.setLineDash([5/scale,4/scale]);ctx.strokeRect(box.minX,box.minY,box.maxX-box.minX,box.maxY-box.minY);ctx.restore();}
       }
@@ -1490,7 +1463,23 @@ export function createComponentEditor(
               if (placementFlip()) c.flip = true;
               ctx.save();
               ctx.globalAlpha = 0.5;
-              drawFootprint(ctx, c, px, "#ffcd11", undefined, false, undefined, showLabels?.() ?? true, true, layer());
+              drawFootprint(
+                ctx,
+                c,
+                px,
+                "#ffcd11",
+                undefined,
+                false,
+                undefined,
+                showLabels?.() ?? true,
+                true,
+                layer(),
+                {
+                  viewScale: scale,
+                  opacity: 0.5,
+                  labelsOpacity: labelsOpacity ? labelsOpacity() : 1,
+                },
+              );
               ctx.restore();
               return c;
             })()

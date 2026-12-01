@@ -8,7 +8,7 @@ import { NetsPanel } from "./visual/NetsPanel";
 import { ActionIcon } from "./ActionIcon";
 import { createSignal, For, Show, onMount, onCleanup } from "solid-js";
 import { getAppInfo } from "../bridge/app-info";
-import { createEffect } from "solid-js";
+import { createEffect, createMemo } from "solid-js";
 import {
   hasNativeWindow,
   runWindowAction,
@@ -34,12 +34,14 @@ import { savedTheme, themeKey, type Theme } from "./theme";
 import { createPanelLinkHost, type PanelLinkHost } from "./placement/panelLinkHost";
 import { parseGuestMessage } from "./placement/panelLinkProtocol";
 import {
-  MAPPING_PANEL,
+  PANEL_IDS,
   closePanelWindow,
+  isPanelId,
   listenPanelMessages,
   listenPanelWindowClosed,
   openPanelWindow,
   sendPanelMessage,
+  type PanelId,
 } from "../bridge/panelLink";
 import {
   loadAutosaveSettings,
@@ -123,10 +125,14 @@ export default function App(props: { projectName?: string }) {
     const navigate = (event: Event) => {
       const target = (event as CustomEvent<{ tab: number }>).detail?.tab;
       if (
-        hasProject() &&
-        (target === 3 || target === 2 || target === 4 || target === 5)
+        !hasProject() ||
+        (target !== 3 && target !== 2 && target !== 4 && target !== 5)
       )
-        setActiveTab(target);
+        return;
+      // A detached Schematic is raised, not swapped in as a tab; its units
+      // are already selected and framed by the cross-probe that precedes this.
+      if (target === 3 && isDetached("schematic")) showPanelWindow("schematic");
+      else setActiveTab(target);
     };
     window.addEventListener("electrical-navigate", navigate);
     onCleanup(() =>
@@ -189,53 +195,73 @@ export default function App(props: { projectName?: string }) {
       setStatus(error.message);
     });
   };
-  // Board Mapping can live in its own window (docs/decisions/0017). This
-  // window stays the document authority: while detached, a panel link
-  // replays the guest's edits here and streams document frames back. Rust
-  // reports the guest's destruction, which re-attaches the panel.
-  const [mappingDetached, setMappingDetached] = createSignal(false);
-  let panelLink: PanelLinkHost | null = null;
-  createEffect(() => {
-    if (!mappingDetached()) {
-      panelLink = null;
-      return;
-    }
-    const link = createPanelLinkHost({
-      store: placement,
-      theme: () => theme(),
-      send: (message) => {
-        void sendPanelMessage(MAPPING_PANEL, message).catch(() => undefined);
-      },
-      listen: (handler) =>
-        listenPanelMessages((raw) => {
-          const message = parseGuestMessage(raw);
-          if (message) handler(message);
-        }),
-      onShowTab: (tab) => setActiveTab(tab),
-    });
-    panelLink = link;
-    onCleanup(() => {
-      panelLink = null;
-      link.dispose();
-    });
-    // The listener must be in place before the guest can say hello.
-    void link.ready
-      .then(() => openPanelWindow(MAPPING_PANEL))
-      .catch((error: Error) => {
-        placement.setPanelError(error.message);
-        setMappingDetached(false);
+  // Board Mapping and the Schematic can each live in its own window
+  // (docs/decisions/0017, docs/decisions/0018). This window stays the
+  // document authority: while a panel is detached, its panel link replays the
+  // guest's edits here and streams document frames back. Rust reports a
+  // guest's destruction, which re-attaches its panel. The two are independent:
+  // each guest has its own link and only acts on messages Rust stamped with
+  // its own name.
+  const [detached, setDetached] = createSignal<Partial<Record<PanelId, boolean>>>({});
+  const isDetached = (panel: PanelId) => Boolean(detached()[panel]);
+  const setPanelDetached = (panel: PanelId, value: boolean) =>
+    setDetached((current) => ({ ...current, [panel]: value }));
+  /** The tab each panel returns to when its window closes. */
+  const PANEL_TABS: Record<PanelId, number> = { mapping: 1, schematic: 3 };
+  const panelLinks = new Map<PanelId, PanelLinkHost>();
+  for (const panel of PANEL_IDS) {
+    // This panel's flag alone rebuilds its link: the state signal changes for
+    // both panels whenever either leaves, and the other's departure must not
+    // dispose a link whose guest is attached and streaming.
+    const isOut = createMemo(() => isDetached(panel));
+    createEffect(() => {
+      if (!isOut()) {
+        panelLinks.delete(panel);
+        return;
+      }
+      const link = createPanelLinkHost({
+        panel,
+        store: placement,
+        theme: () => theme(),
+        send: (message) => {
+          void sendPanelMessage(panel, message).catch(() => undefined);
+        },
+        listen: (handler) =>
+          listenPanelMessages((raw) => {
+            const message = parseGuestMessage(raw);
+            if (message) handler(message);
+          }),
+        // A guest shows a tab of this window it cannot host: the Visual
+        // Editor, optionally opening the footprint/symbol replacement flow.
+        onShowTab: (tab, replace) => {
+          setActiveTab(tab);
+          if (replace?.length)
+            sessionStorage.setItem("component-replace", JSON.stringify(replace));
+        },
       });
-  });
+      panelLinks.set(panel, link);
+      onCleanup(() => {
+        if (panelLinks.get(panel) === link) panelLinks.delete(panel);
+        link.dispose();
+      });
+      // The listener must be in place before the guest can say hello.
+      void link.ready
+        .then(() => openPanelWindow(panel))
+        .catch((error: Error) => {
+          placement.setPanelError(error.message);
+          setPanelDetached(panel, false);
+        });
+    });
+  }
   onMount(() => {
     let active = true;
     let stop: (() => void) | undefined;
     void listenPanelWindowClosed((label) => {
-      if (!active || label !== MAPPING_PANEL) return;
       // "Move back" re-attaches on Rust's confirmation and this event usually
       // finds the panel attached already; closing the guest itself needs it.
-      if (!mappingDetached()) return;
-      setMappingDetached(false);
-      setActiveTab(1);
+      if (!active || !isPanelId(label) || !isDetached(label)) return;
+      setPanelDetached(label, false);
+      setActiveTab(PANEL_TABS[label]);
     })
       .then((unlisten) => {
         if (active) stop = unlisten;
@@ -259,22 +285,23 @@ export default function App(props: { projectName?: string }) {
       })
       .catch((error: Error) => placement.setPanelError(error.message));
   };
-  const detachMapping = () => {
-    if (mappingDetached()) return;
+  const detachPanel = (panel: PanelId) => {
+    if (isDetached(panel)) return;
     placement.setPanelError("");
-    setMappingDetached(true);
+    setPanelDetached(panel, true);
   };
-  const showMappingWindow = () => panelWindowAction(() => openPanelWindow(MAPPING_PANEL));
-  const returnMapping = () =>
+  const showPanelWindow = (panel: PanelId) =>
+    panelWindowAction(() => openPanelWindow(panel));
+  const returnPanel = (panel: PanelId) =>
     // The panel returns as soon as Rust confirms the close rather than on
     // the destruction event, so a failed listener cannot strand it. Should
     // the event land first it has re-attached already and this is a no-op.
     panelWindowAction(
-      () => closePanelWindow(MAPPING_PANEL),
+      () => closePanelWindow(panel),
       () => {
-        if (!mappingDetached()) return;
-        setMappingDetached(false);
-        setActiveTab(1);
+        if (!isDetached(panel)) return;
+        setPanelDetached(panel, false);
+        setActiveTab(PANEL_TABS[panel]);
       },
     );
   const closeMenus = (restoreFocus = false) => {
@@ -371,7 +398,7 @@ export default function App(props: { projectName?: string }) {
       if (settingsOpen()) return;
       const target = event.target instanceof Element ? event.target : null;
       if (
-        (activeTab() === 1 || activeTab() === 2) &&
+        (activeTab() === 1 || activeTab() === 2 || activeTab() === 3) &&
         (event.ctrlKey || event.metaKey) &&
         !event.altKey &&
         !target?.closest(
@@ -655,9 +682,9 @@ export default function App(props: { projectName?: string }) {
               // travels in a frame and the guest selects and frames the scene;
               // the authority only has to raise the guest window.
               placement.activateMappingTab(mapping.tabId);
-              if (mappingDetached()) {
-                panelLink?.reveal({ session: request.session, tabId: mapping.tabId, componentIds: mapping.componentIds });
-                showMappingWindow();
+              if (isDetached("mapping")) {
+                panelLinks.get("mapping")?.reveal({ session: request.session, tabId: mapping.tabId, componentIds: mapping.componentIds });
+                showPanelWindow("mapping");
                 return;
               }
               placement.setSelectedId(mapping.componentIds[0] ?? null);
@@ -724,24 +751,31 @@ export default function App(props: { projectName?: string }) {
                                     />
                                   }
                                 >
-                                  <SchematicPanel
-                                    store={placement}
-                                    active={activeTab() === 3}
-                                    onNavigate={(componentId) => {
-                                      sessionStorage.setItem(
-                                        "electrical-navigation",
-                                        JSON.stringify({ componentId }),
-                                      );
-                                      setActiveTab(2);
-                                    }}
-                                    onReplace={(ids) => {
-                                      sessionStorage.setItem(
-                                        "component-replace",
-                                        JSON.stringify(ids),
-                                      );
-                                      setActiveTab(2);
-                                    }}
-                                  />
+                                  <Show
+                                    when={!isDetached("schematic")}
+                                    fallback={
+                                      <DetachedPanelNotice
+                                        panel="schematic"
+                                        error={() => placement.panelError()}
+                                        onShow={() => showPanelWindow("schematic")}
+                                        onReturn={() => returnPanel("schematic")}
+                                      />
+                                    }
+                                  >
+                                    <SchematicPanel
+                                      store={placement}
+                                      active={activeTab() === 3}
+                                      onNavigate={() => setActiveTab(2)}
+                                      onReplace={(ids) => {
+                                        sessionStorage.setItem(
+                                          "component-replace",
+                                          JSON.stringify(ids),
+                                        );
+                                        setActiveTab(2);
+                                      }}
+                                      onDetach={() => detachPanel("schematic")}
+                                    />
+                                  </Show>
                                 </Show>
                               }
                             >
@@ -773,19 +807,20 @@ export default function App(props: { projectName?: string }) {
                   }
                 >
                   <Show
-                    when={!mappingDetached()}
+                    when={!isDetached("mapping")}
                     fallback={
                       <DetachedPanelNotice
+                        panel="mapping"
                         error={() => placement.panelError()}
-                        onShow={showMappingWindow}
-                        onReturn={returnMapping}
+                        onShow={() => showPanelWindow("mapping")}
+                        onReturn={() => returnPanel("mapping")}
                       />
                     }
                   >
                     <PlacementPanel
                       store={placement}
                       onOpenProjectsTab={() => setActiveTab(0)}
-                      onDetach={detachMapping}
+                      onDetach={() => detachPanel("mapping")}
                     />
                   </Show>
                 </Show>

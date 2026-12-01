@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, fireEvent } from "@solidjs/testing-library";
+import { render, screen, fireEvent, within } from "@solidjs/testing-library";
 import { createPlacementStore } from "../placement/store";
 import { SEED_TYPES, type ProjectDoc } from "../placement/projectDoc";
 import { NetsPanel } from "./NetsPanel";
@@ -387,5 +387,53 @@ describe("NetsPanel", () => {
     expect(screen.getByRole("dialog")).toBeDefined();
     fireEvent.keyDown(window, { key: "Escape" });
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("sorts nets table columns when clicking column headers in the Nets tab", () => {
+    render(() => <NetsPanel store={store} onNavigate={onNavigate} />);
+
+    const netRows = () =>
+      Array.from(document.querySelectorAll(".ve-nets-table tbody tr")).map(
+        (tr) => tr.querySelector(".col-name .ve-net-name-label")?.textContent?.trim(),
+      );
+
+    // Initial order: GND (1 pad, 1 via, 1 trace), VCC_3V3 (1 pad, 1 zone)
+    expect(netRows()).toEqual(["GND", "VCC_3V3"]);
+
+    // Sort by name descending
+    const nameSortBtn = screen.getByRole("button", { name: /Sort by net name/i });
+    fireEvent.click(nameSortBtn); // asc
+    expect(netRows()).toEqual(["GND", "VCC_3V3"]);
+    fireEvent.click(nameSortBtn); // desc
+    expect(netRows()).toEqual(["VCC_3V3", "GND"]);
+
+    // Sort by Vias count (GND has 1 via, VCC_3V3 has 0 vias)
+    const viasSortBtn = screen.getByRole("button", { name: /Sort by vias count/i });
+    fireEvent.click(viasSortBtn); // desc
+    expect(netRows()).toEqual(["GND", "VCC_3V3"]);
+    fireEvent.click(viasSortBtn); // asc
+    expect(netRows()).toEqual(["VCC_3V3", "GND"]);
+
+    // Sort by Zones count (VCC_3V3 has 1 zone, GND has 0 zones)
+    const zonesSortBtn = screen.getByRole("button", { name: /Sort by zones count/i });
+    fireEvent.click(zonesSortBtn); // desc
+    expect(netRows()).toEqual(["VCC_3V3", "GND"]);
+  });
+
+  it("allows renaming net from inside the elements modal in the Nets tab", () => {
+    render(() => <NetsPanel store={store} onNavigate={onNavigate} />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /View elements in GND/i }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Rename net" }));
+    const promptDialog = screen.getByRole("dialog", { name: "Rename net GND" });
+    const renameInput = within(promptDialog).getByRole("textbox", { name: "New net name" }) as HTMLInputElement;
+    expect(renameInput.value).toBe("GND");
+
+    fireEvent.input(renameInput, { target: { value: "AGND" } });
+    fireEvent.keyDown(renameInput, { key: "Enter" });
+    expect(store.visual.activePcb()!.nets!.find((n) => n.id === "net-gnd")!.name).toBe("AGND");
+    expect(screen.getByRole("heading", { name: "Elements in net AGND" })).toBeTruthy();
   });
 });

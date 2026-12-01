@@ -4,6 +4,7 @@ import type { ProjectDoc, Point } from "../placement/projectDoc";
 import type { VisualPcb } from "../visual/model";
 import type { ElectricalComponent, SchematicUnit, WireAnchor } from "./model";
 import { distance, project as projectPoint } from "../visual/copper";
+import { symbolFillMode } from "./symbolAppearance";
 
 const q = (s: string) =>
   `"${s.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("\n", "\\n").replaceAll("\r", "")}"`;
@@ -22,7 +23,7 @@ const effects = (size = 1.27, hide = false) =>
 function graphics(g: KGraphic): string {
   const p = g.points,
     stroke = `(stroke (width ${n(g.width || 0.15)}) (type default))`,
-    fill = `(fill (type ${g.fill ? "background" : "none"}))`;
+    fill = `(fill (type ${symbolFillMode(g)}))`;
   if (!p.length) return "";
   if (g.kind === "rect" && p.length > 1)
     return `(rectangle (start ${n(p[0].x)} ${n(p[0].y)}) (end ${n(p[1].x)} ${n(p[1].y)}) ${stroke} ${fill})`;

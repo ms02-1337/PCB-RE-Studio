@@ -24,7 +24,7 @@ export function ActionIcon(props: { name: string }) {
       <Match when={/^show traces$|^hide traces$/i.test(props.name)}><><path d="M4 15h4.5l3-8H16" />{/^hide/i.test(props.name) && <path d="M3 3l14 14" />}</></Match>
       <Match when={/^show vias$|^hide vias$/i.test(props.name)}><><circle cx="10" cy="10" r="6.2" /><circle cx="10" cy="10" r="2.6" />{/^hide/i.test(props.name) && <path d="M3 3l14 14" />}</></Match>
       <Match when={/^show zones$|^hide zones$/i.test(props.name)}><><path d="M10 4l6 4.5-2.3 7H6.3L4 8.5z" />{/^hide/i.test(props.name) && <path d="M3 3l14 14" />}</></Match>
-      <Match when={/^show labels$|^hide labels$/i.test(props.name)}><><path d="M4.5 16l4-10.5h1.5L14 16M6 12.5h6" />{/^hide/i.test(props.name) && <path d="M3 3l14 14" />}</></Match>
+      <Match when={/^show (labels|references)$|^hide (labels|references)$/i.test(props.name)}><><path d="M4.5 16l4-10.5h1.5L14 16M6 12.5h6" />{/^hide/i.test(props.name) && <path d="M3 3l14 14" />}</></Match>
       <Match when={/^unlock$/i.test(props.name)}><path d="M5 9h10v8H5zM8 9V6a3 3 0 0 1 6 0M10 12v2" /></Match>
       <Match when={/^view$|^hide$/i.test(props.name)}><path d="M2 10s3-6 8-6 8 6 8 6-3 6-8 6-8-6-8-6Z M13 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0" />{props.name === "Hide" && <path d="M3 3l14 14" />}</Match>
       <Match when={/lock/i.test(props.name)}><path d="M5 9h10v8H5zM7 9V6a3 3 0 0 1 6 0v3M10 12v2" /></Match>
@@ -52,6 +52,7 @@ export function ActionIcon(props: { name: string }) {
       <Match when={/filter/i.test(props.name)}><path d="M3 4h14l-5.6 6.4v5.1l-2.8-1.4v-3.7z" /></Match>
       {/* Directional chevrons for collapsible sections; a bare "chevron"
           falls back to pointing down. */}
+      <Match when={/^home$/i.test(props.name)}><path d="M3 10l7-6.5L17 10M5.5 8.5V17h3.5v-4.5h2V17h3.5V8.5" /></Match>
       <Match when={/chevron[- ]?left/i.test(props.name)}><path d="M12 5l-5 5 5 5" /></Match>
       <Match when={/chevron[- ]?right/i.test(props.name)}><path d="M8 5l5 5-5 5" /></Match>
       <Match when={/chevron[- ]?up/i.test(props.name)}><path d="M5 12l5-5 5 5" /></Match>

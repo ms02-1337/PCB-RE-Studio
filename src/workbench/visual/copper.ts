@@ -530,6 +530,48 @@ function visitNetElements(
   }
 }
 
+/** Mutates element comment in a PCB draft across pads, traces, vias, and zones. */
+export function setElementComment(
+  pcb: VisualPcb,
+  element: NetElement,
+  comment: string,
+): void {
+  const value = comment.trim() || undefined;
+  if (element.kind === "pad") {
+    const term = pcb.components
+      ?.find((x) => x.id === element.id)
+      ?.terminals?.find((x) => x.number === element.terminal);
+    if (term) term.comment = value;
+  } else if (element.kind === "trace") {
+    const t = pcb.traces?.find((x) => x.id === element.id);
+    if (t) t.comment = value;
+  } else if (element.kind === "via") {
+    const v = pcb.vias?.find((x) => x.id === element.id);
+    if (v) v.comment = value;
+  } else {
+    const z = pcb.zones?.find((x) => x.id === element.id);
+    if (z) z.comment = value;
+  }
+}
+
+/** Renames a net in a PCB draft if valid (non-empty, non-duplicate). */
+export function renameNet(
+  pcb: VisualPcb,
+  netId: string,
+  newName: string,
+): boolean {
+  const trimmed = newName.trim();
+  if (!trimmed) return false;
+  const duplicate = pcb.nets?.some(
+    (n) => n.id !== netId && n.name.toLowerCase() === trimmed.toLowerCase(),
+  );
+  if (duplicate) return false;
+  const target = pcb.nets?.find((n) => n.id === netId);
+  if (!target) return false;
+  target.name = trimmed;
+  return true;
+}
+
 /** Passive census only: a zone never electrically joins its contents. */
 export function zoneCensus(
   pcb: VisualPcb,
@@ -615,4 +657,18 @@ export function openTraceEnds(pcb: VisualPcb, traceIds?: Set<string>, index = co
         ? [] : [{ traceId: trace.id, layerId: trace.layerId, point }];
     });
   });
+}
+
+/** Mirrors a zone's polygon points horizontally about its bounding box center,
+ * preserving winding order. */
+export function mirrorZonePoints(points: Point[]): Point[] {
+  if (points.length < 2) return [...points];
+  let minX = Infinity;
+  let maxX = -Infinity;
+  for (const p of points) {
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+  }
+  const sumX = minX + maxX;
+  return points.map((p) => ({ x: sumX - p.x, y: p.y })).reverse();
 }

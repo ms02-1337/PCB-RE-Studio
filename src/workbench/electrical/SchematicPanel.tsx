@@ -8,12 +8,15 @@ import {
   createMemo,
   createSignal,
   on,
+  untrack,
   For,
   Show,
 } from "solid-js";
+import { isTauri } from "@tauri-apps/api/core";
 import type { KGraphic } from "../../bridge/kicad";
-import type { PlacementStore } from "../placement/store";
+import type { CrossProbe, PlacementStore } from "../placement/store";
 import type { Point } from "../placement/projectDoc";
+import { ActionIcon } from "../ActionIcon";
 import { visualId, type VisualPcb } from "../visual/model";
 import { newNet, project, distance } from "../visual/copper";
 import type {
@@ -25,6 +28,18 @@ import type {
 } from "./model";
 import { exportSchematicPackage } from "./schematicExport";
 import { assignTerminalNet } from "./actions";
+import { symbolFillColor, symbolGraphicsForRender } from "./symbolAppearance";
+import {
+  boundsCorners,
+  genericSymbolRect,
+  schematicFontFamily,
+  schematicUnitBounds,
+  symbolBodyBounds,
+  symbolBounds,
+  symbolLabelLayout,
+  unitGraphics,
+  unitReference,
+} from "./schematicLayout";
 import { ContextMenu, type MenuItem } from "../placement/ContextMenu";
 import "./electrical.css";
 
@@ -106,7 +121,7 @@ export function Graphic(props: { graphic: KGraphic }) {
     pts = () => g().points;
   return (
     <g
-      fill={g().fill ? "currentColor" : "none"}
+      fill={symbolFillColor(g())}
       stroke="currentColor"
       stroke-width={Math.max(0.12, g().width)}
     >
@@ -180,6 +195,9 @@ export function SchematicPanel(props: {
   onNavigate?: (id: string) => void;
   onReplace?: (ids: string[]) => void;
   onExport?: () => void;
+  /** Offers "Open Schematic in a new window" (docs/decisions/0018); absent
+   * inside that window itself. */
+  onDetach?: () => void;
 }) {
   // Hidden schematic stays mounted for its view state. Stop updating the SVG,
   // connectivity guides and diagnostics until this tab is visible again.
@@ -233,6 +251,7 @@ export function SchematicPanel(props: {
   let skipContextJoint = false;
   let svg!: SVGSVGElement;
   let scope = "";
+  const preview = () => !isTauri();
   const doc = () => pcb()?.schematic ?? emptySchematic();
   const components = () => pcb()?.components ?? [];
   const edit = (change: (p: VisualPcb) => void) => {
@@ -280,26 +299,6 @@ export function SchematicPanel(props: {
         setPending(null);
         return;
       }
-      const navigation = sessionStorage.getItem(
-        "electrical-schematic-navigation",
-      );
-      if (navigation) {
-        sessionStorage.removeItem("electrical-schematic-navigation");
-        try {
-          const request = JSON.parse(navigation) as { componentId: string };
-          const requested =
-            p?.schematic?.units.filter(
-              (u) => u.componentId === request.componentId,
-            ) ?? [];
-          if (requested.length) {
-            setSelected(requested.map((u) => u.id));
-            const first = requested[0];
-            setView({ x: first.x - 35, y: first.y - 25, w: 100, h: 70 });
-          }
-        } catch {
-          /* Ignore stale navigation. */
-        }
-      }
       // Self-heal schematic units: add missing ones for new components and
       // drop orphans — including the all-components-deleted case, which the
       // old `components?.length` gate skipped forever.
@@ -331,6 +330,132 @@ export function SchematicPanel(props: {
         : u;
     }),
   );
+  // ---- cross-probe (docs/decisions/0018-detached-schematic-window-and-cross-probe.md)
+  // Clicking a symbol here selects its component in the Visual Editor, and a
+  // component selected there selects its units here, in the KiCad manner.
+  // The probe lives in the store, so it reaches the other view whether that
+  // is a tab of this window or a detached one. Gestures are the only source
+  // here, and a probe arriving from the other view never answers with a new
+  // one, so the two views cannot echo each other.
+  /** Selects units from a gesture and tells the other view what is selected
+   * (`[]`: the gesture selected nothing). */
+  const selectUnits = (ids: string[], intent: CrossProbe["intent"] = "select") => {
+    setSelected(ids);
+    const p = pcb();
+    if (!p) return;
+    const wanted = new Set(ids);
+    props.store.setCrossProbe({
+      session: props.store.projectSession(),
+      pcbId: p.id,
+      componentIds: [
+        ...new Set(doc().units.filter((u) => wanted.has(u.id)).map((u) => u.componentId)),
+      ],
+      source: "schematic",
+      intent,
+    });
+  };
+  /** The explicit jump (a double-click on a symbol, "Locate on PCB"): the
+   * other view frames the component, and the caller shows that view. */
+  const locate = (componentId: string) => {
+    selectUnits(
+      doc().units.filter((u) => u.componentId === componentId).map((u) => u.id),
+      "locate",
+    );
+    props.onNavigate?.(componentId);
+  };
+  /** Shows units in view: an explicit jump frames them (the view a "locate"
+   * always gave them); a plain selection only moves the view when one of them
+   * is not fully in it, keeping the zoom unless they do not fit. */
+  const showUnits = (ids: string[], intent: CrossProbe["intent"]) => {
+    const target = doc().units.filter((u) => ids.includes(u.id));
+    if (!target.length) return;
+    const minX = Math.min(...target.map((u) => u.x)),
+      maxX = Math.max(...target.map((u) => u.x)),
+      minY = Math.min(...target.map((u) => u.y)),
+      maxY = Math.max(...target.map((u) => u.y));
+    const corners = target.flatMap((u) => {
+      const component = components().find((c) => c.id === u.componentId);
+      return component
+        ? boundsCorners(schematicUnitBounds(component, u))
+        : [{ x: u.x, y: u.y }];
+    });
+    const left = Math.min(...corners.map((p) => p.x)),
+      right = Math.max(...corners.map((p) => p.x)),
+      top = Math.min(...corners.map((p) => p.y)),
+      bottom = Math.max(...corners.map((p) => p.y));
+    const v = view();
+    if (intent === "locate") {
+      const x = Math.min(minX - 35, left - 8),
+        y = Math.min(minY - 25, top - 8);
+      setView({
+        x,
+        y,
+        w: Math.max(100, maxX - x + 10, right - x + 8),
+        h: Math.max(70, maxY - y + 20, bottom - y + 8),
+      });
+      return;
+    }
+    const margin = 8;
+    if (
+      left >= v.x + margin &&
+      right <= v.x + v.w - margin &&
+      top >= v.y + margin &&
+      bottom <= v.y + v.h - margin
+    )
+      return;
+    // Centered on the units, zoomed out only as far as they need to fit.
+    const centerX = (minX + maxX) / 2,
+      centerY = (minY + maxY) / 2;
+    const w = 2 * Math.max(centerX - left, right - centerX) + 2 * margin,
+      h = 2 * Math.max(centerY - top, bottom - centerY) + 2 * margin;
+    const k = Math.max(1, w / v.w, h / v.h);
+    setView({
+      x: (minX + maxX) / 2 - (v.w * k) / 2,
+      y: (minY + maxY) / 2 - (v.h * k) / 2,
+      w: v.w * k,
+      h: v.h * k,
+    });
+  };
+  /** The probe last applied, by identity: the store hands out a new object
+   * per gesture, so the same one is not applied twice. */
+  let appliedProbe: CrossProbe | null = null;
+  /** The probe waiting to be applied. While this panel is hidden, `pcb()` is
+   * undefined (never shown) or the board shown before, which is no ground to
+   * call a probe stale: it is applied once the panel is shown. */
+  let due: CrossProbe | null = null;
+  /** Units a probe selected while this panel was hidden; framed once it is
+   * shown, when the canvas has its size. */
+  let framing: { ids: string[]; intent: CrossProbe["intent"] } | null = null;
+  createEffect(() => {
+    const request = props.store.crossProbe();
+    const visible = props.active !== false;
+    // Only the other view's probes: answering one would echo forever.
+    if (!request || request.source !== "visual") return;
+    if (request !== appliedProbe) {
+      appliedProbe = request;
+      due = request;
+      framing = null;
+    }
+    if (due && visible) {
+      const probe = due;
+      due = null;
+      untrack(() => {
+        // A probe of another project or board is stale by the time it lands.
+        if (probe.session !== props.store.projectSession() || probe.pcbId !== pcb()?.id)
+          return;
+        const wanted = new Set(probe.componentIds);
+        const ids = doc().units.filter((u) => wanted.has(u.componentId)).map((u) => u.id);
+        setSelected(ids);
+        setSelectedWire("");
+        framing = { ids, intent: probe.intent };
+      });
+    }
+    if (framing && visible) {
+      const pending = framing;
+      framing = null;
+      untrack(() => showUnits(pending.ids, pending.intent));
+    }
+  });
   const pins = createMemo(() =>
     units().flatMap((u) => {
       const c = components().find((c) => c.id === u.componentId);
@@ -663,7 +788,7 @@ export function SchematicPanel(props: {
         ]);
       return;
     }
-    setSelected([]);
+    selectUnits([]);
     setSelectedWire("");
   };
   const unitDown = (e: PointerEvent, u: SchematicUnit) => {
@@ -676,7 +801,7 @@ export function SchematicPanel(props: {
       : selected().includes(u.id)
         ? selected()
         : [u.id];
-    setSelected(ids);
+    selectUnits(ids);
     setSelectedWire("");
     const p = pcb();
     if (p) drag = { point: coordinates(e), previous: p, units: ids };
@@ -837,7 +962,12 @@ export function SchematicPanel(props: {
   };
   const fit = () => {
     const points = [
-      ...units().map((u) => ({ x: u.x, y: u.y })),
+      ...units().flatMap((u) => {
+        const component = components().find((c) => c.id === u.componentId);
+        return component
+          ? boundsCorners(schematicUnitBounds(component, u))
+          : [{ x: u.x, y: u.y }];
+      }),
       ...doc().wires.flatMap((w) => w.points),
     ];
     if (!points.length) return;
@@ -985,7 +1115,16 @@ export function SchematicPanel(props: {
           </select>
         </label>
         <button onClick={fit}>Fit</button>
-        <button ref={componentListButton} disabled={!props.store.doc()} onClick={() => {cancel();setComponentList(true);}}>Components…</button>
+        <button
+          ref={componentListButton}
+          disabled={!props.store.doc()}
+          onClick={() => {
+            cancel();
+            setComponentList(true);
+          }}
+        >
+          Components…
+        </button>
         <button disabled={!selected().length} onClick={() => transform(true)}>
           Rotate
         </button>
@@ -1006,6 +1145,23 @@ export function SchematicPanel(props: {
         >
           Export KiCad…
         </button>
+        <Show when={props.onDetach}>
+          <button
+            class="electrical-detach-button"
+            onClick={() => props.onDetach?.()}
+            disabled={!props.store.doc() || preview()}
+            aria-label="Open Schematic in a new window"
+            title={
+              preview()
+                ? "Separate windows are available in the desktop app."
+                : props.store.doc()
+                  ? "Show the Schematic in its own window, e.g. on a second monitor"
+                  : "Open or create a project to use a separate window"
+            }
+          >
+            <ActionIcon name="Open in new window" />
+          </button>
+        </Show>
       </div>
       <Show when={message()}>
         <p role="status">{message()}</p>
@@ -1080,7 +1236,7 @@ export function SchematicPanel(props: {
             }
             if (e.key === "Escape") {
               cancel();
-              setSelected([]);
+              selectUnits([]);
               setSelectedWire("");
             }
             if (e.key === "Enter") finishWire();
@@ -1139,7 +1295,7 @@ export function SchematicPanel(props: {
                 onPointerDown={(e) => {
                   if (tool() === "select") {
                     e.stopPropagation();
-                    setSelected([]);
+                    selectUnits([]);
                     setSelectedWire(w.id);
                   }
                 }}
@@ -1270,139 +1426,166 @@ export function SchematicPanel(props: {
               const c = () => components().find((c) => c.id === u.componentId);
               return (
                 <Show when={c()} keyed>
-                  {(component) => (
-                    <g
-                      class="schematic-unit"
-                      tabindex="0"
-                      role="button"
-                      aria-label={`${component.reference} unit ${u.unit}`}
-                      transform={`translate(${u.x} ${u.y}) rotate(${u.rotation}) scale(${u.flip ? -1 : 1} 1)`}
-                      color="var(--text)"
-                      onPointerDown={(e) => unitDown(e, u)}
-                      onKeyDown={(e) => {
-                        if (e.key === "Enter" || e.key === " ")
-                          setSelected([u.id]);
-                      }}
-                      onDblClick={() => props.onNavigate?.(component.id)}
-                    >
-                      <Show when={selected().includes(u.id)}>
-                        <rect
-                          class="symbol-selection"
-                          x="-16"
-                          y="-16"
-                          width="32"
-                          height="32"
-                          fill="none"
-                          stroke="var(--accent)"
-                          stroke-width=".3"
-                          stroke-dasharray="1 .5"
-                        />
-                      </Show>
-                      <Show
-                        when={component.definition.symbol}
-                        fallback={
-                          <rect
-                            x="-7.46"
-                            y="-7"
-                            width="17"
-                            height={Math.max(
-                              12,
-                              component.terminals.length * 2.54 + 2,
-                            )}
-                            fill="var(--raised)"
-                            stroke="currentColor"
-                            stroke-width=".25"
-                          />
-                        }
-                      >
-                        <For
-                          each={component.definition.symbol?.units
-                            .filter(
-                              (s) =>
-                                (s.unit === u.unit || s.unit === 0) &&
-                                (s.bodyStyle === 0 ||
-                                  s.bodyStyle === (u.bodyStyle ?? 1)),
-                            )
-                            .flatMap((s) => s.graphics)}
-                        >
-                          {(g) => <Graphic graphic={g} />}
-                        </For>
-                      </Show>
-                      <For
-                        each={symbolPins(component, u.unit, u.bodyStyle ?? 1)}
-                      >
-                        {(pin) => {
-                          const angle = (pin.rotation * Math.PI) / 180,
-                            t = () =>
-                              component.terminals.find(
-                                (t) => t.number === pin.terminal,
-                              );
-                          return (
-                            <g>
-                              <line
-                                x1={pin.x}
-                                y1={-pin.y}
-                                x2={pin.x + Math.cos(angle) * pin.length}
-                                y2={-pin.y - Math.sin(angle) * pin.length}
-                                stroke="currentColor"
-                                stroke-width=".2"
-                              />
-                              <circle
-                                cx={pin.x}
-                                cy={-pin.y}
-                                r=".5"
-                                fill={
-                                  pcb()?.nets?.find((n) => n.id === t()?.netId)
-                                    ?.color ?? "var(--surface)"
-                                }
-                                stroke="currentColor"
-                                stroke-width=".2"
-                              />
-                              <text
-                                x={pin.x + 0.7}
-                                y={-pin.y - 0.7}
-                                fill="currentColor"
-                                font-size="1.3"
-                              >
-                                {pin.number} {pin.name}
-                                {pin.hidden ? " (hidden)" : ""}
-                              </text>
-                              <Show when={t()?.nc}>
-                                <path
-                                  d={`M ${pin.x - 0.7} ${-pin.y - 0.7} l 1.4 1.4 m 0 -1.4 l -1.4 1.4`}
-                                  stroke="var(--danger)"
-                                  stroke-width=".3"
-                                />
-                              </Show>
-                            </g>
-                          );
+                  {(component) => {
+                    const bounds = createMemo(() =>
+                      symbolBounds(component, u.unit, u.bodyStyle ?? 1),
+                    );
+                    const labels = createMemo(() =>
+                      symbolLabelLayout(
+                        bounds(), u, !!component.value,
+                        symbolBodyBounds(component, u.unit, u.bodyStyle ?? 1),
+                      ),
+                    );
+                    return (
+                      <g
+                        class="schematic-unit"
+                        tabindex="0"
+                        role="button"
+                        aria-label={`${component.reference} unit ${u.unit}`}
+                        transform={`translate(${u.x} ${u.y})`}
+                        color="var(--text)"
+                        font-family={schematicFontFamily}
+                        onPointerDown={(e) => unitDown(e, u)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ")
+                            selectUnits([u.id]);
                         }}
-                      </For>
-                      <text
-                        x="0"
-                        y="-12"
-                        fill="currentColor"
-                        font-size="2"
-                        text-anchor="middle"
+                        onDblClick={() => locate(component.id)}
                       >
-                        {component.reference}
-                        {(component.definition.symbol?.units.filter(
-                          (s) => s.unit > 0,
-                        ).length ?? 1) > 1
-                          ? ` / ${u.unit}`
-                          : ""}
-                      </text>
-                      <text
-                        x="0"
-                        y="-9"
-                        fill="currentColor"
-                        font-size="1.6"
-                        text-anchor="middle"
-                      >
-                        {component.value}
-                      </text>
-                    </g>
-                  )}
+                        <g
+                          transform={`rotate(${u.rotation}) scale(${u.flip ? -1 : 1} 1)`}
+                        >
+                          {(() => {
+                            const body = symbolBodyBounds(
+                              component,
+                              u.unit,
+                              u.bodyStyle ?? 1,
+                            );
+                            return (
+                              <rect
+                                class="symbol-hit-area"
+                                x={body.minX}
+                                y={body.minY}
+                                width={Math.max(1, body.maxX - body.minX)}
+                                height={Math.max(1, body.maxY - body.minY)}
+                                fill="transparent"
+                                stroke="none"
+                                pointer-events="all"
+                              />
+                            );
+                          })()}
+                          <Show when={selected().includes(u.id)}>
+                            <rect
+                              class="symbol-selection"
+                              x={bounds().minX}
+                              y={bounds().minY}
+                              width={bounds().maxX - bounds().minX}
+                              height={bounds().maxY - bounds().minY}
+                              fill="none"
+                              stroke="var(--accent)"
+                              stroke-width=".3"
+                              stroke-dasharray="1 .5"
+                              pointer-events="none"
+                            />
+                          </Show>
+                          <Show
+                            when={component.definition.symbol}
+                            fallback={
+                              <rect
+                                {...genericSymbolRect(component)}
+                                fill="var(--surface)"
+                                stroke="currentColor"
+                                stroke-width=".25"
+                              />
+                            }
+                          >
+                            <For
+                              each={symbolGraphicsForRender(
+                                unitGraphics(component, u.unit, u.bodyStyle ?? 1),
+                              )}
+                            >
+                              {(g) => <Graphic graphic={g} />}
+                            </For>
+                          </Show>
+                          <For
+                            each={symbolPins(
+                              component,
+                              u.unit,
+                              u.bodyStyle ?? 1,
+                            )}
+                          >
+                            {(pin) => {
+                              const angle = (pin.rotation * Math.PI) / 180,
+                                t = () =>
+                                  component.terminals.find(
+                                    (t) => t.number === pin.terminal,
+                                  );
+                              return (
+                                <g>
+                                  <line
+                                    x1={pin.x}
+                                    y1={-pin.y}
+                                    x2={pin.x + Math.cos(angle) * pin.length}
+                                    y2={-pin.y - Math.sin(angle) * pin.length}
+                                    stroke="currentColor"
+                                    stroke-width=".2"
+                                  />
+                                  <circle
+                                    cx={pin.x}
+                                    cy={-pin.y}
+                                    r=".5"
+                                    fill={
+                                      pcb()?.nets?.find(
+                                        (n) => n.id === t()?.netId,
+                                      )?.color ?? "var(--surface)"
+                                    }
+                                    stroke="currentColor"
+                                    stroke-width=".2"
+                                  />
+                                  <text
+                                    x={pin.x + 0.7}
+                                    y={-pin.y - 0.7}
+                                    fill="currentColor"
+                                    font-size="1.3"
+                                  >
+                                    {pin.number} {pin.name}
+                                    {pin.hidden ? " (hidden)" : ""}
+                                  </text>
+                                  <Show when={t()?.nc}>
+                                    <path
+                                      d={`M ${pin.x - 0.7} ${-pin.y - 0.7} l 1.4 1.4 m 0 -1.4 l -1.4 1.4`}
+                                      stroke="var(--danger)"
+                                      stroke-width=".3"
+                                    />
+                                  </Show>
+                                </g>
+                              );
+                            }}
+                          </For>
+                        </g>
+                        <text
+                          class="symbol-reference"
+                          x={labels().x}
+                          y={labels().referenceY}
+                          fill="currentColor"
+                          font-size="2"
+                          text-anchor="middle"
+                        >
+                          {unitReference(component, u.unit)}
+                        </text>
+                        <text
+                          class="symbol-value"
+                          x={labels().x}
+                          y={labels().valueY}
+                          fill="currentColor"
+                          font-size="1.6"
+                          text-anchor="middle"
+                        >
+                          {component.value}
+                        </text>
+                      </g>
+                    );
+                  }}
                 </Show>
               );
             }}
@@ -1466,9 +1649,7 @@ export function SchematicPanel(props: {
                   {c.reference} · {c.value}
                 </p>
                 <p>{c.definition.symbol?.name ?? "Generic symbol"}</p>
-                <button onClick={() => props.onNavigate?.(c.id)}>
-                  Locate on PCB
-                </button>
+                <button onClick={() => locate(c.id)}>Locate on PCB</button>
                 <button
                   disabled={!props.onReplace}
                   onClick={() => props.onReplace?.([c.id])}
@@ -1530,17 +1711,31 @@ export function SchematicPanel(props: {
           </p>
         </aside>
       </div>
-      <Show when={componentList()}><SchematicComponentList store={props.store} onClose={closeComponentList} onLocate={(pcbId,id) => {
-        const session = props.store.projectSession();
-        setComponentList(false); props.store.visual.activate(pcbId);
-        queueMicrotask(() => {
-          if (props.store.projectSession() !== session || pcb()?.id !== pcbId || props.active === false) return;
-          const target = units().filter(unit => unit.componentId === id);
-          setSelected(target.map(unit => unit.id));
-          if (target[0]) setView({x:target[0].x-35,y:target[0].y-25,w:100,h:70});
-          svg?.focus();
-        });
-      }} /></Show>
+      <Show when={componentList()}>
+        <SchematicComponentList
+          store={props.store}
+          onClose={closeComponentList}
+          onLocate={(pcbId, id) => {
+            const session = props.store.projectSession();
+            setComponentList(false);
+            props.store.visual.activate(pcbId);
+            queueMicrotask(() => {
+              if (
+                props.store.projectSession() !== session ||
+                pcb()?.id !== pcbId ||
+                props.active === false
+              )
+                return;
+              const ids = doc()
+                .units.filter((unit) => unit.componentId === id)
+                .map((unit) => unit.id);
+              selectUnits(ids);
+              showUnits(ids, "locate");
+              svg?.focus();
+            });
+          }}
+        />
+      </Show>
       <Show when={pending()} keyed>
         {(state) => (
           <div class="overlay overlay--center">

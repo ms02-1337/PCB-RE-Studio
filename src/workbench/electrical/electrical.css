@@ -73,6 +73,15 @@
   gap: 6px;
   box-sizing: border-box;
 }
+/* Detach button (docs/decisions/0018): the last toolbar action, apart at the
+   right end and icon-only, with a tooltip and an accessible name. */
+.electrical-toolbar .electrical-detach-button {
+  margin-left: auto;
+  padding: 0 8px;
+}
+.electrical-detach-button .action-icon {
+  margin-right: 0;
+}
 .electrical-scroll {
   overflow: hidden;
   min-height: 0;

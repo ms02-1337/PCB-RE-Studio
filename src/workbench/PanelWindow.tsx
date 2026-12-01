@@ -1,16 +1,20 @@
-// Detached Board Mapping window (docs/decisions/0017-detached-board-mapping-window.md):
-// the frameless title bar, save badge and shortcuts help of the main window
-// around the unchanged PlacementPanel, running on a replica store. The main
-// window stays the document authority; this shell only wires the panel link
-// and the window controls, forwards undo/redo/save, and shows honest
-// connection states until the first frame arrives.
+// Detached panel window (docs/decisions/0017-detached-board-mapping-window.md,
+// docs/decisions/0018-detached-schematic-window-and-cross-probe.md): the
+// frameless title bar, save badge and shortcuts help of the main window
+// around one unchanged panel, running on a replica store. The main window
+// stays the document authority; this shell only wires the panel link and the
+// window controls, forwards undo/redo/save, and shows honest connection
+// states until the first frame arrives.
 
 import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import { ActionIcon } from "./ActionIcon";
 import { SaveBadge } from "./SaveBadge";
 import { ShortcutsHelp } from "./ShortcutsHelp";
 import { WindowControls } from "./WindowControls";
+import { panelTitle } from "./DetachedPanelNotice";
 import { PlacementPanel } from "./placement/PlacementPanel";
+import { SchematicPanel } from "./electrical/SchematicPanel";
+import { QueueStatus } from "./electrical/background/QueueStatus";
 import { createReplicaLink } from "./placement/replicaStore";
 import { parseHostMessage } from "./placement/panelLinkProtocol";
 import { hoverSummary } from "./placement/hoverInfo";
@@ -25,17 +29,21 @@ import {
 } from "../bridge/window";
 import {
   MAIN_WINDOW_TARGET,
-  MAPPING_PANEL,
   closePanelWindow,
   focusMainWindow,
   listenPanelMessages,
   sendPanelMessage,
+  type PanelId,
 } from "../bridge/panelLink";
 
 /** The authority answers `hello` with a full frame; silence means it is gone. */
 const HELLO_TIMEOUT_MS = 5000;
+/** The tab of the main window that shows the other electrical view, which a
+ * "Locate on PCB" or a footprint change from a detached Schematic asks for. */
+const VISUAL_EDITOR_TAB = 2;
 
-export function MappingWindow(props: { helloTimeoutMs?: number } = {}) {
+export function PanelWindow(props: { panel: PanelId; helloTimeoutMs?: number }) {
+  const title = panelTitle(props.panel);
   const [theme, setTheme] = createSignal<Theme>(savedTheme());
   const [maximized, setMaximized] = createSignal(false);
   /** Why the authority is not connected: it stayed silent, or this window
@@ -54,6 +62,7 @@ export function MappingWindow(props: { helloTimeoutMs?: number } = {}) {
   const link = createReplicaLink(
     { send: (message) => sendPanelMessage(MAIN_WINDOW_TARGET, message) },
     {
+      panel: props.panel,
       onTheme: (value) => setTheme(value),
       onReveal: () => frameReveal?.(),
     },
@@ -122,11 +131,13 @@ export function MappingWindow(props: { helloTimeoutMs?: number } = {}) {
   };
   /** Closing this window is the "move back": the main window re-attaches the panel. */
   const moveBack = () => {
-    void closePanelWindow(MAPPING_PANEL).catch((error: Error) => setStatus(error.message));
+    void closePanelWindow(props.panel).catch((error: Error) => setStatus(error.message));
   };
-  const openProjectsTab = () => {
+  /** Asks the main window to show `tab` (the panel this window cannot host)
+   * and brings it forward: the one way a guest can switch tabs. */
+  const showTab = (tab: number, replace?: string[]) => {
     void focusMainWindow().catch((error: Error) => setStatus(error.message));
-    void sendPanelMessage(MAIN_WINDOW_TARGET, { kind: "show", tab: 0 }).catch(() => undefined);
+    void sendPanelMessage(MAIN_WINDOW_TARGET, { kind: "show", from: props.panel, tab, replace }).catch(() => undefined);
   };
   onMount(() => {
     let stopMaximized: (() => void) | undefined;
@@ -177,17 +188,17 @@ export function MappingWindow(props: { helloTimeoutMs?: number } = {}) {
   });
   createEffect(() => {
     const name = projectName();
-    void setWindowTitle(name ? `Board Mapping - ${name}` : "Board Mapping");
+    void setWindowTitle(name ? `${title} - ${name}` : title);
   });
   return (
-    <div class="workbench mapping-window" data-theme={theme()}>
+    <div class="workbench panel-window" data-theme={theme()}>
       <header class="titlebar">
         <div class="title-tools">
           <span class="app-symbol" aria-hidden="true">▧</span>
           <button
             class="title-move-back"
             onClick={moveBack}
-            title="Close this window and show Board Mapping in the main window"
+            title={`Close this window and show ${title} in the main window`}
           >
             <ActionIcon name="Move back" />
             Move back
@@ -195,29 +206,34 @@ export function MappingWindow(props: { helloTimeoutMs?: number } = {}) {
         </div>
         <div
           class="window-title"
-          title={`Board Mapping - ${projectName() || "No project open"}`}
+          title={`${title} - ${projectName() || "No project open"}`}
           onMouseDown={(event) => {
             if (event.button === 0 && native)
               action(event.detail === 2 ? "toggleMaximize" : "startDragging");
           }}
         >
-          Board Mapping <span>- {projectName() || "No project open"}</span>
+          {title} <span>- {projectName() || "No project open"}</span>
         </div>
         <WindowControls native={native} maximized={maximized()} onAction={action} />
       </header>
       <div class="workspace-tabs">
         <div class="workspace-tablist">
-          <span class="mapping-tab-label">Board Mapping</span>
+          <span class="panel-tab-label">{title}</span>
         </div>
         <div class="tab-row-right">
           <SaveBadge store={store} />
-          <ShortcutsHelp activeTab="Board Mapping" />
+          {/* The authority's prompts, answered here: a detached Schematic is
+              where the edit that raised one may have been made. */}
+          <Show when={props.panel === "schematic"}>
+            <QueueStatus store={store} />
+          </Show>
+          <ShortcutsHelp activeTab={title} />
         </div>
       </div>
       <Show
         when={connection() !== "connecting"}
         fallback={
-          <p class="mapping-connection" role="status">
+          <p class="panel-connection" role="status">
             Connecting to the main window…
           </p>
         }
@@ -225,9 +241,9 @@ export function MappingWindow(props: { helloTimeoutMs?: number } = {}) {
         <Show
           when={connection() === "ready"}
           fallback={
-            <p class="mapping-connection" role="alert">
+            <p class="panel-connection" role="alert">
               {failure() === "listener"
-                ? "Board Mapping cannot receive updates from the main window."
+                ? `${title} cannot receive updates from the main window.`
                 : "The main window did not answer."}{" "}
               <button onClick={connect}>Retry</button>
             </p>
@@ -235,8 +251,17 @@ export function MappingWindow(props: { helloTimeoutMs?: number } = {}) {
         >
           <div class="workspace">
             <main>
-              <section class="editor-panel placement-host" role="tabpanel" aria-label="Board Mapping">
-                <PlacementPanel store={store} onOpenProjectsTab={openProjectsTab} />
+              <section
+                class={`editor-panel ${props.panel === "mapping" ? "placement-host" : "electrical-host"}`}
+                role="tabpanel"
+                aria-label={title}
+              >
+                <Show
+                  when={props.panel === "mapping"}
+                  fallback={<SchematicPanel store={store} onNavigate={() => showTab(VISUAL_EDITOR_TAB)} onReplace={(ids) => showTab(VISUAL_EDITOR_TAB, ids)} />}
+                >
+                  <PlacementPanel store={store} onOpenProjectsTab={() => showTab(0)} />
+                </Show>
               </section>
             </main>
           </div>

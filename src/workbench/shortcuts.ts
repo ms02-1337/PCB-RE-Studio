@@ -27,8 +27,8 @@ const ALL_TABS: ShortcutGroup = {
   title: "All tabs",
   items: [
     { keys: "Ctrl+S", label: "Save project" },
-    { keys: "Ctrl+Z", label: "Undo edits (Board Mapping, Visual Editor)" },
-    { keys: "Ctrl+Y", label: "Redo edits (Board Mapping, Visual Editor)" },
+    { keys: "Ctrl+Z", label: "Undo edits (Board Mapping, Visual Editor, Schematic)" },
+    { keys: "Ctrl+Y", label: "Redo edits (Board Mapping, Visual Editor, Schematic)" },
     { keys: "← →", label: "Move between workspace tabs" },
   ],
 };
@@ -103,6 +103,7 @@ const TAB_SHORTCUTS: Record<TabName, ShortcutGroup[]> = {
         { keys: "Escape", label: "Cancel active tool / clear selection" },
         { keys: "Enter", label: "Apply Deskew (while the tool runs)" },
         { keys: "R", label: "Rotate while placing a component" },
+        { keys: "Click", label: "Select; a component also selects its symbols in the Schematic" },
       ],
     },
     {
@@ -122,6 +123,15 @@ const TAB_SHORTCUTS: Record<TabName, ShortcutGroup[]> = {
         { keys: "R", label: "Rotate while placing a symbol" },
         { keys: "Enter", label: "Finish the active wire" },
         { keys: "Escape", label: "Cancel / clear selection" },
+      ],
+    },
+    {
+      title: "Selection",
+      items: [
+        { keys: "Click", label: "Select a symbol (selects its component in the Visual Editor too)" },
+        { keys: "Shift+Click", label: "Add / remove a symbol from the selection" },
+        { keys: "Space", label: "Select the focused symbol" },
+        { keys: "Double-click", label: "Locate the symbol's component on the PCB" },
       ],
     },
   ],

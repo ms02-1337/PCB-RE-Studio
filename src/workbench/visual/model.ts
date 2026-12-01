@@ -96,6 +96,7 @@ export interface CopperZone {
   /** See CopperTrace.locked. */
   locked?: boolean;
   comment?: string;
+  flip?: boolean;
 }
 export interface CopperVia {
   id: string;
@@ -134,6 +135,8 @@ export interface OverlayVisibility {
   isVisible: (kind: OverlayKind) => boolean;
   /** Re-shows a family (placement arming, element reveals). */
   reveal: (kind: OverlayKind) => void;
+  /** View-only opacity for the overlay family (0 to 1). Defaults to 1. */
+  opacity?: (kind: OverlayKind) => number;
 }
 /** Resource ceiling, not a copper-stack preset. */
 export const MAX_VISUAL_LAYERS = 1024;

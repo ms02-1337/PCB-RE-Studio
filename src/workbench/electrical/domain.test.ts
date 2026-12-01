@@ -325,7 +325,7 @@ it("preserves inherited footprint opacity for every pad and restores the context
   state.fill = () => fills.push(state.globalAlpha as number);
   const ctx = new Proxy(state, { get: (target, key) => target[key as string] ?? (() => {}) }) as unknown as CanvasRenderingContext2D;
   drawFootprint(ctx, createInstance(board(), definition, { x: 0, y: 0 }, "front"), 1, "yellow");
-  expect(fills).toEqual([0.35, 0.35]);
+  expect(fills).toEqual([0.5, 0.5]);
   expect(ctx.globalAlpha).toBe(0.5);
 });
 

@@ -85,6 +85,7 @@ afterEach(() => { cleanup(); store.dispose(); vi.restoreAllMocks(); });
 it("toggles each overlay family without touching the document or history", async () => {
   await copperStore();
   render(() => <VisualPanel store={store} active />);
+  fireEvent.click(screen.getByRole("button", { name: "Overlays and transparency" }));
   const before = JSON.stringify(store.doc());
   for (const name of ["components", "traces", "vias", "zones"]) {
     const hide = screen.getByRole("button", { name: `Hide ${name}` });
@@ -105,10 +106,12 @@ it("toggles each overlay family without touching the document or history", async
 it("resets overlay visibility for a new scene like the view mirrors", async () => {
   await copperStore();
   render(() => <VisualPanel store={store} active />);
+  fireEvent.click(screen.getByRole("button", { name: "Overlays and transparency" }));
   for (const name of ["components", "traces", "vias", "zones"])
     fireEvent.click(screen.getByRole("button", { name: `Hide ${name}` }));
   fireEvent.click(screen.getByRole("button", { name: "Add visual PCB" }));
   expect(store.visual.editor()!.pcbs).toHaveLength(2);
+  fireEvent.click(screen.getByRole("button", { name: "Overlays and transparency" }));
   for (const name of ["components", "traces", "vias", "zones"])
     expect(screen.getByRole("button", { name: `Hide ${name}` }).getAttribute("aria-pressed")).toBe("false");
 });
@@ -124,6 +127,7 @@ it("keeps hidden copper out of box selection and clears its live selection", asy
   boxSelect({ x: 120, y: 110 }, { x: 340, y: 150 });
   await waitFor(() => expect(within(details).getByText("Trace")).toBeTruthy());
   // Hiding traces drops the selection (fully hidden = not selectable).
+  fireEvent.click(screen.getByRole("button", { name: "Overlays and transparency" }));
   fireEvent.click(screen.getByRole("button", { name: "Hide traces" }));
   await waitFor(() => expect(within(details).queryByText("Trace")).toBeNull());
   // The rubber band no longer catches the hidden trace...

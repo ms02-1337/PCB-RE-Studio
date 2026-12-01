@@ -1,4 +1,5 @@
 import { electricalMembers } from "../electrical/actions";
+import { COPPER_BORDER, COPPER_BORDER_PX, HOVER_BORDER, SELECTED_BORDER, SELECTED_BORDER_PX, drawViaBorder } from "./copperAppearance";
 import { componentPose, copperPose } from "../electrical/background/protocol";
 import { netEditDraft, geometryEditDraft } from "./netEdits";
 import { sameCopperGeometry } from "./copperGeometry";
@@ -23,6 +24,7 @@ import {
   openTraceEnds,
   padConductors,
   area,
+  mirrorZonePoints,
   copperIndex,
   queryCopperTree,
   type Bounds,
@@ -205,6 +207,7 @@ export function createCopperEditor(
   /** Overlay families are fully hidden: not drawn, not hit, not snapped. */
   const kindVisible = (kind: OverlayKind) => visibility?.isVisible(kind) ?? true;
   const revealKind = (kind: OverlayKind) => visibility?.reveal(kind);
+  const kindOpacity = (kind: OverlayKind) => (visibility?.opacity ? visibility.opacity(kind) : 1);
   let draftStartPad: PadAnchor | undefined, draftEndPad: PadAnchor | undefined;
   let draftStartTarget: string | undefined, draftEndTarget: string | undefined;
   let points: Point[] = [],
@@ -1115,6 +1118,9 @@ export function createCopperEditor(
       ...(shouldDrawForeground && kindVisible("vias") ? p.vias ?? [] : []),
     ]) {
       if ("points" in e && e.layerId !== layer()) continue;
+      const kind: OverlayKind = "width" in e ? "traces" : "points" in e ? "zones" : "vias";
+      const op = kindOpacity(kind);
+      if (op <= 0) continue;
       const isMoved = Boolean(offset?.ids.has(e.id));
       const shift = drawnShift(e);
       const box = elementBox(e);
@@ -1129,11 +1135,13 @@ export function createCopperEditor(
       if (shift.x || shift.y) ctx.translate(shift.x, shift.y);
       if ("points" in e && "width" in e && kindVisible("vias"))
         clipAroundVias(e, Number(e.width), shift);
-      if (hl && e.netId !== hl && hover()?.id !== e.id) ctx.globalAlpha = 0.2;
       const isSel =
         mode() === "select" &&
         (selected() === e.id || Boolean(selectedIds?.has(e.id)));
+      const isHov = hover()?.id === e.id;
       const isHl = Boolean(hl && e.netId === hl);
+      if (hl && e.netId !== hl && hover()?.id !== e.id) ctx.globalAlpha = 0.2 * op;
+      else ctx.globalAlpha = op;
       if (isHl && !isSel) {
         ctx.save();
         if ("points" in e) {
@@ -1174,7 +1182,7 @@ export function createCopperEditor(
       // half always stands off the photograph (two-color technique from
       // docs/reviews/2026-11-21-trace-preview-contrast.md).
       const net = netOf(e);
-      ctx.strokeStyle = isSel ? "#ffcd11" : (net ?? "#000000");
+      ctx.strokeStyle = net ?? "#000000";
       ctx.fillStyle = net ?? "#000000";
       ctx.lineJoin = "round";
       ctx.lineCap = "round";
@@ -1185,9 +1193,17 @@ export function createCopperEditor(
           else ctx.moveTo(moved.x, moved.y);
         });
         if ("width" in e) {
+          if (net || isSel) {
+            ctx.lineCap = isSel ? "round" : "butt";
+            ctx.strokeStyle = isSel ? SELECTED_BORDER : isHov || isHl ? HOVER_BORDER : COPPER_BORDER;
+            ctx.lineWidth = Number(e.width) + 2 * (isSel ? SELECTED_BORDER_PX : COPPER_BORDER_PX) / scale;
+            ctx.stroke();
+            ctx.lineCap = "round";
+            ctx.strokeStyle = net ?? "#000000";
+          }
           if (!net && !isSel) {
             // Black track with a white border: identifiable next to any
-            // net-colored trace. Net-colored traces stay one solid stroke.
+            // net-colored trace, whose thin casing is black.
             ctx.strokeStyle = "#ffffff";
             ctx.lineWidth = Number(e.width) + 3 / scale;
             ctx.stroke();
@@ -1197,23 +1213,23 @@ export function createCopperEditor(
           ctx.stroke();
         } else {
           ctx.closePath();
-          ctx.globalAlpha = 0.18;
+          ctx.globalAlpha = 0.18 * op;
           ctx.fill();
-          drawZoneHatching(ctx, previewPoints(e), net ?? "#000000", scale);
+          drawZoneHatching(ctx, previewPoints(e), net ?? "#000000", scale, 0.6 * op);
           ctx.beginPath();
           previewPoints(e).forEach((moved, i) => {
             if (i) ctx.lineTo(moved.x, moved.y);
             else ctx.moveTo(moved.x, moved.y);
           });
           ctx.closePath();
-          ctx.globalAlpha = 1;
-          ctx.lineWidth = 1.5 / scale;
+          ctx.globalAlpha = op;
+          ctx.lineWidth = (isSel ? SELECTED_BORDER_PX : 1.5) / scale;
           // Unassigned zones: black hatching with a dashed white border.
-          if (!net) {
+          if (!net && !isSel) {
             ctx.strokeStyle = isSel ? "#ffcd11" : "#ffffff";
             ctx.setLineDash([5 / scale, 4 / scale]);
           } else {
-            ctx.strokeStyle = isSel ? "#ffcd11" : net;
+            ctx.strokeStyle = isSel ? SELECTED_BORDER : (net ?? "#ffffff");
             ctx.setLineDash([]);
           }
           ctx.stroke();
@@ -1221,7 +1237,7 @@ export function createCopperEditor(
         }
       } else {
         ctx.arc(e.x, e.y, (e.diameter + e.drill) / 4, 0, Math.PI * 2);
-        if (!net) {
+        if (!net && !isSel) {
           // Black annulus ringed by a white halo; the drill stays open so
           // the photograph shows through the middle.
           ctx.strokeStyle = "#ffffff";
@@ -1232,11 +1248,9 @@ export function createCopperEditor(
         } else ctx.lineWidth = (e.diameter - e.drill) / 2;
         ctx.stroke();
         if (isSel) {
-          ctx.beginPath();
-          ctx.arc(e.x, e.y, e.diameter / 2 + 2 / scale, 0, Math.PI * 2);
-          ctx.strokeStyle = "#ffcd11";
-          ctx.lineWidth = 1.5 / scale;
-          ctx.stroke();
+          drawViaBorder(ctx, e, scale, true);
+        } else if (net) {
+          drawViaBorder(ctx, e, scale, false, isHov || isHl);
         }
       }
       ctx.restore();
@@ -1317,16 +1331,15 @@ export function createCopperEditor(
             ctx.lineWidth = (d - dr) / 2;
           }
           ctx.stroke();
+          if (previewNet) drawViaBorder(ctx, { ...cursor, diameter: d, drill: dr }, scale);
         } else {
           ctx.beginPath();
           ctx.arc(cursor.x, cursor.y, (width() * unit) / 2, 0, Math.PI * 2);
           ctx.fillStyle = previewNet ?? "#000000";
           ctx.fill();
-          if (!previewNet) {
-            ctx.strokeStyle = "#ffffff";
-            ctx.lineWidth = 1.5 / scale;
-            ctx.stroke();
-          }
+          ctx.strokeStyle = previewNet ? COPPER_BORDER : "#ffffff";
+          ctx.lineWidth = (previewNet ? COPPER_BORDER_PX : 1.5) / scale;
+          ctx.stroke();
         }
         ctx.restore();
       }
@@ -1553,158 +1566,218 @@ export function createCopperEditor(
           </Show>
         }
       >
-        {(e) => (
-          <>
-            <p>
-              {"width" in e ? "Trace" : "points" in e ? "Zone" : "Through via"}
-              {e.locked ? " (locked)" : ""}
-            </p>
-            <Show when={"points" in e && !e.locked && mode() === "select"}>
-              <p>Drag square handles to move corners. Drag a round midpoint handle to add a corner.</p>
-            </Show>
-            <button
-              aria-label={e.locked ? "Unlock element" : "Lock element"}
-              aria-pressed={e.locked}
-              title={
-                e.locked
-                  ? "Unlock structure editing"
-                  : "Lock structure: no move, layer, size or delete; net stays editable"
-              }
-              onClick={() =>
-                patch((target) => {
-                  target.locked = !target.locked;
-                })
-              }
-            >
-              <ActionIcon name={e.locked ? "Unlock" : "Lock"} />
-              {e.locked ? "Unlock" : "Lock"}
-            </button>
-            <NetSelector
-              nets={() => pcb()?.nets ?? []}
-              value={() => e.netId ?? ""}
-              onChange={(id) => assignNet({copperIds:[e.id]},id || undefined)}
-              onAdd={(name) => addAndAssignNet({copperIds:[e.id]},name)}
-            />
-            <Show when={"points" in e}>
-              <label>
-                Layer
-                <select
-                  aria-label="Element layer"
-                  disabled={e.locked}
-                  value={"points" in e ? e.layerId : ""}
-                  onChange={(ev) =>
+        {(e) => {
+          const zone = () => "points" in e && !("width" in e) ? (e as CopperZone) : undefined;
+          const trace = () => "points" in e && "width" in e ? (e as CopperTrace) : undefined;
+          const via = () => !("points" in e) ? (e as CopperVia) : undefined;
+          return (
+            <>
+              <p class="ve-copper-title">
+                {"width" in e ? "Trace" : "points" in e ? "Zone" : "Through via"}
+                {e.locked ? " (locked)" : ""}
+              </p>
+              <Show when={"points" in e && !e.locked && mode() === "select"}>
+                <p class="ve-copper-hint">Drag square handles to move corners. Drag a round midpoint handle to add a corner.</p>
+              </Show>
+              <NetSelector
+                nets={() => pcb()?.nets ?? []}
+                value={() => e.netId ?? ""}
+                onChange={(id) => assignNet({copperIds:[e.id]},id || undefined)}
+                onAdd={(name) => addAndAssignNet({copperIds:[e.id]},name)}
+              />
+              <Show when={zone()} keyed>
+                {(z) => (
+                  <>
+                    <div class="component-layer-row">
+                      <label class="component-layer-field">
+                        <span class="component-layer-label">Layer</span>
+                        <select
+                          aria-label="Element layer"
+                          disabled={z.locked}
+                          value={z.layerId}
+                          onChange={(ev) =>
+                            patch((target) => {
+                              if ("points" in target && !("width" in target))
+                                target.layerId = ev.currentTarget.value;
+                            })
+                          }
+                        >
+                          <For each={pcb()?.layers}>
+                            {(id, i) => (
+                              <option value={id}>
+                                {layerLabel(i(), pcb()!.layers.length)}
+                              </option>
+                            )}
+                          </For>
+                        </select>
+                      </label>
+                      <button
+                        type="button"
+                        class="component-mirror-btn"
+                        aria-pressed={z.flip ? "true" : "false"}
+                        disabled={z.locked}
+                        title={
+                          z.locked
+                            ? "Zone is locked"
+                            : z.flip
+                              ? "Unmirror zone"
+                              : "Mirror zone"
+                        }
+                        onClick={() =>
+                          patch((target) => {
+                            if ("points" in target && !("width" in target)) {
+                              target.points = mirrorZonePoints(target.points);
+                              target.flip = target.flip ? undefined : true;
+                            }
+                          })
+                        }
+                      >
+                        <ActionIcon name="Mirror" />
+                        {z.flip ? "Mirrored" : "Mirror"}
+                      </button>
+                    </div>
+                    <p class="ve-copper-meta">
+                      {z.points.length} vertices · area{" "}
+                      {(area(z.points) / (pcb()?.pxPerMm ?? 1) ** 2).toFixed(3)} mm²
+                    </p>
+                    <p class="ve-copper-meta">
+                      Perimeter:{" "}
+                      {(
+                        length([...z.points, z.points[0]]) / (pcb()?.pxPerMm ?? 1)
+                      ).toFixed(3)}{" "}
+                      mm
+                    </p>
+                    <p class="ve-copper-meta">Zones are manually netted; enclosed copper is independent.</p>
+                    <p class="ve-copper-meta">
+                      {selectedZoneCensus().traces} traces ·{" "}
+                      {selectedZoneCensus().vias} vias
+                      enclosed/intersecting
+                    </p>
+                  </>
+                )}
+              </Show>
+              <Show when={trace()} keyed>
+                {(t) => (
+                  <>
+                    <label>
+                      Layer
+                      <select
+                        aria-label="Element layer"
+                        disabled={t.locked}
+                        value={t.layerId}
+                        onChange={(ev) =>
+                          patch((target) => {
+                            if ("points" in target && "width" in target)
+                              target.layerId = ev.currentTarget.value;
+                          })
+                        }
+                      >
+                        <For each={pcb()?.layers}>
+                          {(id, i) => (
+                            <option value={id}>
+                              {layerLabel(i(), pcb()!.layers.length)}
+                            </option>
+                          )}
+                        </For>
+                      </select>
+                    </label>
+                    <label>
+                      Width (mm)
+                      <input
+                        type="number"
+                        min="0.001"
+                        step="0.1"
+                        disabled={t.locked}
+                        value={t.width / (pcb()?.pxPerMm ?? 1)}
+                        onChange={(ev) => {
+                          const v = +ev.currentTarget.value;
+                          if (Number.isFinite(v) && v > 0)
+                            patch((target) => {
+                              if ("width" in target) target.width = v * pcb()!.pxPerMm!;
+                            });
+                        }}
+                      />
+                    </label>
+                    <p class="ve-copper-meta">
+                      Length:{" "}
+                      {(length(t.points) / (pcb()?.pxPerMm ?? 1)).toFixed(3)} mm
+                    </p>
+                  </>
+                )}
+              </Show>
+              <Show when={via()} keyed>
+                {(v) => (
+                  <>
+                    <label>
+                      Diameter (mm)
+                      <input
+                        type="number"
+                        min="0.001"
+                        disabled={v.locked}
+                        value={v.diameter / (pcb()?.pxPerMm ?? 1)}
+                        onChange={(ev) => {
+                          const val = +ev.currentTarget.value * pcb()!.pxPerMm!;
+                          if (val > v.drill)
+                            patch((target) => {
+                              if (!("points" in target)) target.diameter = val;
+                            });
+                        }}
+                      />
+                    </label>
+                    <label>
+                      Drill (mm)
+                      <input
+                        type="number"
+                        min="0.001"
+                        disabled={v.locked}
+                        value={v.drill / (pcb()?.pxPerMm ?? 1)}
+                        onChange={(ev) => {
+                          const val = +ev.currentTarget.value * pcb()!.pxPerMm!;
+                          if (val > 0 && val < v.diameter)
+                            patch((target) => {
+                              if (!("points" in target)) target.drill = val;
+                            });
+                        }}
+                      />
+                    </label>
+                    <p class="ve-copper-meta">All copper layers</p>
+                  </>
+                )}
+              </Show>
+              <div class="copper-inspector-actions">
+                <button
+                  type="button"
+                  class="component-lock-btn"
+                  aria-label={e.locked ? "Unlock element" : "Lock element"}
+                  aria-pressed={e.locked ? "true" : "false"}
+                  title={
+                    e.locked
+                      ? "Unlock element"
+                      : "Lock structure: no move, layer, size or delete; net stays editable"
+                  }
+                  onClick={() =>
                     patch((target) => {
-                      if ("points" in target)
-                        target.layerId = ev.currentTarget.value;
+                      target.locked = !target.locked;
                     })
                   }
                 >
-                  <For each={pcb()?.layers}>
-                    {(id, i) => (
-                      <option value={id}>
-                        {layerLabel(i(), pcb()!.layers.length)}
-                      </option>
-                    )}
-                  </For>
-                </select>
-              </label>
-            </Show>
-            <Show when={"width" in e}>
-              <label>
-                Width (mm)
-                <input
-                  type="number"
-                  min="0.001"
-                  step="0.1"
+                  <ActionIcon name="Lock" />
+                  {e.locked ? "Locked" : "Lock"}
+                </button>
+                <button
+                  type="button"
+                  class="component-action-icon-btn danger"
                   disabled={e.locked}
-                  value={"width" in e ? e.width / (pcb()?.pxPerMm ?? 1) : 0}
-                  onChange={(ev) => {
-                    const v = +ev.currentTarget.value;
-                    if (Number.isFinite(v) && v > 0)
-                      patch((t) => {
-                        if ("width" in t) t.width = v * pcb()!.pxPerMm!;
-                      });
-                  }}
-                />
-              </label>
-              <p>
-                Length:{" "}
-                {"points" in e
-                  ? (length(e.points) / (pcb()?.pxPerMm ?? 1)).toFixed(3)
-                  : ""}{" "}
-                mm
-              </p>
-            </Show>
-            <Show when={!("points" in e)}>
-              <p>All copper layers</p>
-              <label>
-                Diameter (mm)
-                <input
-                  type="number"
-                  min="0.001"
-                  disabled={e.locked}
-                  value={
-                    !("points" in e) ? e.diameter / (pcb()?.pxPerMm ?? 1) : 0
-                  }
-                  onChange={(ev) => {
-                    const v = +ev.currentTarget.value * pcb()!.pxPerMm!;
-                    if (!("points" in e) && v > e.drill)
-                      patch((t) => {
-                        if (!("points" in t)) t.diameter = v;
-                      });
-                  }}
-                />
-              </label>
-              <label>
-                Drill (mm)
-                <input
-                  type="number"
-                  min="0.001"
-                  disabled={e.locked}
-                  value={!("points" in e) ? e.drill / (pcb()?.pxPerMm ?? 1) : 0}
-                  onChange={(ev) => {
-                    const v = +ev.currentTarget.value * pcb()!.pxPerMm!;
-                    if (!("points" in e) && v > 0 && v < e.diameter)
-                      patch((t) => {
-                        if (!("points" in t)) t.drill = v;
-                      });
-                  }}
-                />
-              </label>
-            </Show>
-            <Show when={"points" in e && !("width" in e)}>
-              <p>
-                {"points" in e ? e.points.length : 0} vertices · area{" "}
-                {"points" in e
-                  ? (area(e.points) / (pcb()?.pxPerMm ?? 1) ** 2).toFixed(3)
-                  : 0}{" "}
-                mm²
-              </p>
-              <p>
-                Perimeter:{" "}
-                {"points" in e
-                  ? (
-                      length([...e.points, e.points[0]]) / (pcb()?.pxPerMm ?? 1)
-                    ).toFixed(3)
-                  : 0}{" "}
-                mm
-              </p>
-              <p>Zones are manually netted; enclosed copper is independent.</p>
-              <p>
-                {selectedZoneCensus().traces} traces ·{" "}
-                {selectedZoneCensus().vias} vias
-                enclosed/intersecting
-              </p>
-            </Show>
-            <button
-              onClick={remove}
-              disabled={e.locked}
-              title={e.locked ? "Element is locked" : undefined}
-            >
-              Delete element
-            </button>
-          </>
-        )}
+                  aria-label="Delete element"
+                  title={e.locked ? "Element is locked" : "Delete element"}
+                  onClick={remove}
+                >
+                  <ActionIcon name="Delete" />
+                </button>
+              </div>
+            </>
+          );
+        }}
       </Show>
     </div>
   );

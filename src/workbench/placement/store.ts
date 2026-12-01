@@ -166,6 +166,31 @@ export interface ReplicaPort {
   /** Mirrors the authority's history flags. A frame carries only what changed
    * there, so either flag may arrive alone; the other one stays as it is. */
   setHistory(flags: { canUndo?: boolean; canRedo?: boolean }): void;
+  /** Mirrors the authority's cross-probe (see CrossProbe). */
+  setCrossProbe(probe: CrossProbe | null): void;
+}
+
+/** A selection made in one electrical view for the other to show
+ * (docs/decisions/0018-detached-schematic-window-and-cross-probe.md), in the
+ * KiCad manner: clicking a symbol in the Schematic highlights the component
+ * in the Visual Editor and the other way round. Session view-state, never
+ * document data: it lives in the store so it reaches the other view whether
+ * that is a tab of this window or a detached one. The view that issued it
+ * never acts on it, and a view acting on it never issues a new one, so the
+ * two cannot echo each other. */
+export interface CrossProbe {
+  /** Project session the probe was made in; a probe of another session is ignored. */
+  session: number;
+  pcbId: string;
+  /** Distinct ids of the placed components the selection stands for; empty
+   * when the other view's selection holds no component. */
+  componentIds: string[];
+  /** The view whose user selected; the other view highlights. */
+  source: "visual" | "schematic";
+  /** `select`: a plain selection, which only brings an off-screen target into
+   * view; `locate`: an explicit jump ("Locate on PCB", "Show in schematic")
+   * that frames its target. */
+  intent: "select" | "locate";
 }
 
 export interface PlacementStoreOptions {
@@ -240,6 +265,8 @@ export function createPlacementStore(
     if (flags.canUndo !== undefined) setCanUndo(flags.canUndo);
     if (flags.canRedo !== undefined) setCanRedo(flags.canRedo);
   };
+  /** The latest cross-probe (see CrossProbe): null until either view selects. */
+  const [crossProbe, setCrossProbe] = createSignal<CrossProbe | null>(null);
   const assetReferences = (value: ProjectDoc) => [...new Set([
     ...value.boards.map((board) => board.assetHash),
     ...(value.visualEditor?.pcbs.flatMap((pcb) => pcb.images.map((image) => image.assetHash)) ?? []),
@@ -1598,10 +1625,12 @@ export function createPlacementStore(
     setSaveState,
     setStatusMessage,
     setHistory,
+    setCrossProbe,
   } : undefined;
   return {
     visual, electrical, finishElectricalBeforeLeave, addVisualImageFlow, visualLoadingMessage,
     replica: replicaPort,
+    crossProbe, setCrossProbe,
     undo, redo, canUndo: () => electrical.queue().length > 0 || canUndo(), canRedo: () => !electrical.queue().length && canRedo(), sceneComponents,
     doc,
     projectPath,

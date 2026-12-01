@@ -43,7 +43,13 @@ const factory = (): WorkerPort =>
     type: "module",
   });
 
-function applyPcb(pcb: VisualPcb, changes: Change[]): VisualPcb {
+function boardEdits(pcbId: string, edit: Edit) {
+  return edit.kind === "batch" ? edit.edits : [{ pcbId, edit }];
+}
+/** Applies an edit's field-level changes to one board, creating the
+ * schematic when an edit first touches it. Shared by the worker-validated
+ * commit and by the preview of queued edits (here and in a replica store). */
+export function applyPcb(pcb: VisualPcb, changes: Change[]): VisualPcb {
   if (!changes.length) return pcb;
   const withSchematic =
     changes.some((change) => change.path[0] === "schematic") && !pcb.schematic
@@ -52,8 +58,34 @@ function applyPcb(pcb: VisualPcb, changes: Change[]): VisualPcb {
   return apply(withSchematic, changes);
 }
 
-function boardEdits(pcbId: string, edit: Edit) {
-  return edit.kind === "batch" ? edit.edits : [{ pcbId, edit }];
+type SchematicEdit = Extract<BoardEdit, { kind: "geometry" }>["schematic"];
+/** The descriptor the queue carries for a before/after pair of one board: the
+ * field-level diff between the two, so the worker validates and rebases only
+ * what changed. The authority's service builds it from the panels' calls; a
+ * detached panel window builds the very same descriptor from the same
+ * arguments (docs/decisions/0018), which is what keeps both sides identical. */
+export function geometryEdit(
+  previous: VisualPcb,
+  next: VisualPcb,
+  seeds: string[],
+  component: boolean,
+  adopt: boolean,
+  auto = false,
+  added?: string,
+  schematic?: SchematicEdit,
+  targets?: string[],
+): Extract<BoardEdit, { kind: "geometry" }> {
+  return {
+    kind: "geometry",
+    changes: diff(electricalPcb(previous), electricalPcb(next)),
+    seeds,
+    component,
+    adopt,
+    auto,
+    added,
+    schematic,
+    targets,
+  };
 }
 function entityId(change: Change) {
   const selector = change.path.find((part) => typeof part === "object");
@@ -557,22 +589,12 @@ export function createElectricalService(options: {
       adopt: boolean,
       auto = false,
       added?: string,
-      schematic?: Extract<BoardEdit, { kind: "geometry" }>["schematic"],
+      schematic?: SchematicEdit,
       targets?: string[],
     ) =>
       enqueue(
         next.id,
-        {
-          kind: "geometry",
-          changes: diff(electricalPcb(previous), electricalPcb(next)),
-          seeds,
-          component,
-          adopt,
-          auto,
-          added,
-          schematic,
-          targets,
-        },
+        geometryEdit(previous, next, seeds, component, adopt, auto, added, schematic, targets),
         component ? "Component edit" : "Copper edit",
       ),
   };

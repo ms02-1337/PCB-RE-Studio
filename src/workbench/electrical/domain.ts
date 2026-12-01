@@ -1,6 +1,8 @@
 import { padCopperContains } from "./padGeometry";
+import { symbolFillMode, symbolGraphicsForRender } from "./symbolAppearance";
 import { padLocalGeometry } from "./padLocalGeometry";
 import { arcGeometry, graphicBoundsPoints } from "./graphicGeometry";
+import { COPPER_BORDER, COPPER_BORDER_PX, SELECTED_BORDER, SELECTED_BORDER_PX } from "../visual/copperAppearance";
 import type { Point } from "../placement/projectDoc";
 import type { VisualPcb } from "../visual/model";
 import { visualId } from "../visual/model";
@@ -172,18 +174,26 @@ export function drawGraphics(
   ctx: CanvasRenderingContext2D,
   graphics: KGraphic[],
   showText = true,
+  labelsOpacity?: number,
+  symbolBackground?: string,
 ) {
-  for (const g of graphics) {
+  const orderedGraphics = symbolBackground === undefined
+    ? graphics
+    : symbolGraphicsForRender(graphics);
+  for (const g of orderedGraphics) {
     if (isPlaceholderText(g)) continue;
-    if (g.kind === "text" && !showText) continue;
+    if (g.kind === "text" && (!showText || (labelsOpacity !== undefined && labelsOpacity <= 0))) continue;
     ctx.lineWidth = g.width || 0.15;
     ctx.beginPath();
     const a = g.points[0],
       b = g.points[1];
     if (!a) continue;
     if (g.kind === "text") {
+      ctx.save();
+      if (labelsOpacity !== undefined) ctx.globalAlpha = labelsOpacity;
       ctx.font = "1px sans-serif";
       ctx.fillText(g.text ?? "", a.x, a.y);
+      ctx.restore();
       continue;
     }
     if (g.kind === "circle" && b)
@@ -202,7 +212,16 @@ export function drawGraphics(
       ctx.moveTo(a.x, a.y);
       for (const p of g.points.slice(1)) ctx.lineTo(p.x, p.y);
     }
-    if (g.fill) ctx.fill();
+    const fillMode = symbolBackground === undefined
+      ? g.fillMode ?? (g.fill ? "outline" : "none")
+      : symbolFillMode(g);
+    if (fillMode !== "none") {
+      const foreground = ctx.fillStyle;
+      if (fillMode === "background" && symbolBackground !== undefined)
+        ctx.fillStyle = symbolBackground;
+      ctx.fill();
+      ctx.fillStyle = foreground;
+    }
     ctx.stroke();
   }
 }
@@ -217,10 +236,21 @@ export function drawFootprint(
   showLabels = true,
   unassignedPadStyle = false,
   layerId?: string,
+  appearance?: {
+    viewScale: number;
+    selected?: boolean;
+    selectedPads?: Set<string>;
+    opacity?: number;
+    labelsOpacity?: number;
+  },
 ) {
   const showBody = layerId === undefined || c.layerId === layerId;
+  const compOp = appearance?.opacity ?? 1;
+  const refOp = appearance?.labelsOpacity ?? 1;
+  if (compOp <= 0 && refOp <= 0) return;
   ctx.save();
   if (dimmed) ctx.globalAlpha *= 0.25;
+  if (appearance?.opacity !== undefined) ctx.globalAlpha *= appearance.opacity;
   ctx.translate(c.x, c.y);
   ctx.rotate((c.rotation * Math.PI) / 180);
   // T·R·F·S — the exact padPoint mapping: flip mirrors local X between
@@ -228,11 +258,13 @@ export function drawFootprint(
   ctx.scale((c.flip ? -c.scale : c.scale) * px, c.scale * px);
   ctx.strokeStyle = color;
   ctx.fillStyle = color;
-  if (showBody) drawGraphics(ctx, c.definition.footprint.graphics, showLabels);
+  if (showBody && compOp > 0) drawGraphics(ctx, c.definition.footprint.graphics, showLabels, appearance?.labelsOpacity);
   for (const p of c.definition.footprint.pads) {
     if (!showBody && !(p.plated && p.drill)) continue;
+    if (compOp <= 0) continue;
     ctx.save();
     const isPadHl = highlightPads?.has(p.number);
+    const isPadSelected = appearance?.selected || appearance?.selectedPads?.has(p.number);
     const {hole,contours} = padLocalGeometry(p);
     if (hole.length) {
       ctx.beginPath();
@@ -242,10 +274,8 @@ export function drawFootprint(
       ctx.closePath();
       ctx.clip("evenodd");
     }
-    if (isPadHl) {
+    if (isPadHl || isPadSelected) {
       ctx.globalAlpha = 1;
-    } else {
-      ctx.globalAlpha *= 0.7;
     }
     const netFill =
       typeof padColors === "function"
@@ -258,12 +288,19 @@ export function drawFootprint(
     // color imitates, and one half always contrasts the background.
     const unassigned = netFill === undefined && unassignedPadStyle;
     ctx.fillStyle = unassigned ? "#000000" : (netFill ?? color);
+    const localScale = Math.max(1e-6, Math.abs(c.scale * px * (appearance?.viewScale ?? 1)));
+    const borderColor = isPadSelected ? SELECTED_BORDER : isPadHl || unassigned ? "#ffffff" : appearance ? COPPER_BORDER : undefined;
+    const borderWidth = isPadSelected
+      ? Math.min(SELECTED_BORDER_PX / localScale, Math.min(p.width, p.height) / 4)
+      : isPadHl ? 2.5 / localScale
+      : unassigned ? 1.5 / localScale
+      : Math.min(COPPER_BORDER_PX / localScale, Math.min(p.width, p.height) / 4);
     for (const pts of contours) {
       if (!pts.length) continue;
       const cached=contourPath(pts);
       if(cached){
         ctx.fill(cached);
-        if(unassigned||isPadHl){ctx.save();ctx.strokeStyle="#ffffff";ctx.lineWidth=Math.max(isPadHl?0.1:0.05,(isPadHl?2.5:1.5)/Math.max(0.001,c.scale*px));ctx.stroke(cached);ctx.restore();}
+        if(borderColor){ctx.save();ctx.strokeStyle=borderColor;ctx.lineWidth=borderWidth;ctx.stroke(cached);ctx.restore();}
         continue;
       }
       ctx.beginPath();
@@ -271,17 +308,10 @@ export function drawFootprint(
       for (const q of pts.slice(1)) ctx.lineTo(q.x, q.y);
       ctx.closePath();
       ctx.fill();
-      if (unassigned) {
+      if (borderColor) {
         ctx.save();
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = Math.max(0.05, 1.5 / Math.max(0.001, c.scale * px));
-        ctx.stroke();
-        ctx.restore();
-      }
-      if (isPadHl) {
-        ctx.save();
-        ctx.strokeStyle = "#ffffff";
-        ctx.lineWidth = Math.max(0.1, 2.5 / Math.max(0.001, c.scale * px));
+        ctx.strokeStyle = borderColor;
+        ctx.lineWidth = borderWidth;
         ctx.stroke();
         ctx.restore();
       }
@@ -289,7 +319,9 @@ export function drawFootprint(
     ctx.restore();
   }
   const bounds = footprintBounds(c.definition.footprint);
-  if (showBody && showLabels && c.reference) {
+  if (showBody && showLabels && refOp > 0 && c.reference) {
+    ctx.save();
+    if (appearance?.labelsOpacity !== undefined) ctx.globalAlpha = refOp;
     ctx.font = "1px sans-serif";
     ctx.textAlign = "center";
     ctx.textBaseline = "bottom";
@@ -302,6 +334,7 @@ export function drawFootprint(
       ctx.fillText(c.reference, 0, 0);
       ctx.restore();
     } else ctx.fillText(c.reference, cx, ty);
+    ctx.restore();
   }
   ctx.restore();
 }

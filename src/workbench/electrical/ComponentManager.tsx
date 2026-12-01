@@ -34,10 +34,9 @@ export function ComponentManager(props: {
 }) {
   const replacementMode = () => Boolean(props.onApply);
   const isComponentInUse = (d: ComponentDefinition) => Boolean(props.isInUse?.(d));
-  type Step = "start" | "saved" | "footprint" | "symbol" | "review";
+  type Step = "start" | "saved" | "geometry" | "footprint" | "symbol" | "review";
   const [step, setStep] = createSignal<Step>(props.initial ? "review" : "start");
   const [savedFlow, setSavedFlow] = createSignal(!!props.initial);
-  const [editingPicker, setEditingPicker] = createSignal(false);
   const [success, setSuccess] = createSignal("");
   const [savedDraft, setSavedDraft] = createSignal(props.initial ? JSON.stringify(props.initial) : "");
   const [definition, setDefinition] = createSignal<
@@ -161,13 +160,13 @@ export function ComponentManager(props: {
           value: d?.value ?? "",
           referencePrefix: d?.referencePrefix ?? "U",
           footprint: fp,
-          symbol: replacementMode() || savedFlow() || editingPicker() ? d?.symbol : undefined,
+          symbol: replacementMode() || savedFlow() ? d?.symbol : undefined,
           pinMap: {},
           ncPins: d?.ncPins ?? [],
         };
         const pins = new Set(next.symbol?.units.flatMap(u => u.pins.map(p => p.number)));
         next.pinMap = Object.fromEntries(terminalNumbers(next).map(n => {
-          const previous = replacementMode() || savedFlow() || editingPicker() ? d?.pinMap[n] : undefined;
+          const previous = replacementMode() || savedFlow() ? d?.pinMap[n] : undefined;
           return [n, next.symbol ? (previous && pins.has(previous) ? previous : pins.has(n) ? n : "") : n];
         }));
         next.ncPins = next.ncPins?.filter(n => terminalNumbers(next).includes(n));
@@ -275,12 +274,13 @@ export function ComponentManager(props: {
     if (next !== "saved" && filters.sortBy() === "added") filters.changeSort("name", "asc");
     queueMicrotask(() => {
       if (!alive || step() !== next || configuration()) return;
-      const selector = next === "review" ? ".component-review-info input" : next === "start" ? ".component-start button" : ".component-browser input";
+      const selector = next === "review" ? ".component-review-info input" : next === "geometry" ? ".component-replacement-browser input" : next === "start" ? ".component-start button" : ".component-browser input";
       dialog?.querySelector<HTMLElement>(selector)?.focus();
     });
   });
   const startNew = () => { setDefinition(undefined); setSavedFlow(false); navigate("footprint"); };
-  const loadDefinition = (d: ComponentDefinition, duplicate = false) => {
+  const loadDefinition = (d: ComponentDefinition, duplicate = false, targetStep: "review" | "geometry" = "review") => {
+    if (busy() || importing()) return;
     if (hasUnsavedDraft() && !confirm("Discard the current changes and load another component?")) return;
     // A duplicate drops the original's added date so the copy is stamped with
     // its own date when it is saved.
@@ -288,28 +288,21 @@ export function ComponentManager(props: {
     setDefinition(next);
     setSavedDraft(duplicate ? "" : JSON.stringify(next));
     setSavedFlow(true);
-    setEditingPicker(false);
-    navigate("review");
+    navigate(targetStep);
   };
-  const editGeometry = (kind: "footprint" | "symbol") => {
-    setEditingPicker(true);
-    navigate(kind);
-  };
-  const finishPicker = () => { setEditingPicker(false); navigate("review"); };
   const goToStart = () => {
     if (hasUnsavedDraft()) {
       if (!confirm("Discard current draft and return to the main screen?")) return;
     }
     setDefinition(undefined);
     setSavedFlow(false);
-    setEditingPicker(false);
     setSavedDraft("");
     setSuccess("");
     navigate("start");
   };
   const back = () => {
     if (step() === "footprint" || step() === "saved") goToStart();
-    else navigate(step() === "review" ? (savedFlow() ? "saved" : "symbol") : "footprint");
+    else navigate(step() === "review" ? (savedFlow() ? "geometry" : "symbol") : step() === "geometry" ? "saved" : "footprint");
   };
   const genericSymbol = () => { const d = definition(); if (d) patch({symbol:undefined,pinMap:Object.fromEntries(terminalNumbers(d).map(n=>[n,n]))}); };
   const [listRatio,setListRatio]=createSignal(0.3), [splitAvailable,setSplitAvailable]=createSignal(600);
@@ -432,6 +425,7 @@ export function ComponentManager(props: {
       if(!d)return;
       ctx.save();ctx.translate(mapping.x,mapping.y);ctx.scale(mapping.scale,mapping.scale);
       const textColor = (surface ? getComputedStyle(surface).getPropertyValue("--text").trim() : "") || "#ccc";
+      const background = (surface ? getComputedStyle(surface).getPropertyValue("--bg").trim() : "") || "#202020";
       ctx.strokeStyle = textColor;ctx.fillStyle = textColor;
       if (p.symbol && d.symbol) {
         const units = d.symbol.units.filter(
@@ -445,7 +439,7 @@ export function ComponentManager(props: {
         };
         ctx.save();
         ctx.scale(1, -1);
-        drawGraphics(ctx, unit?.graphics ?? []);
+        drawGraphics(ctx, unit?.graphics ?? [], true, undefined, background);
         ctx.restore();
         drawSymbolPins(ctx, unit?.pins ?? []);
       } else if (!p.symbol) {
@@ -466,6 +460,9 @@ export function ComponentManager(props: {
         drawPadNumbers(ctx, instance, 1);
       }
       else {
+        ctx.fillStyle = background;
+        ctx.fillRect(-10, -8, 20, 16);
+        ctx.fillStyle = textColor;
         ctx.strokeRect(-10, -8, 20, 16);
         ctx.font = "1px sans-serif";
         terminalNumbers(d).forEach((n, i) => ctx.fillText(n, -12, -6 + i * 2));
@@ -552,7 +549,7 @@ export function ComponentManager(props: {
         </header>
         <div class="component-manager-body">
           <div hidden={!configuration()} class="component-configuration"><LibrarySettings onChanged={() => { void refresh(); setRevision(n => n + 1); }} /></div>
-          <main hidden={configuration()} data-step={step()} classList={{"component-replacement-mode": replacementMode()}}>
+          <main hidden={configuration()} data-step={step()} classList={{"component-replacement-mode": replacementMode(), "component-geometry-mode": step() === "geometry"}}>
             <Show when={replacementMode()}><h3>Replace footprint / symbol</h3><div class="component-replacement-tables"><ReplacementBrowser kind="footprint" /><ReplacementBrowser kind="symbol" /></div></Show>
             <Show when={props.instanceLabel}><p>Changes apply only to this placed component. The saved library and other component definitions stay unchanged.</p></Show>
             <Show when={step() === "start"}>
@@ -604,10 +601,19 @@ export function ComponentManager(props: {
             </Show>
             <Show when={!replacementMode() && step() !== "start"}><nav class="component-steps" aria-label="Component setup steps">
               <span aria-current={(savedFlow() ? step() === "saved" : step() === "footprint") ? "step" : undefined}>{savedFlow() ? "Saved component" : "1. Footprint"}</span>
-              <span aria-current={(step() === "symbol" || (savedFlow() && step() === "footprint")) ? "step" : undefined}>{savedFlow() ? "Footprint and symbol" : "2. Symbol"}</span>
+              <span aria-current={(step() === "symbol" || step() === "geometry") ? "step" : undefined}>{savedFlow() ? "Footprint and symbol" : "2. Symbol"}</span>
               <span aria-current={step() === "review" ? "step" : undefined}>{savedFlow() ? "Review and pin assignments" : "3. Review and pin assignments"}</span>
             </nav></Show>
-            <div ref={region} class="component-workspace" data-resizable={step() === "footprint" || step() === "symbol"} style={{"--library-list-height":`${split().size}px`}}>
+            <Show when={step() === "geometry"}>
+              <div class="component-browser-controls">
+                <h3>Footprint and symbol</h3>
+                <button class="component-import-btn" disabled={busy() || importing()} title="Copy downloaded .kicad_mod or .kicad_sym files into the app-managed local library" onClick={() => void importLibraryFiles()}>Import…</button>
+              </div>
+              <Show when={importStatus()}><p role="status" aria-label="Import result" class="component-import-status">{importStatus()}</p></Show>
+              <div class="component-replacement-tables"><ReplacementBrowser kind="footprint" /><ReplacementBrowser kind="symbol" /></div>
+              <p class="component-geometry-note">Library edits apply to future placements. Already placed components keep their own snapshots.</p>
+            </Show>
+            <div ref={region} class="component-workspace" hidden={step() === "start"} data-resizable={step() === "footprint" || step() === "symbol"} style={{"--library-list-height":`${split().size}px`}}>
             <section hidden={!["saved","footprint","symbol"].includes(step())} class="component-browser" id="component-library-list" aria-label="Library browser">
               <div class="component-browser-controls">
                 <h3>{step() === "saved" ? "Saved components" : step() === "symbol" ? "Select a symbol (optional)" : "Select a footprint"}</h3>
@@ -649,14 +655,40 @@ export function ComponentManager(props: {
                     const inUse = isComponentInUse(d);
                     return (
                       <tr classList={{ selected: definition()?.id === d.id }}>
-                        <td class="col-name">{d.name}</td>
-                        <td class="col-footprint">{d.footprint.name}</td>
+                        <td
+                          class="col-name col-clickable"
+                          tabIndex={0}
+                          title={`Edit ${d.name}`}
+                          onClick={() => loadDefinition(d)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              loadDefinition(d);
+                            }
+                          }}
+                        >
+                          {d.name}
+                        </td>
+                        <td
+                          class="col-footprint col-clickable"
+                          tabIndex={0}
+                          title={`Edit ${d.name}`}
+                          onClick={() => loadDefinition(d)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              loadDefinition(d);
+                            }
+                          }}
+                        >
+                          {d.footprint.name}
+                        </td>
                         <td class="col-symbol">{d.symbol?.name ?? "Generic"}</td>
                         <td class="col-pin-count">{row.pinCount}</td>
                         <td class="col-added" title={d.createdAt ? new Date(d.createdAt).toISOString() : "Unknown — saved before added dates were tracked"}>{d.createdAt ? addedDate(d.createdAt) : "\u2014"}</td>
                         <td class="col-actions">
                           <div class="component-row-actions">
-                            <button onClick={() => loadDefinition(d)}>Load</button>
+                            <button aria-label={`Edit ${d.name}`} disabled={busy() || importing()} onClick={() => loadDefinition(d, false, "geometry")}>Edit</button>
                             <button aria-label={`Duplicate ${d.name}`} onClick={() => loadDefinition(d, true)}>Duplicate</button>
                             <button
                               class="component-action-icon-btn"
@@ -695,11 +727,6 @@ export function ComponentManager(props: {
                     <Preview symbol title={definition()?.symbol?.name ?? "Generic symbol"} />
                   </div>
                   <Show when={step() === "review" && definition()}>
-                      <Show when={!replacementMode()}><div class="component-definition-actions">
-                        <p>Library edits apply to future placements. Already placed components keep their own snapshots.</p>
-                        <button disabled={busy() || importing()} onClick={() => editGeometry("footprint")}>Change footprint…</button>
-                        <button disabled={busy() || importing()} onClick={() => editGeometry("symbol")}>Change symbol…</button>
-                      </div></Show>
                       <div class="component-review-bottom">
                         <ComponentInformation />
                         <div class="component-review-pins">
@@ -802,19 +829,16 @@ export function ComponentManager(props: {
         <footer class="dialog-actions">
           <Show when={configuration()}><button disabled={busy() || importing()} onClick={() => setConfiguration(false)}>Back to component</button></Show>
           <Show when={!replacementMode() && !configuration() && step() !== "start"}>
-            <button disabled={busy() || importing()} onClick={goToStart}>Main screen</button>
-            <Show when={editingPicker()} fallback={<button disabled={busy() || importing()} onClick={back}>Back</button>}>
-              <button disabled={busy() || importing()} onClick={finishPicker}>Back to review</button>
-            </Show>
+            <Show when={step() !== "saved" && step() !== "footprint"}><button disabled={busy() || importing()} onClick={goToStart}><ActionIcon name="Home" />Main screen</button></Show>
+            <button disabled={busy() || importing()} onClick={back}><ActionIcon name="chevron-left" />Back</button>
           </Show>
-          <button onClick={handleRequestClose}><ActionIcon name="Close" />Close</button>
-          <Show when={!replacementMode() && !configuration() && !editingPicker() && (step() === "footprint" || step() === "symbol")}>
-            <button class="component-primary-action" disabled={busy() || importing() || !definition() || !!definition()?.footprint.diagnostics.length || !!definition()?.symbol?.diagnostics.length} onClick={() => navigate(step() === "footprint" ? "symbol" : "review")}>Next</button>
+          <Show when={!replacementMode() && !configuration() && (step() === "footprint" || step() === "symbol" || step() === "geometry")}>
+            <button disabled={busy() || importing() || !definition() || !!definition()?.footprint.diagnostics.length || !!definition()?.symbol?.diagnostics.length} onClick={() => navigate(step() === "footprint" ? "symbol" : "review")}><ActionIcon name="chevron-right" />Next</button>
           </Show>
           <Show when={!configuration() && step() === "review"}>
           <Show when={!replacementMode()}>
           <button disabled={!definition() || busy()} onClick={() => void save()}>
-            Save to library
+            <ActionIcon name="Save" />Save to library
           </button></Show>
           <Show when={props.onApply}>
             <button
@@ -832,9 +856,10 @@ export function ComponentManager(props: {
           </Show>
           <Show when={!replacementMode()}><Show when={props.placementUnavailableReason}><span class="placement-reason">{props.placementUnavailableReason}</span></Show>
           <button disabled={!definition() || !!props.placementUnavailableReason || busy() || configuration()} onClick={() => void save(true)}>
-            Place
+            <ActionIcon name="Place component" />Place
           </button></Show>
           </Show>
+          <button onClick={handleRequestClose}><ActionIcon name="Close" />Close</button>
         </footer>
       </section>
     </div>

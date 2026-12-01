@@ -35,6 +35,7 @@ const ImportPreviewCanvas = (p: { preview: ImportPreview | undefined; file: stri
     // Same fit math as the library preview panes.
     const view = fitLibraryPreview(libraryPreviewBounds(definition, !!symbol), width, height);
     const textColor = (surface ? getComputedStyle(surface).getPropertyValue("--text").trim() : "") || "#ccc";
+    const background = (surface ? getComputedStyle(surface).getPropertyValue("--bg").trim() : "") || "#202020";
     ctx.save();
     ctx.translate(view.x, view.y);
     ctx.scale(view.scale, view.scale);
@@ -45,7 +46,7 @@ const ImportPreviewCanvas = (p: { preview: ImportPreview | undefined; file: stri
       const pins = units.flatMap(u => u.pins);
       ctx.save();
       ctx.scale(1, -1);
-      drawGraphics(ctx, units.flatMap(u => u.graphics));
+      drawGraphics(ctx, units.flatMap(u => u.graphics), true, undefined, background);
       ctx.restore();
       drawSymbolPins(ctx, pins);
     } else if (preview.footprint) {

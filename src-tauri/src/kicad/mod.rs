@@ -361,6 +361,8 @@ pub fn validate_definition(d: &ComponentDefinition) -> ProjectResult<()> {
 }
 fn validate_graphic(g: &Graphic) -> ProjectResult<()> {
     if g.points.len() > 100000
+        || g.fill_mode
+            .is_some_and(|mode| g.fill != (mode != FillMode::None))
         || !g.width.is_finite()
         || g.width < 0.
         || g.points

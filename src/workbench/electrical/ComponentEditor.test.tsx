@@ -598,8 +598,8 @@ it("hands an actual library selection to armed canvas placement", async () => {
     render(() => <VisualCanvas store={store} components={editor} selected={null} select={() => {}} active opacityDraft={null} tool={null} flipX flipY onToolEnd={() => {}} onPrompt={() => {}} />);
     editor.open();
     fireEvent.click(screen.getByRole("button", { name: "Use saved component" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Load" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Load" }));
+    await waitFor(() => expect(screen.getByRole("cell", { name: definition.name })).toBeTruthy());
+    fireEvent.click(screen.getByRole("cell", { name: definition.name }));
     fireEvent.click(screen.getByRole("button", { name: /^Place$/ }));
     await waitFor(() => expect(editor.placementActive()).toBe(true));
     expect(screen.queryByRole("dialog", { name: "Component library" })).toBeNull();
@@ -636,8 +636,8 @@ it("places through the integrated VisualPanel toolbar and library lifecycle", as
     render(() => <VisualPanel store={store} active />);
     fireEvent.click(screen.getByRole("button", { name: "Place component" }));
     fireEvent.click(screen.getByRole("button", { name: "Use saved component" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Load" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Load" }));
+    await waitFor(() => expect(screen.getByRole("cell", { name: definition.name })).toBeTruthy());
+    fireEvent.click(screen.getByRole("cell", { name: definition.name }));
     fireEvent.click(screen.getByRole("button", { name: /^Place$/ }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Component library" })).toBeNull());
     expect(screen.getByText("Click to place | R rotate | Esc cancel")).toBeTruthy();
@@ -667,8 +667,8 @@ it("quits component placement on Escape key or clicking Select button", async ()
     render(() => <VisualPanel store={store} active />);
     fireEvent.click(screen.getByRole("button", { name: "Place component" }));
     fireEvent.click(screen.getByRole("button", { name: "Use saved component" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Load" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Load" }));
+    await waitFor(() => expect(screen.getByRole("cell", { name: definition.name })).toBeTruthy());
+    fireEvent.click(screen.getByRole("cell", { name: definition.name }));
     fireEvent.click(screen.getByRole("button", { name: /^Place$/ }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Component library" })).toBeNull());
     expect(screen.getByText("Click to place | R rotate | Esc cancel")).toBeTruthy();
@@ -678,8 +678,8 @@ it("quits component placement on Escape key or clicking Select button", async ()
 
     fireEvent.click(screen.getByRole("button", { name: "Place component" }));
     fireEvent.click(screen.getByRole("button", { name: "Use saved component" }));
-    await waitFor(() => expect(screen.getByRole("button", { name: "Load" })).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Load" }));
+    await waitFor(() => expect(screen.getByRole("cell", { name: definition.name })).toBeTruthy());
+    fireEvent.click(screen.getByRole("cell", { name: definition.name }));
     fireEvent.click(screen.getByRole("button", { name: /^Place$/ }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Component library" })).toBeNull());
     expect(screen.getByText("Click to place | R rotate | Esc cancel")).toBeTruthy();
@@ -1026,75 +1026,78 @@ it("renders component layer dropdown with front and back layers only and updates
   expect(layerSelect.value).toBe(l1);
 });
 
-describe("component clipboard (Ctrl+C / Ctrl+V)", () => {
+describe("committing added elements (what the element clipboard hands over)", () => {
   const place = () => {
     editor.arm(definition);
     editor.down({ x: 0, y: 0 });
     editor.key("Escape");
     editor.down({ x: 0, y: 0 });
   };
-
-  it("pastes a copied component with fresh reference, offset, terminals and no links", () => {
+  /** A placed source with a POWER trace running under both its pads. */
+  const netted = () => {
     place();
-    // Give the source a pad net and a marking link to prove paste strips
-    // both instead of duplicating them.
-    fireEvent.input(screen.getByRole("combobox", { name: "Net for U1 pad 1" }), {
-      target: { value: "POWER" },
-    });
-    fireEvent.keyDown(
-      screen.getByRole("combobox", { name: "Net for U1 pad 1" }),
-      { key: "Enter" },
-    );
-    const markingId = store.addComponent({
-      boardId: "scene",
-      typeId: "resistor",
-      refdes: "R1",
-      shape: { rect: { x: 0, y: 0, w: 5, h: 5 } },
-    });
-    const linked = structuredClone(store.visual.activePcb()!);
-    linked.components![0].markingId = markingId;
-    store.visual.replacePcb(linked);
+    const pcb = structuredClone(store.visual.activePcb()!);
+    pcb.nets = [{ id: "n1", name: "POWER", color: "#ff0000" }];
+    pcb.traces = [{ id: "t", layerId: pcb.layers[0], width: 4, points: [{ x: -5, y: 0 }, { x: 15, y: 0 }], netId: "n1" }];
+    store.visual.replacePcb(pcb);
+    editor.down({ x: 0, y: 0 }); // reselect after the document swap
+  };
+  it("lands copies with their terminals and copper unconnected, as one undo entry", () => {
+    netted();
     const source = store.visual.activePcb()!.components![0];
-    expect(editor.copySelected()).toBe(true);
-    expect(editor.pasteClipboard()).toBe(true);
-    const pcb = store.visual.activePcb()!;
-    expect(pcb.components).toHaveLength(2);
-    const clone = pcb.components![1];
-    expect(clone.id).not.toBe(source.id);
-    expect(clone.reference).toBe("U2");
-    expect(clone.x).toBe(source.x + 12);
-    expect(clone.y).toBe(source.y + 12);
-    expect(clone.rotation).toBe(source.rotation);
-    expect(clone.layerId).toBe(source.layerId);
-    expect(clone.locked).toBe(false);
-    expect(clone.markingId).toBeUndefined();
-    // Terminals are regenerated fresh: same numbers, no net, no NC.
-    expect(clone.terminals.map((t) => t.number)).toEqual(["1", "2"]);
-    expect(clone.terminals.every((t) => !t.netId && !t.nc)).toBe(true);
-    expect(editor.selected()).toBe(clone.id);
-    // The source keeps its net and marking; one undo removes only the copy.
-    expect(source.terminals[0].netId).toBeTruthy();
-    expect(source.markingId).toBe(markingId);
+    const next = structuredClone(store.visual.activePcb()!);
+    const clone = {
+      ...structuredClone(source),
+      id: "clone",
+      reference: "U2",
+      locked: false,
+      terminals: source.terminals.map((t) => ({ number: t.number })),
+    };
+    next.components!.push(clone);
+    next.traces!.push({ id: "copy-t", layerId: next.layers[0], width: 2, points: [{ x: 30, y: 0 }, { x: 40, y: 0 }] });
+    editor.commitElements(next, [...clone.terminals.map((t) => `${clone.id}:${t.number}`), "copy-t"]);
+    const after = store.visual.activePcb()!;
+    expect(after.components).toHaveLength(2);
+    expect(after.traces).toHaveLength(2);
+    // The copies sit on and beside POWER copper but adopt nothing: a paste
+    // never silently joins a net.
+    expect(after.components![1].terminals.every((t) => !t.netId)).toBe(true);
+    expect(after.traces![1].netId).toBeUndefined();
     store.undo();
     expect(store.visual.activePcb()!.components).toHaveLength(1);
-    expect(editor.selected()).toBe("");
+    expect(store.visual.activePcb()!.traces).toHaveLength(1);
   });
-
-  it("keeps the clipboard usable after the copied component is removed", () => {
+  it("asks before a copy's NC pin contacts copper, and drops the edit when declined", () => {
+    netted();
+    const source = store.visual.activePcb()!.components![0];
+    const next = structuredClone(store.visual.activePcb()!);
+    next.components!.push({
+      ...structuredClone(source),
+      id: "clone",
+      reference: "U2",
+      locked: false,
+      terminals: [{ number: "1", nc: true }, { number: "2" }],
+    });
+    const seeds = ["clone:1", "clone:2"];
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const before = store.visual.activePcb();
+    try {
+      editor.commitElements(next, seeds);
+      expect(confirm).toHaveBeenCalled();
+      expect(store.visual.activePcb()).toBe(before);
+      confirm.mockReturnValue(true);
+      editor.commitElements(next, seeds);
+      const after = store.visual.activePcb()!;
+      expect(after.components).toHaveLength(2);
+      expect(after.components![1].terminals[0].nc).toBe(false);
+    } finally {
+      confirm.mockRestore();
+    }
+  });
+  it("names the layer a component without a matching one is placed on", () => {
     place();
-    expect(editor.copySelected()).toBe(true);
-    editor.remove();
-    expect(store.visual.activePcb()!.components ?? []).toHaveLength(0);
-    expect(editor.pasteClipboard()).toBe(true);
     const pcb = store.visual.activePcb()!;
-    expect(pcb.components).toHaveLength(1);
-    // The reference sequence restarts from the now-empty PCB.
-    expect(pcb.components![0].reference).toBe("U1");
-  });
-
-  it("refuses element copy without a selection and paste without a clipboard", () => {
-    expect(editor.copySelected()).toBe(false);
-    expect(editor.pasteClipboard()).toBe(false);
+    expect(editor.placementLayerFor(pcb)).toBe(pcb.layers[0]);
   });
 });
 
@@ -1193,14 +1196,5 @@ describe("back-side mirroring (flip)", () => {
     expect(
       screen.getByRole("button", { name: "Mirrored" }).getAttribute("aria-pressed"),
     ).toBe("true");
-  });
-  it("preserves the flip flag through copy and paste", () => {
-    placeAndSelect();
-    fireEvent.click(screen.getByRole("button", { name: "Mirror" }));
-    expect(editor.copySelected()).toBe(true);
-    expect(editor.pasteClipboard()).toBe(true);
-    const comps = store.visual.activePcb()!.components!;
-    expect(comps).toHaveLength(2);
-    expect(comps[1].flip).toBe(true);
   });
 });

@@ -2,33 +2,42 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   native: false,
+  label: "main",
   invoke: vi.fn(),
   listen: vi.fn(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => mocks.native, invoke: mocks.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
+// The window label is read synchronously (no IPC); each test picks the role.
+vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ label: mocks.label }) }));
 import { ProjectBridgeError } from "./project";
 import {
   closePanelWindow,
   focusMainWindow,
+  isPanelId,
   listenPanelMessages,
   listenPanelWindowClosed,
   MAPPING_PANEL,
   openPanelWindow,
+  PANEL_IDS,
+  SCHEMATIC_PANEL,
   sendPanelMessage,
 } from "./panelLink";
 
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.native = false;
+  mocks.label = "main";
 });
 
 it("keeps browser preview free of native calls and honest about it", async () => {
   for (const call of [
     () => openPanelWindow(MAPPING_PANEL),
-    () => closePanelWindow(MAPPING_PANEL),
+    () => openPanelWindow(SCHEMATIC_PANEL),
+    () => closePanelWindow(SCHEMATIC_PANEL),
     () => focusMainWindow(),
     () => sendPanelMessage("mapping", { kind: "frame" }),
+    () => sendPanelMessage("schematic", { kind: "frame" }),
   ]) {
     await expect(call()).rejects.toMatchObject({
       name: "ProjectBridgeError",
@@ -48,17 +57,28 @@ it("names the commands and payloads Rust owns", async () => {
   mocks.native = true;
   mocks.invoke.mockResolvedValue(null);
   await openPanelWindow(MAPPING_PANEL);
+  await openPanelWindow(SCHEMATIC_PANEL);
   await closePanelWindow(MAPPING_PANEL);
   await focusMainWindow();
   await sendPanelMessage("mapping", { kind: "frame", session: 1, seq: 1 });
+  await sendPanelMessage("schematic", { kind: "frame", session: 1, seq: 1 });
   await sendPanelMessage("main", { kind: "op", session: 1, method: "undo", args: [], ids: [] });
   expect(mocks.invoke.mock.calls).toEqual([
     ["panel_window_open", { panel: "mapping" }],
+    ["panel_window_open", { panel: "schematic" }],
     ["panel_window_close", { panel: "mapping" }],
     ["main_window_focus", {}],
     ["panel_link_send", { target: "mapping", message: { kind: "frame", session: 1, seq: 1 } }],
+    ["panel_link_send", { target: "schematic", message: { kind: "frame", session: 1, seq: 1 } }],
     ["panel_link_send", { target: "main", message: { kind: "op", session: 1, method: "undo", args: [], ids: [] } }],
   ]);
+});
+
+it("recognizes the panel ids, which are exactly the guest window labels", () => {
+  expect([...PANEL_IDS]).toEqual(["mapping", "schematic"]);
+  expect(isPanelId("mapping")).toBe(true);
+  expect(isPanelId("schematic")).toBe(true);
+  for (const other of ["main", "", "Mapping", "bom"]) expect(isPanelId(other)).toBe(false);
 });
 
 it("normalizes native failures to typed errors with the caller's fallback", async () => {
@@ -94,7 +114,7 @@ it("delivers relayed payloads to the handler and unlistens on demand", async () 
   let relay: ((event: { payload: unknown }) => void) | undefined;
   let closed: ((event: { payload: unknown }) => void) | undefined;
   mocks.listen.mockImplementation(async (event: string, handler: (event: { payload: unknown }) => void) => {
-    if (event === "panel-link") relay = handler;
+    if (event === "panel-link:main") relay = handler;
     else closed = handler;
     return unlisten;
   });
@@ -109,6 +129,21 @@ it("delivers relayed payloads to the handler and unlistens on demand", async () 
   stop();
   stopClosed();
   expect(unlisten).toHaveBeenCalledTimes(2);
+});
+
+it("listens on the event named after its own window, so guests never see each other's traffic", async () => {
+  mocks.native = true;
+  mocks.listen.mockResolvedValue(vi.fn());
+  const names: string[] = [];
+  mocks.listen.mockImplementation(async (event: string) => {
+    names.push(event);
+    return vi.fn();
+  });
+  for (const label of ["main", "mapping", "schematic"]) {
+    mocks.label = label;
+    await listenPanelMessages(vi.fn());
+  }
+  expect(names).toEqual(["panel-link:main", "panel-link:mapping", "panel-link:schematic"]);
 });
 
 it("reports a listener that could not be installed", async () => {

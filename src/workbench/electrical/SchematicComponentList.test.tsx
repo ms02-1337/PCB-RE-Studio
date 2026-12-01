@@ -95,13 +95,12 @@ it("edits a loaded library definition without touching placed snapshots", async 
   render(() => <ComponentManager onClose={() => {}} onPlace={() => {}} />);
   fireEvent.click(screen.getByRole("button", { name: "Use saved component" }));
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Load" })).toBeTruthy(),
+    expect(screen.getByRole("button", { name: "Edit Resistor" })).toBeTruthy(),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Load" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit Resistor" }));
   expect(screen.getAllByRole("button", { name: "Main screen" })).toHaveLength(
     1,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Change footprint…" }));
   await waitFor(() =>
     expect(screen.getByRole("cell", { name: "New footprint" })).toBeTruthy(),
   );
@@ -109,9 +108,7 @@ it("edits a loaded library definition without touching placed snapshots", async 
   await waitFor(() =>
     expect(screen.getByRole("heading", { name: "New footprint" })).toBeTruthy(),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Back to review" }));
   expect(screen.getByRole("heading", { name: "R" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Change symbol…" }));
   await waitFor(() =>
     expect(screen.getByRole("cell", { name: "New symbol" })).toBeTruthy(),
   );
@@ -119,7 +116,7 @@ it("edits a loaded library definition without touching placed snapshots", async 
   await waitFor(() =>
     expect(screen.getByRole("heading", { name: "New symbol" })).toBeTruthy(),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Back to review" }));
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
   fireEvent.change(screen.getByLabelText("Map pad 1"), {
     target: { value: "2" },
   });

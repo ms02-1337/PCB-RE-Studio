@@ -1229,19 +1229,20 @@ h1 {
   outline: none;
 }
 
-/* Detached Board Mapping window (docs/decisions/0017): the main window's
-   frameless chrome with a narrower left tool group, so the centered title
-   keeps less clearance; its lone tab is a label, not a control. */
-.mapping-window .title-tools > .title-move-back {
+/* Detached panel windows (docs/decisions/0017, docs/decisions/0018): the
+   main window's frameless chrome with a narrower left tool group, so the
+   centered title keeps less clearance; its lone tab is a label, not a
+   control. */
+.panel-window .title-tools > .title-move-back {
   width: auto;
   flex: 0 0 auto;
   padding: 0 10px;
   font-size: 12px;
 }
-.mapping-window .window-title {
+.panel-window .window-title {
   padding: 0 150px;
 }
-.mapping-tab-label {
+.panel-tab-label {
   display: inline-flex;
   align-items: center;
   padding: 7px 18px;
@@ -1252,7 +1253,7 @@ h1 {
   white-space: nowrap;
   font-size: 12px;
 }
-.mapping-connection {
+.panel-connection {
   flex: 1;
   display: flex;
   align-items: center;
@@ -1262,7 +1263,7 @@ h1 {
   color: var(--muted);
 }
 /* The main window did not answer: a guest's honest failure state. */
-.mapping-connection[role="alert"] {
+.panel-connection[role="alert"] {
   flex-direction: column;
   color: var(--danger);
 }

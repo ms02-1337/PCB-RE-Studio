@@ -1,11 +1,14 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { ActionIcon } from "../ActionIcon";
 import type { PlacementStore } from "../placement/store";
-import { mergeNets, netElementsByNet, newNet, type NetElement } from "./copper";
-import type { CopperNet, VisualPcb } from "./model";
+import { mergeNets, netElementsByNet, newNet, renameNet, setElementComment, type NetElement } from "./copper";
+import type { VisualPcb } from "./model";
 import { NetElementsModal } from "./NetElementsModal";
 import { netEditDraft } from "./netEdits";
 import "./visual.css";
+
+type PanelSortField = "name" | "pads" | "vias" | "traces" | "zones";
+type SortDir = "asc" | "desc";
 
 export function NetsPanel(props: {
   store: PlacementStore;
@@ -16,7 +19,8 @@ export function NetsPanel(props: {
     props.active === false ? previous : props.store.visual.activePcb(), undefined);
   const [search, setSearch] = createSignal("");
   const [name, setName] = createSignal("");
-  const [modalNet, setModalNet] = createSignal<CopperNet | null>(null);
+  const [modalNetId, setModalNetId] = createSignal<string | null>(null);
+  const modalNet = () => pcb()?.nets?.find((n) => n.id === modalNetId()) ?? null;
   const [targetMap, setTargetMap] = createSignal<Record<string, string>>({});
   const [renameError, setRenameError] = createSignal<{
     id: string;
@@ -44,6 +48,37 @@ export function NetsPanel(props: {
     return all.filter((n) => n.name.toLowerCase().includes(q));
   };
 
+  const [sortField, setSortField] = createSignal<PanelSortField | null>(null);
+  const [sortDir, setSortDir] = createSignal<SortDir>("asc");
+
+  const toggleSort = (field: PanelSortField) => {
+    if (sortField() === field) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortField(field);
+      setSortDir(field === "name" ? "asc" : "desc");
+    }
+  };
+
+  const sortedNets = createMemo(() => {
+    const list = [...filteredNets()];
+    const field = sortField();
+    if (!field) return list;
+    const sign = sortDir() === "asc" ? 1 : -1;
+    return list.sort((a, b) => {
+      if (field === "name") {
+        return sign * a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+      }
+      const countKind = (id: string, kind: string) =>
+        members(id).filter((e) => e.kind === kind).length;
+      const kindName = field.slice(0, -1);
+      const countA = countKind(a.id, kindName);
+      const countB = countKind(b.id, kindName);
+      if (countA !== countB) return sign * (countA - countB);
+      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" });
+    });
+  });
+
   return (
     <div class="ve-nets">
       <Show
@@ -63,7 +98,7 @@ export function NetsPanel(props: {
               value={pcb()?.id}
               onChange={(e) => {
                 props.store.visual.activate(e.currentTarget.value);
-                setModalNet(null);
+                setModalNetId(null);
               }}
             >
               <For each={props.store.visual.editor()?.pcbs}>
@@ -114,18 +149,63 @@ export function NetsPanel(props: {
             <thead>
               <tr>
                 <th class="col-color">Color</th>
-                <th class="col-name">Net name</th>
-                <th class="col-stat">Pads</th>
-                <th class="col-stat">Vias</th>
-                <th class="col-stat">Traces</th>
-                <th class="col-stat">Zones</th>
+                <th class="col-name">
+                  <button
+                    type="button"
+                    class="ve-nets-sort-btn"
+                    onClick={() => toggleSort("name")}
+                    aria-label={`Sort by net name ${sortField() === "name" ? sortDir() : ""}`}
+                  >
+                    Net name {sortField() === "name" ? (sortDir() === "asc" ? "↑" : "↓") : ""}
+                  </button>
+                </th>
+                <th class="col-stat">
+                  <button
+                    type="button"
+                    class="ve-nets-sort-btn"
+                    onClick={() => toggleSort("pads")}
+                    aria-label={`Sort by pads count ${sortField() === "pads" ? sortDir() : ""}`}
+                  >
+                    Pads {sortField() === "pads" ? (sortDir() === "asc" ? "↑" : "↓") : ""}
+                  </button>
+                </th>
+                <th class="col-stat">
+                  <button
+                    type="button"
+                    class="ve-nets-sort-btn"
+                    onClick={() => toggleSort("vias")}
+                    aria-label={`Sort by vias count ${sortField() === "vias" ? sortDir() : ""}`}
+                  >
+                    Vias {sortField() === "vias" ? (sortDir() === "asc" ? "↑" : "↓") : ""}
+                  </button>
+                </th>
+                <th class="col-stat">
+                  <button
+                    type="button"
+                    class="ve-nets-sort-btn"
+                    onClick={() => toggleSort("traces")}
+                    aria-label={`Sort by traces count ${sortField() === "traces" ? sortDir() : ""}`}
+                  >
+                    Traces {sortField() === "traces" ? (sortDir() === "asc" ? "↑" : "↓") : ""}
+                  </button>
+                </th>
+                <th class="col-stat">
+                  <button
+                    type="button"
+                    class="ve-nets-sort-btn"
+                    onClick={() => toggleSort("zones")}
+                    aria-label={`Sort by zones count ${sortField() === "zones" ? sortDir() : ""}`}
+                  >
+                    Zones {sortField() === "zones" ? (sortDir() === "asc" ? "↑" : "↓") : ""}
+                  </button>
+                </th>
                 <th class="col-merge">Merge into</th>
                 <th class="col-actions">Actions</th>
               </tr>
             </thead>
             <tbody>
               <For
-                each={filteredNets()}
+                each={sortedNets()}
                 fallback={
                   <tr>
                     <td colspan={8} class="ve-nets-empty">
@@ -169,7 +249,7 @@ export function NetsPanel(props: {
                           class="ve-net-title-btn"
                           aria-label={`View elements in ${net.name}`}
                           title={`Click to view all ${totalElements()} elements in ${net.name}`}
-                          onClick={() => setModalNet(net)}
+                          onClick={() => setModalNetId(net.id)}
                         >
                           <span
                             class="ve-net-dot"
@@ -303,8 +383,8 @@ export function NetsPanel(props: {
                                   ])
                                     if (e.netId === net.id) delete e.netId;
                                 });
-                                if (modalNet()?.id === net.id)
-                                  setModalNet(null);
+                                if (modalNetId() === net.id)
+                                  setModalNetId(null);
                               }
                             }}
                           >
@@ -326,7 +406,7 @@ export function NetsPanel(props: {
               net={activeNet}
               pcb={pcb}
               elements={() => members(activeNet.id)}
-              onClose={() => setModalNet(null)}
+              onClose={() => setModalNetId(null)}
               onGoTo={(el) => {
                 if (el.kind === "pad")
                   sessionStorage.setItem(
@@ -342,27 +422,17 @@ export function NetsPanel(props: {
                     netId: activeNet.id,
                   }),
                 );
-                setModalNet(null);
+                setModalNetId(null);
                 props.onNavigate();
               }}
               onEditComment={(el: NetElement, comment: string) => {
                 edit((draft) => {
-                  const value = comment.trim() || undefined;
-                  if (el.kind === "pad") {
-                    const term = draft.components
-                      ?.find((x) => x.id === el.id)
-                      ?.terminals?.find((x) => x.number === el.terminal);
-                    if (term) term.comment = value;
-                  } else if (el.kind === "trace") {
-                    const t = draft.traces?.find((x) => x.id === el.id);
-                    if (t) t.comment = value;
-                  } else if (el.kind === "via") {
-                    const v = draft.vias?.find((x) => x.id === el.id);
-                    if (v) v.comment = value;
-                  } else {
-                    const z = draft.zones?.find((x) => x.id === el.id);
-                    if (z) z.comment = value;
-                  }
+                  setElementComment(draft, el, comment);
+                });
+              }}
+              onRenameNet={(newName) => {
+                edit((draft) => {
+                  renameNet(draft, activeNet.id, newName);
                 });
               }}
             />

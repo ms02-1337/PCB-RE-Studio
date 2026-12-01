@@ -10,6 +10,7 @@ import {
   newNet,
   touches,
   validPolygon,
+  mirrorZonePoints,
 } from "./copper";
 import { newVisualPcb, type CopperTrace, type CopperVia } from "./model";
 import { fixtureComponent } from "../electrical/testFixtures";
@@ -240,4 +241,28 @@ it("shows a loose endpoint after a component pad moves away and clears it on rec
   expect(openTraceEnds(pcb)).toHaveLength(2);
   pcb.components[0].x = 0;
   expect(openTraceEnds(pcb)).toHaveLength(1);
+});
+
+describe("mirrorZonePoints", () => {
+  it("mirrors polygon points horizontally across its center and reverses to preserve winding", () => {
+    const points = [
+      { x: 10, y: 20 },
+      { x: 40, y: 20 },
+      { x: 40, y: 50 },
+      { x: 10, y: 50 },
+    ];
+    const mirrored = mirrorZonePoints(points);
+    expect(mirrored).toEqual([
+      { x: 40, y: 50 },
+      { x: 10, y: 50 },
+      { x: 10, y: 20 },
+      { x: 40, y: 20 },
+    ]);
+    expect(mirrorZonePoints(mirrored)).toEqual(points);
+  });
+
+  it("handles empty or single point arrays safely", () => {
+    expect(mirrorZonePoints([])).toEqual([]);
+    expect(mirrorZonePoints([{ x: 5, y: 5 }])).toEqual([{ x: 5, y: 5 }]);
+  });
 });

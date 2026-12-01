@@ -49,6 +49,14 @@ fn graphic(e: &Expr) -> Option<Graphic> {
     if kind == "text" {
         points.push(xy(e.child("at")));
     }
+    let fill_mode = match e
+        .child("fill")
+        .map(|f| f.child("type").map_or(f.val(1), |t| t.val(1)))
+    {
+        Some("background") => FillMode::Background,
+        Some("outline" | "solid" | "yes") => FillMode::Outline,
+        _ => FillMode::None,
+    };
     Some(Graphic {
         rotation: if kind == "text" {
             Some(e.child("at").map_or(0., |a| a.num(3)))
@@ -73,9 +81,8 @@ fn graphic(e: &Expr) -> Option<Graphic> {
             },
             |w| w.num(1),
         ),
-        fill: e.child("fill").is_some_and(|f| {
-            f.val(1) == "yes" || f.child("type").is_some_and(|t| t.val(1) != "none")
-        }),
+        fill: fill_mode != FillMode::None,
+        fill_mode: Some(fill_mode),
         text: if kind == "text" {
             Some(e.val(if e.tag() == "fp_text" { 2 } else { 1 }).into())
         } else {
@@ -389,6 +396,22 @@ mod tests {
         let f=footprint(r#"(footprint "test" (pad "1" thru_hole oval (at 1 2 37) (size 2 3) (drill oval 0.6 1.2 (offset 0.1 0.2)) (layers "*.Cu" "*.Mask")))"#,"test").unwrap();
         assert_eq!(f.pads[0].rotation, 37.);
         assert_eq!(f.pads[0].drill.as_ref().unwrap().height, 1.2);
+    }
+    #[test]
+    fn footprint_fill_tokens_keep_solid_ink_semantics() {
+        for token in ["yes", "solid", "(type solid)"] {
+            let raw = format!("(footprint Test (fp_rect (start 0 0) (end 1 1) (fill {token})))");
+            let f = footprint(&raw, "fixture").unwrap();
+            assert!(f.graphics[0].fill);
+            assert_eq!(f.graphics[0].fill_mode, Some(FillMode::Outline));
+        }
+        let f = footprint(
+            "(footprint Test (fp_rect (start 0 0) (end 1 1) (fill none)))",
+            "fixture",
+        )
+        .unwrap();
+        assert!(!f.graphics[0].fill);
+        assert_eq!(f.graphics[0].fill_mode, Some(FillMode::None));
     }
     #[test]
     fn inherited_multiunit() {
